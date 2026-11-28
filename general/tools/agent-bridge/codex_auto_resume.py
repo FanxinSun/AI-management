@@ -50,9 +50,9 @@ def find_send_to_tty():
 
 def log_event(message: str):
     timestamp = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
     line = f"{timestamp} {message}\n"
     try:
+        LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
         with open(LOG_FILE, "a", encoding="utf-8") as f:
             f.write(line)
     except Exception:
@@ -162,6 +162,81 @@ def find_codex_processes() -> list:
     return procs
 
 
+def _parse_iso_ts(ts_str) -> int:
+    if not ts_str or not isinstance(ts_str, str):
+        return 0
+    try:
+        return int(datetime.datetime.fromisoformat(ts_str.replace("Z", "+00:00")).timestamp())
+    except Exception:
+        return 0
+
+
+def parse_reset_time_from_text(text: str, anchor_ts: int | float | None = None, now_dt: datetime.datetime | None = None) -> int:
+    """Extracts a 'try again at HH:MM AM/PM' or '0% left · resets at HH:MM' timestamp as epoch seconds."""
+    if not text:
+        return 0
+    m = re.search(
+        r"(?:try again at|0%\s+left\s+·\s+resets\s+at)\s+([0-9]{1,2}:[0-9]{2}(?:\s*[AP]M)?)",
+        text,
+        re.IGNORECASE,
+    )
+    if not m:
+        return 0
+
+    time_str = m.group(1).strip()
+    parsed_time = None
+    for fmt in ("%I:%M %p", "%I:%M%p", "%H:%M"):
+        try:
+            parsed_time = datetime.datetime.strptime(time_str, fmt).time()
+            break
+        except Exception:
+            continue
+    if parsed_time is None:
+        return 0
+
+    if anchor_ts:
+        anchor_dt = datetime.datetime.fromtimestamp(anchor_ts)
+        reset_dt = datetime.datetime.combine(anchor_dt.date(), parsed_time)
+        if reset_dt < anchor_dt - datetime.timedelta(seconds=60):
+            reset_dt += datetime.timedelta(days=1)
+        return int(reset_dt.timestamp())
+
+    now = now_dt or datetime.datetime.now()
+    cand_today = datetime.datetime.combine(now.date(), parsed_time)
+    candidates = [
+        cand_today - datetime.timedelta(days=1),
+        cand_today,
+        cand_today + datetime.timedelta(days=1),
+    ]
+    # A 5-hour limit resets <= ~6h after hitting the limit:
+    # 1. Prefer a future time within 6h (handles late-night -> early-AM rollover).
+    for c in candidates:
+        delta = (c - now).total_seconds()
+        if 0 <= delta <= 6 * 3600:
+            return int(c.timestamp())
+    # 2. Otherwise if a candidate passed within the last 12h (so next occurrence is > 12h away),
+    #    treat it as an already-passed reset rather than jumping +22h to tomorrow.
+    for c in reversed(candidates):
+        delta = (now - c).total_seconds()
+        if 0 < delta <= 12 * 3600:
+            return int(c.timestamp())
+    # 3. Fallback: earliest future candidate.
+    for c in candidates:
+        if c >= now:
+            return int(c.timestamp())
+    return int(candidates[-1].timestamp())
+
+
+def _is_usage_limit_error(err) -> bool:
+    if not isinstance(err, dict):
+        return False
+    err_info = str(err.get("codex_error_info") or "").lower()
+    err_msg = str(err.get("message") or "")
+    if err_info in ("usage_limit_exceeded", "rate_limit_exceeded"):
+        return True
+    return bool(re.search(r"hit\s+your\s+usage\s+limit|rate\s+limit\s+reached|usage_limit_exceeded", err_msg, re.IGNORECASE))
+
+
 def get_thread_info_for_proc(proc: dict) -> dict:
     """Matches a Codex process to its thread in state_5.sqlite and rollout file."""
     db_path = CODEX_HOME / "state_5.sqlite"
@@ -175,6 +250,7 @@ def get_thread_info_for_proc(proc: dict) -> dict:
         "weekly_resets_at": 0,
         "rate_limited": False,
         "rate_limit_type": None,
+        "active_limit_error": None,
     }
 
     cmd_str = proc["cmd_str"]
@@ -206,32 +282,57 @@ def get_thread_info_for_proc(proc: dict) -> dict:
         except Exception:
             pass
 
-    # 3. Read rollout file for latest rate limits
+    # 3. Read rollout file for latest rate limits and terminal usage-limit errors
     rpath = res["rollout_path"]
     if rpath and os.path.exists(rpath):
         latest_codex_tc = None
         latest_any_tc = None
         latest_reached_type = None
+        active_limit_error = None
         try:
             with open(rpath, "r", errors="ignore") as f:
                 for line in f:
-                    if '"type":"token_count"' in line or '"type": "token_count"' in line:
-                        try:
-                            obj = json.loads(line)
-                            p = obj.get("payload", {})
-                            if isinstance(p, dict) and p.get("type") == "token_count":
-                                rl = p.get("rate_limits")
-                                if isinstance(rl, dict):
-                                    latest_any_tc = p
-                                    if rl.get("rate_limit_reached_type") is not None:
-                                        latest_reached_type = rl.get("rate_limit_reached_type")
-                                    # Prefer primary 'codex' quota bucket over auxiliary null-primary buckets (e.g. 'premium')
-                                    if rl.get("limit_id") == "codex" or isinstance(rl.get("primary"), dict):
-                                        latest_codex_tc = p
-                                        if rl.get("rate_limit_reached_type") is None:
-                                            latest_reached_type = None
-                        except Exception:
-                            pass
+                    if not (
+                        '"token_count"' in line
+                        or '"task_started"' in line
+                        or '"task_complete"' in line
+                        or '"error"' in line
+                    ):
+                        continue
+                    try:
+                        obj = json.loads(line)
+                    except Exception:
+                        continue
+                    p = obj.get("payload")
+                    if not isinstance(p, dict):
+                        continue
+                    pt = p.get("type")
+                    if pt == "token_count":
+                        rl = p.get("rate_limits")
+                        if isinstance(rl, dict):
+                            latest_any_tc = p
+                            if rl.get("rate_limit_reached_type") is not None:
+                                latest_reached_type = rl.get("rate_limit_reached_type")
+                            # Prefer primary 'codex' quota bucket over auxiliary null-primary buckets (e.g. 'premium')
+                            if rl.get("limit_id") == "codex" or isinstance(rl.get("primary"), dict):
+                                latest_codex_tc = p
+                                if rl.get("rate_limit_reached_type") is None:
+                                    latest_reached_type = None
+                    elif pt == "task_started":
+                        active_limit_error = None
+                    elif pt in ("task_complete", "error"):
+                        err = p.get("error") if pt == "task_complete" else p
+                        if _is_usage_limit_error(err):
+                            err_ts = int(p.get("completed_at") or _parse_iso_ts(obj.get("timestamp")) or 0)
+                            err_msg = str(err.get("message") or "")
+                            err_reset = parse_reset_time_from_text(err_msg, anchor_ts=err_ts or time.time())
+                            active_limit_error = {
+                                "error_ts": err_ts,
+                                "resets_at": err_reset,
+                                "message": err_msg,
+                            }
+                        elif pt == "task_complete":
+                            active_limit_error = None
         except Exception:
             pass
 
@@ -248,10 +349,21 @@ def get_thread_info_for_proc(proc: dict) -> dict:
                 res["weekly_resets_at"] = int(sec.get("resets_at") or 0)
             res["rate_limit_type"] = rl.get("rate_limit_reached_type") or latest_reached_type
 
+        if active_limit_error:
+            tc_reset = res["resets_at"]
+            err_reset = active_limit_error["resets_at"]
+            err_ts = active_limit_error["error_ts"]
+            # Prefer exact token_count resets_at if it matches the error window (within 10m of parsed minute or after error_ts)
+            if err_reset and tc_reset and abs(tc_reset - err_reset) <= 600:
+                active_limit_error["resets_at"] = tc_reset
+            elif not err_reset and tc_reset and (not err_ts or tc_reset >= err_ts - 60):
+                active_limit_error["resets_at"] = tc_reset
+            res["active_limit_error"] = active_limit_error
+
     return res
 
 
-def inspect_screen_for_limits(target: str) -> tuple[bool, int]:
+def inspect_screen_for_limits(target: str, now_dt: datetime.datetime | None = None) -> tuple[bool, int]:
     """Inspects screen buffer via send_to_tty --read. Returns (is_rate_limited, parsed_reset_epoch)."""
     send_cmd = find_send_to_tty()
     try:
@@ -263,30 +375,33 @@ def inspect_screen_for_limits(target: str) -> tuple[bool, int]:
     is_limited = False
     parsed_reset = 0
 
-    # Strict check: only match when 5h 0% left or explicit active limit error message.
-    # Never match generic "usage limit" or "0% left" in scrollback/previous messages.
-    has_zero_left = bool(re.search(r"5h\s+0%\s+left", output, re.IGNORECASE))
-    has_limit_banner = bool(re.search(r"(?:You['’]ve\s+hit\s+your\s+usage\s+limit|rate\s+limit\s+reached)", output, re.IGNORECASE))
-    has_try_again = bool(re.search(r"try\s+again\s+at\s+([0-9]{1,2}:[0-9]{2}(?:\s*[AP]M)?)", output, re.IGNORECASE))
+    # Strip WT box/control trailing markers when scanning lines
+    non_empty_lines = [ln.rstrip() for ln in output.splitlines() if ln.strip()]
+    footer_slice = "\n".join(non_empty_lines[-6:])
+    has_zero_left = bool(re.search(r"5h\s+0%\s+left", footer_slice, re.IGNORECASE))
 
-    if has_zero_left or (has_limit_banner and has_try_again):
+    banner_matches = list(re.finditer(r"(?:You['’]ve\s+hit\s+your\s+usage\s+limit|rate\s+limit\s+reached)", output, re.IGNORECASE))
+    has_limit_banner = False
+    tail_for_time = output
+    if banner_matches:
+        last_m = banner_matches[-1]
+        after_banner = output[last_m.end():]
+        # Verify the session has NOT executed agent output or completed a turn after the banner
+        post_turn_activity = bool(
+            re.search(r"\bWorked\s+for\s+\d+", after_banner)
+            or re.search(r"(?m)^\s*•\s+\S", after_banner)
+            or re.search(r"(?m)^\s*[›>]\s+(?!Ask\s+Codex\s+to\s+do\s+anything\b)\S+", after_banner)
+        )
+        has_try_again = bool(re.search(r"try\s+again\s+at\s+([0-9]{1,2}:[0-9]{2}(?:\s*[AP]M)?)", after_banner, re.IGNORECASE))
+        if not post_turn_activity and has_try_again:
+            has_limit_banner = True
+            tail_for_time = after_banner
+
+    if has_zero_left or has_limit_banner:
         is_limited = True
-
-    # Look specifically for "try again at HH:MM AM/PM" or "5h limit: 0% left · resets at HH:MM"
-    m = re.search(r"(?:try again at|0%\s+left\s+·\s+resets\s+at)\s+([0-9]{1,2}:[0-9]{2}(?:\s*[AP]M)?)", output, re.IGNORECASE)
-    if m:
-        time_str = m.group(1).strip()
-        now = datetime.datetime.now()
-        for fmt in ("%I:%M %p", "%I:%M%p", "%H:%M"):
-            try:
-                t = datetime.datetime.strptime(time_str, fmt).time()
-                reset_dt = datetime.datetime.combine(now.date(), t)
-                if reset_dt < now:
-                    reset_dt += datetime.timedelta(days=1)
-                parsed_reset = int(reset_dt.timestamp())
-                break
-            except Exception:
-                continue
+        parsed_reset = parse_reset_time_from_text(tail_for_time if has_limit_banner else footer_slice, now_dt=now_dt)
+        if not parsed_reset:
+            parsed_reset = parse_reset_time_from_text(output, now_dt=now_dt)
 
     return is_limited, parsed_reset
 
@@ -300,6 +415,7 @@ def get_session_records() -> list:
     for p in procs:
         target_name = p["name"] if p["name"] else f"codex:{p['pid']}"
         info = get_thread_info_for_proc(p)
+        active_err = info.get("active_limit_error")
         rec = {
             "pid": p["pid"],
             "tty": p["tty"],
@@ -314,44 +430,49 @@ def get_session_records() -> list:
             "weekly_used": info["secondary_used_percent"],
             "weekly_resets_at": info["weekly_resets_at"],
             "rate_limited": False,
+            "active_limit_error": active_err,
+            "screen_limited": False,
             "seconds_remaining": 0,
             "status": "RUNNING",
         }
 
-        # Validate resets_at: must not be a stale timestamp hours/days in the past
-        # Valid window: [now - 300, now + 6 * 3600]
-        valid_resets_at = False
-        if rec["resets_at"] and (now - 300 <= rec["resets_at"] <= now + 6 * 3600):
-            valid_resets_at = True
+        if active_err and active_err.get("resets_at"):
+            rec["resets_at"] = active_err["resets_at"]
+
+        # Validate resets_at:
+        # - For active rollout limit error (final turn failed on quota), allow up to 24h past reset so delayed/post-reboot recovery still works.
+        # - Otherwise (rollout token_count only), discard historical timestamps > 5m in the past.
+        max_past_age = 24 * 3600 if active_err else 300
+        if rec["resets_at"] and (now - max_past_age <= rec["resets_at"] <= now + 6 * 3600):
             rem = rec["resets_at"] - now
             rec["seconds_remaining"] = max(0, int(rem))
-        elif rec["resets_at"] and rec["resets_at"] < now - 300:
-            # Stale historical reset timestamp from previous days/sessions; clear it
+        elif rec["resets_at"] and rec["resets_at"] < now - max_past_age:
             rec["resets_at"] = 0
             rec["seconds_remaining"] = 0
 
-        # Rate limit determination:
-        # 1. Rollout is primary source of truth: if used_percent < 99.0 and no rate_limit_type, session is NOT rate limited.
-        if info["primary_used_percent"] < 99.0 and info["rate_limit_type"] is None:
-            rec["rate_limited"] = False
-            rec["status"] = "OK"
-        else:
-            is_limited_by_rollout = (info["primary_used_percent"] >= 99.0 or info["rate_limit_type"] is not None)
-            screen_limited, screen_reset = inspect_screen_for_limits(target_name)
+        # Always inspect screen buffer too so secondary sessions halted with stale rollout % are caught immediately.
+        screen_limited, screen_reset = inspect_screen_for_limits(target_name)
+        rec["screen_limited"] = screen_limited
 
-            if is_limited_by_rollout or screen_limited:
-                rec["rate_limited"] = True
-                if screen_reset and not rec["resets_at"]:
-                    rec["resets_at"] = screen_reset
-                    rem = rec["resets_at"] - now
-                    rec["seconds_remaining"] = max(0, int(rem))
+        is_limited_by_rollout = (
+            bool(active_err)
+            or info["primary_used_percent"] >= 99.0
+            or info["rate_limit_type"] is not None
+        )
 
-                if rec["seconds_remaining"] > 0:
-                    rec["status"] = "RATE_LIMITED"
-                else:
-                    rec["status"] = "READY_TO_RESUME"
+        if is_limited_by_rollout or screen_limited:
+            rec["rate_limited"] = True
+            if screen_reset and (not rec["resets_at"] or screen_limited and not active_err and rec["5h_used"] < 99.0):
+                rec["resets_at"] = screen_reset
+                rem = rec["resets_at"] - now
+                rec["seconds_remaining"] = max(0, int(rem))
+
+            if rec["seconds_remaining"] > 0:
+                rec["status"] = "RATE_LIMITED"
             else:
-                rec["status"] = "OK"
+                rec["status"] = "READY_TO_RESUME"
+        else:
+            rec["status"] = "OK"
 
         records.append(rec)
     return records
@@ -404,45 +525,95 @@ def cmd_check() -> int:
     """One-shot check: inspects sessions and resumes any whose reset timestamp has passed."""
     records = get_session_records()
     state = load_state()
+    state_changed = False
     now = time.time()
     any_waiting = False
 
+    active_pids = {r["pid"] for r in records}
+    active_threads = {r.get("thread_id") for r in records if r.get("thread_id")}
+
+    # Prune dead PID / expired thread state entries left over from previous boots
+    for k in list(state.keys()):
+        entry = state.get(k) or {}
+        if k.startswith("thread:"):
+            tid = k.split(":", 1)[1]
+            resumed_at = entry.get("resumed_at") or 0
+            if tid not in active_threads and resumed_at and (now - resumed_at > 24 * 3600):
+                state.pop(k, None)
+                state_changed = True
+        else:
+            s_pid = entry.get("pid")
+            if isinstance(s_pid, int) and s_pid not in active_pids and not os.path.exists(f"/proc/{s_pid}"):
+                state.pop(k, None)
+                state_changed = True
+
+    if state_changed:
+        save_state(state)
+
     for r in records:
         t_key = f"{r['target']}:{r['pid']}"
+        tid = r.get("thread_id") or ""
+        th_key = f"thread:{tid}" if tid else ""
         s_data = state.get(t_key, {})
+        th_data = state.get(th_key, {}) if th_key else {}
 
         if r["rate_limited"]:
             resets_at = r["resets_at"]
-            if resets_at and now < resets_at:
-                # Active rate limit waiting
-                any_waiting = True
-                if s_data.get("waiting_for_reset") != resets_at:
-                    state[t_key] = {
-                        "waiting_for_reset": resets_at,
-                        "target": r["target"],
-                        "pid": r["pid"],
-                    }
-                    save_state(state)
-                    rem = int(resets_at - now)
-                    log_event(f"Session {r['target']} (pid {r['pid']}) entered rate-limit. Resets in {format_countdown(rem)}")
+            already_resumed = (
+                (s_data.get("resumed_for_reset") == resets_at)
+                or (bool(th_key) and th_data.get("resumed_for_reset") == resets_at)
+            )
+            if resets_at and now < (resets_at + 15):
+                # Active rate limit waiting (covers both pre-reset and 15s post-reset settle buffer)
+                if not already_resumed:
+                    any_waiting = True
+                    if s_data.get("waiting_for_reset") != resets_at or (th_key and th_data.get("waiting_for_reset") != resets_at):
+                        entry = {
+                            "waiting_for_reset": resets_at,
+                            "target": r["target"],
+                            "pid": r["pid"],
+                        }
+                        if tid:
+                            entry["thread_id"] = tid
+                        state[t_key] = entry
+                        if th_key:
+                            state[th_key] = dict(entry)
+                        save_state(state)
+                        rem = max(0, int(resets_at - now))
+                        log_event(f"Session {r['target']} (pid {r['pid']}) entered rate-limit. Resets in {format_countdown(rem)}")
             elif resets_at and now >= (resets_at + 15):
-                # Eligible for resume ONLY if previously tracked waiting for this exact reset window
-                if s_data.get("waiting_for_reset") == resets_at and s_data.get("resumed_for_reset") != resets_at:
+                was_waiting = (
+                    (s_data.get("waiting_for_reset") == resets_at)
+                    or (bool(th_key) and th_data.get("waiting_for_reset") == resets_at)
+                )
+                untracked_active_halt = bool(r.get("active_limit_error") or r.get("screen_limited")) and (now - resets_at <= 12 * 3600)
+                if not already_resumed and (was_waiting or untracked_active_halt):
                     success = resume_session(r["target"], r["pid"], reason=f"quota reset at {datetime.datetime.fromtimestamp(resets_at)}")
                     if success:
-                        state[t_key] = {
+                        entry = {
                             "resumed_for_reset": resets_at,
                             "resumed_at": int(now),
                             "target": r["target"],
                             "pid": r["pid"],
                         }
+                        if tid:
+                            entry["thread_id"] = tid
+                        state[t_key] = entry
+                        if th_key:
+                            state[th_key] = dict(entry)
                         save_state(state)
             else:
                 any_waiting = True
         else:
             # Session is healthy / not rate limited; clear waiting state if any
+            changed = False
             if t_key in state:
                 state.pop(t_key, None)
+                changed = True
+            if th_key and th_key in state:
+                state.pop(th_key, None)
+                changed = True
+            if changed:
                 save_state(state)
 
     return 2 if any_waiting else 0
