@@ -65,6 +65,13 @@ colab rm content/REMOTE               # remove /content/<name>
 - **Chunking limit & proxy timeout (`HTTP 408` / `400`, verified 2026-11-28):**
   - `contents.py` Base64-encodes the entire file inside a single JSON `PUT` request (`+33%` size expansion). A `30 MB` chunk produces a `~40 MB` Base64 JSON payload, which exceeded the Colab runtime proxy timeout (`~30–36s`) and returned **HTTP `408 Request Timeout`** (`16:27:03` on `gpu-l4`), while a single 461 MB upload returned HTTP `400`.
   - **Safe per-chunk limit & sequence:** Keep every `colab upload` file/chunk **`5M–10M`** (`split -b 8M` or `<= 10M`, giving `<= 13.3 MB` Base64 JSON), sleep **`15s`** after `colab new` VM allocation for proxy warmup before uploading, and wrap each chunk upload in a **3-attempt per-chunk retry loop** (re-assemble with `cat` and verify SHA-256 on `/content`), OR put larger datasets on Google Drive (`gdrive files upload ...`) and `colab drivemount`, then read `/content/drive/MyDrive/...`.
+- **Allocation findings, 2026-11-29 (report from `codex:3036`, sender checked in `send.log`; table rows copied from `/tmp/colab-premium.rJmiFT/allocation-results.tsv`; browser results are the report's own, from the user's screenshot, not re-run here):**
+  - CLI v0.8.0, standard RAM: G4 / H100 / A100 each `GET 200`, then `POST /assign 503` after 30.54 / 30.59 / 30.57 s (17:18-17:19 SGT), even with zero active assignments and a positive balance.
+  - CLI High RAM: G4 and H100 got `GET 400` before any allocation; A100 got `POST 503` after 30.48 s.
+  - L4 and T4 allocated through the CLI and ran Python in the same window.
+  - Browser: G4 allocated; a direct A100 request fell back to L4; a later H100 request fell back to A100 High RAM. So G4 and A100 High RAM did allocate, H100 did not on the tested attempt, and there is no blanket Singapore restriction on G4 or A100.
+  - **A browser fallback can look like success for the requested tier: take the connected-runtime badge or the actual GPU (`nvidia-smi` via `colab exec`) as evidence, never the request.**
+  - The ~30.5 s timing suggests a server-side allocation timeout; the generic responses give no confirmed capacity, routing or quota cause. Upstream: https://github.com/googlecolab/google-colab-cli/issues/282 and https://github.com/googlecolab/google-colab-cli/issues/236. Practical order stays: fall back across tiers (L4, T4) and verify the GPU actually received.
 - **Distinguish upload `408` from GPU capacity `503`:** Never misclassify a post-allocation `colab upload` HTTP `408` timeout as GPU capacity exhaustion (`503`) or prematurely downgrade GPU tiers (e.g. L4 -> T4); only `/tun/m/assign` `503` indicates GPU capacity shortage.
 
 ## Gotchas
