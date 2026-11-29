@@ -147,7 +147,12 @@ never relax them. The full text, with the incidents behind each rule, is
     parallel/high-RAM GCP CPU jobs (`~/GCP_CPU_LOCAL_CONTROL.md`, `gcp-cpu-compute` skill). When a plan, handover or
     instruction calls for remote cloud compute (Google Colab or GCP Compute), executors must not unilaterally
     substitute local machine hardware (such as local workstation or laptop GPUs) or provision local environments
-    instead of the designated cloud runtimes without explicit user approval.
+    instead of the designated cloud runtimes without explicit user approval. **GPU order (user, 2026-11-29), for any
+    session that wants a GPU:** (1) check through the Colab CLI for a GPU stronger than the local RTX 5080; (2) if the
+    CLI fails, use Chrome remote control to open Colab in the browser and check there, and if a stronger GPU is
+    available, upload the script into the browser, run it there and watch it through Chrome control; (3) only if both
+    1 and 2 failed for a stronger GPU, use the local RTX 5080. Evidence of the GPU is the connected-runtime badge or
+    `nvidia-smi`, never the request (a browser request can fall back to another tier).
 27. **Restoration fidelity, mode parity & screen-first diagnosis (user, 2026-11-28):** when restoring sessions after a crash,
     restore tabs into their original windows identically (`wt.exe -w 0`) and resume with the exact same mode and flags
     as the previous run: if a session was run with `--dangerously-skip-permissions`, the resume command must also include

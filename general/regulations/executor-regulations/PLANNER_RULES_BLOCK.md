@@ -89,7 +89,12 @@ installed beside this block. The full text, with the incidents behind each rule,
     Never overlook these cloud tools when choosing GPU/HPC compute targets. When a plan, step spec, or user
     directive designates remote cloud compute (Colab or GCP), planners and executors are strictly prohibited from
     unilaterally substituting local machine hardware (e.g. local workstation/laptop GPUs) or building local CUDA
-    environments instead of cloud runtimes without the user's explicit yes.
+    environments instead of cloud runtimes without the user's explicit yes. **GPU order (user, 2026-11-29), for any
+    session that wants a GPU:** (1) Colab CLI check for a GPU stronger than the local RTX 5080; (2) if the CLI fails,
+    Chrome remote control: open Colab in the browser, check, and if a stronger GPU is available upload the script,
+    run it there and watch it through Chrome control; (3) only if both failed for a stronger GPU, the local RTX 5080.
+    Put this order in every handover that needs a GPU. The GPU's evidence is the runtime badge or `nvidia-smi`, never
+    the request.
 21. **Dispatch non-conflicting idle workers immediately (B35; user, 2026-11-28):** when an executor stops on a quota
     limit or blocker while another worker sits idle at its prompt (even if it owns a background job with zero file
     overlap), dispatch non-conflicting work immediately rather than serializing until the background task finishes.
