@@ -153,6 +153,25 @@ general/tools/agent-bridge/send_to_tty.sh codex:823959 "Please review /path/repo
 
 Sessions are identified by PID plus start time. On Linux the start time is the kernel's start tick (`/proc/<pid>/stat`, field 22). The wall-clock `ps -o lstart` used before drifts on WSL after the host sleeps (2.5 h observed), which made live registrations show as "stale". Registrations and reply records written in the old format are upgraded automatically the first time they are read.
 
+## Restoring tabs after a reboot or crash (2026-11-29)
+
+Restore what was there: the same windows, the same tabs, the same flags (user, 2026-11-28: "restoration means restore as what is used to be"; "if it was run by --dangerously-skip-permissions, the resume should also with it").
+
+```bash
+A="agy --dangerously-skip-permissions --conversation"
+# window the restoring session lives in: -w 0 ; every other window: -w new ; `\;` joins tabs of one window
+wt.exe -w 0 new-tab --title "AI management" wsl.exe -d Ubuntu --cd /home/rog/AI-management bash -lic "$A <conversation-id>" \; new-tab --title "money search" wsl.exe -d Ubuntu --cd /home/rog bash -lic "$A <conversation-id>"
+wt.exe -w new new-tab --title "<tab>" wsl.exe -d Ubuntu --cd <dir> bash -lic "$A <conversation-id>" \; new-tab --title "<codex tab>" wsl.exe -d Ubuntu --cd <dir> bash -lic "codex --yolo resume <thread-id>"
+ps -eo tty,args | grep -E "agy --|codex" | grep -v -E "grep|bg-updater"      # check: one line per tab, flags visible
+```
+
+- Take titles, directories and ids from the old session's own record, not from memory: `agy conversations list`, the
+  `conversation_summaries.db` (`workspace_uris`), `~/.codex/sessions/`.
+- Mode flags cannot be read back after a reboot. Write them down while the tabs live (`ps -eo tty,args`), or the restore guesses (2026-11-29: the Codex `--yolo` was a guess from shell history).
+- `ps` shows the processes, not the windows: look at the windows before writing "restored".
+- A tab that opens on a permission dialog was started without the flag it had before: read the screen
+  (`send_to_tty.sh --read <target>`) before looking for another cause.
+
 ## Caveats
 
 - Long text arrives in chunks of about 16 bytes, like fast typing, not as one paste.
