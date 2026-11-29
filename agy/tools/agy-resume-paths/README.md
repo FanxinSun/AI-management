@@ -27,8 +27,8 @@ the current directory; agy lists every workspace).
 ## Use
 
 ```bash
-python3 ~/AI-management/general/tools/agy-resume-paths/patch_agy_resume_paths.py     # patch ~/.local/bin/agy in place
-python3 ~/AI-management/general/tools/agy-resume-paths/patch_agy_resume_paths.py --src <agy> --dst <out>   # to a copy
+python3 ~/AI-management/agy/tools/agy-resume-paths/patch_agy_resume_paths.py     # patch ~/.local/bin/agy in place
+python3 ~/AI-management/agy/tools/agy-resume-paths/patch_agy_resume_paths.py --src <agy> --dst <out>   # to a copy
 cp ~/.local/bin/agy.orig ~/.local/bin/agy                                              # revert
 ```
 

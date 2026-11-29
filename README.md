@@ -116,7 +116,7 @@ The repository is organized cleanly at the top level into 5 folders — **target
 
 * **Tools (`agy/tools/`)**:
   * **[Statusline & Tab Animation](agy/tools/statusline/README.md)**: `statusline.py`, `color.py`, and `/color` skill for Claude-style `[WORKING]` / `[STOPPED]` pills, colored session badges, and live terminal tab braille spinners.
-  * **[agy `/resume` paths](general/tools/agy-resume-paths/README.md)**: `patch_agy_resume_paths.py` makes agy's `/resume` group headers show folder paths (`/mnt/c/Users/ROG`, `~`, `~/Papers`) instead of the last folder name; one agy build only, refuses otherwise.
+  * **[agy `/resume` paths](agy/tools/agy-resume-paths/README.md)**: `patch_agy_resume_paths.py` makes agy's `/resume` group headers show folder paths (`/mnt/c/Users/ROG`, `~`, `~/Papers`) instead of the last folder name; one agy build only, refuses otherwise.
 * **Hooks (`agy/hooks/`)**:
   * [`rules-gate/`](agy/hooks/rules-gate/install-agy-rules-gate-hook.sh): Enforces the mandatory `~/AI-management` repo-read gate in `~/.gemini/config/hooks.json` (`SessionStart` + `PreInvocation`). Since 2026-11-27 it lists the files a session has still to read and records the acknowledgment by itself when the session's own log holds them all.
 * **Skills (`agy/skills/`)**:
@@ -230,6 +230,7 @@ If Buy Me a Coffee is not convenient, [Alipay](assets/alipay.jpg) is also availa
 │       └── agent-bridge/              # SKILL.md
 ├── agy/
 │   ├── tools/
+│   │   ├── agy-resume-paths/          # README.md, patch_agy_resume_paths.py
 │   │   └── statusline/                # README.md, statusline.py, color.py, skills/color/
 │   ├── hooks/
 │   │   └── rules-gate/                # install-agy-rules-gate-hook.sh
