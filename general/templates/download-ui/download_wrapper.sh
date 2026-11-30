@@ -20,6 +20,10 @@
 #            SET   set1 (default) or set2: picks runs/download/files-<SET>.tsv
 #            DEST  the folder; default: downloads/download-<SET> in this repository (git-ignored); a relative DEST is
 #                  taken from the folder you run this in. Another disk: /Volumes/<drive>/<project>/<folder>
+#                  On WSL the default is on a Windows drive, never on the WSL disk (the user, 2026-11-30: "for wsl, the
+#                  download should go outside wsl, like /mnt/d or even /mnt/e"): <WSL_DL_ROOT>/<repository name>/
+#                  downloads/download-<SET>, with WSL_DL_ROOT below (PROJECT_DL_ROOT overrides it). A DEST on the WSL
+#                  disk gets a warning, for test runs only.
 #            status  what is done, partial, bad or missing in DEST, and the free space (no network)
 #          Examples:  tools/download_wrapper.sh                        (set1, into downloads/download-set1)
 #                     tools/download_wrapper.sh set2
@@ -37,6 +41,7 @@
 #   PROJECT_DL_DRY_RUN=1    check the list and the disk; fetch nothing, create nothing
 #   PROJECT_DL_CAFFEINATE=0 do not run under caffeinate
 #   PROJECT_DL_PYTHON       the Python to use, default /usr/bin/python3 (fetch_dst.py needs only the standard library)
+#   PROJECT_DL_ROOT         on WSL, the Windows drive folder the default DEST goes under, default WSL_DL_ROOT (/mnt/d)
 #
 # Exit status (passed through from the Python script):
 #   0 all files done (or a stop that was asked for); 1 stopped: a 4xx answer from the server, the network seems down,
@@ -55,7 +60,10 @@ caffeinate_on=${PROJECT_DL_CAFFEINATE:-1}
 py=${PROJECT_DL_PYTHON:-/usr/bin/python3}                 # PROJECT (e7: $HOME/system-env/e7/bin/python)
 
 die() { echo "ERROR: $*" >&2; exit 2; }
-usage() { echo "usage: $0 [set1|set2] [DEST] [status]   (default: set1 into <repository>/downloads/download-set1)" >&2; exit 2; }
+usage() { echo "usage: $0 [set1|set2] [DEST] [status]   (default: set1 into <repository>/downloads/download-set1; on WSL <WSL_DL_ROOT>/<repository name>/downloads/download-set1)" >&2; exit 2; }
+WSL_DL_ROOT=/mnt/d                                        # PROJECT: on WSL, the Windows drive for downloads (e.g. /mnt/d, /mnt/e)
+on_wsl=0
+grep -qi microsoft /proc/version 2>/dev/null && on_wsl=1  # WSL: data goes on a Windows drive, not on the WSL disk
 
 set_name=set1                                             # PROJECT: the default set (e7: step2)
 dest=
@@ -85,10 +93,23 @@ case "$report_secs" in auto) ;; ''|*[!0-9.]*|.|*.*.*) die "PROJECT_DL_REPORT_SEC
 
 repo=$(cd "$(dirname "$0")/.." && pwd)                    # the repository, from this script's own path
 case "$dest" in
-    '') dest=$repo/downloads/download-$set_name ;;        # PROJECT: the default folder (e7: downloads/s2-miniaod-<SET>)
+    '') if [ "$on_wsl" = 1 ]; then
+            dl_root=${PROJECT_DL_ROOT:-$WSL_DL_ROOT}
+            awk -v m="${dl_root%/}" '{split($2, a, "/")} $2 == "/mnt/" a[3] && ($3 == "9p" || $3 == "drvfs") && index(m "/", $2 "/") == 1 {f=1} END {exit !f}' /proc/mounts \
+                || die "on WSL the downloads go on a Windows drive, and $dl_root is not on a mounted one (mounted: $(awk '$2 ~ "^/mnt/[a-z]$" && ($3 == "9p" || $3 == "drvfs") {printf "%s ", $2}' /proc/mounts)); set PROJECT_DL_ROOT or name DEST"
+            dest=${dl_root%/}/$(basename "$repo")/downloads/download-$set_name   # PROJECT: the default folder on WSL
+        else
+            dest=$repo/downloads/download-$set_name       # PROJECT: the default folder (e7: downloads/s2-miniaod-<SET>)
+        fi ;;
     /*) ;;
     *) dest="$PWD/$dest" ;;                              # relative to where the user is, not to the repository
 esac
+if [ "$on_wsl" = 1 ]; then
+    case "$dest/" in
+        /mnt/[a-z]/*) ;;
+        *) echo "WARNING: $dest is on the WSL disk; on WSL downloads go on a Windows drive (/mnt/d, /mnt/e). Use it for test runs only." >&2 ;;
+    esac
+fi
 cd "$repo"
 list=runs/download/files-$set_name.tsv                    # PROJECT: the list of a set (e7: runs/S2/files-<SET>.tsv)
 [ -s "$list" ] || die "file list missing: $repo/$list"

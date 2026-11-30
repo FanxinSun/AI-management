@@ -44,6 +44,11 @@ and `rows`, with one entry per file being downloaded (`recid`, `key`, `got`, `si
   - `download_wrapper.sh SET`, `download_wrapper.sh SET DEST` and `download_wrapper.sh [SET] [DEST] status` pick
     the set and the folder. A relative DEST is taken from where the user stands. `status` shows what is done,
     partial, bad or missing, uses no network and creates nothing.
+  - **On WSL the data goes on a Windows drive** (the user, 2026-11-30: "for wsl, the download should go outside wsl, like /mnt/d or even /mnt/e"). There the default folder is
+    `<WSL_DL_ROOT>/<repository name>/downloads/download-<SET>`. `WSL_DL_ROOT` is a constant of the script (`/mnt/d`;
+    a project sets its own drive), and `PROJECT_DL_ROOT` overrides it. The run refuses with exit 2 when that folder is
+    not on a mounted Windows drive, and names the drives that are. A DEST on the WSL disk gets a `WARNING` line, for
+    test runs only.
 - **Settings**, as environment variables, all optional, with e7's defaults:
   - `PROJECT_DL_WORKERS` (1) and `PROJECT_DL_SPLIT` (8). A file over 64 MiB is fetched in that many byte ranges on
     as many connections.
@@ -161,7 +166,7 @@ Ctrl-C stops cleanly; rerun resumes   |   log: <folder>/download.log            
 
 1. Copy both files into `<project>/tools/`.
 2. Change the project's parts: `TITLE`, `WORKERS_SETTING`, `RECNAME`, the sets, the list folder, the default folder,
-   the settings' prefix and the Python. Change `RECORDS`, `API`, `URL`, `EOS`, `eos_url()` and `list`/`probe` only if
+   `WSL_DL_ROOT` (the Windows drive on WSL), the settings' prefix and the Python. Change `RECORDS`, `API`, `URL`, `EOS`, `eos_url()` and `list`/`probe` only if
    you use them.
 3. Keep the dashboard, the guard, resume, verification and the exit codes.
 4. Re-run the tests above through the wrapper before real use.
@@ -197,3 +202,12 @@ When processing follows the download, take the driver from [`../chunked-pipeline
 - **Without it,** the downloader is unchanged. Its captures, piped and in a terminal of 80 columns, passed
   `check_frame.py` again, with the new check that nothing is printed between two frames on a terminal. They are the
   checker's fixtures `download-piped.txt` and `download-terminal-80.txt`.
+
+**On 2026-11-30, the Windows-drive default on WSL,** in a copy of the template on WSL with D: and F: mounted and E:
+not mounted:
+- `status` with no folder named `/mnt/d/<copy>/downloads/download-set1` and created nothing.
+- `PROJECT_DL_ROOT` set to `/mnt/e` (not mounted), `/home/rog` or `/mnt/dd` was refused with exit 2, and the message
+  named the mounted drives. Set to `/mnt/d/x/y`, it was taken.
+- A DEST under `/tmp` printed the `WARNING` line and ran. A DEST under `/mnt/d` ran without it.
+- A real download from the rule's test server into a folder on D:, in a terminal of 80 columns and piped, passed
+  `check_frame.py --complete` (10 frames each), and `status` then showed both files done.

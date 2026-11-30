@@ -209,6 +209,23 @@ standing rules: for Claude Code, `~/.claude/CLAUDE.md`.
       the code that fetches or reads.
     - If one thing truly blocks the work, ask it in one line and say where you looked.
 
+### A7. What leaves the machine, and where data lives (2026-11-30)
+
+32. **Text that leaves the machine under the user's name is shown to the user first** (the user, 2026-11-30:
+    "vessel reviewer uploaded drafted texts/docs without asking me to review the detailed contents").
+    - Any text you draft that goes to an outside site or service under the user's name is shown to your user word
+      for word, and sent only after the user's yes for that text: a comment or description in a submission form, a
+      write-up, a report, a post, a message, an email, an issue.
+    - An approval to upload or submit a file covers that file, not text you add to it. Leave optional text fields
+      empty unless the user approved their text.
+33. **On WSL, data goes on a Windows drive** (the user, 2026-11-30: "for wsl, the download should go outside wsl, like /mnt/d or even /mnt/e").
+    - Downloads, datasets and large outputs go under `/mnt/<drive>/` (for example `/mnt/d`, `/mnt/e`), never on the
+      WSL disk (`/home`, a repository, `/tmp`). Only small test runs may use the WSL disk.
+    - A download script for WSL keeps the template's Windows-drive default (`WSL_DL_ROOT` in
+      `general/templates/download-ui/download_wrapper.sh`, overridden by `PROJECT_DL_ROOT`), and the command you give
+      the user names the folder.
+    - Check that drive's free space (`df -h /mnt/<drive>`) against the download's size first.
+
 ## Part B. Rules for the manager who controls an executor
 
 ### The main session's seat (set by the user on 2026-11-17)
@@ -416,6 +433,15 @@ These are suggestions from the manager's own mistakes. Several executor failures
     - **Restoration fidelity:** Session and workspace restoration after a reboot or crash means restoring everything *identically to before the crash* (user, 2026-11-28: `"restoration means restore as what is used to be. So you MUST put them in the same windows, identical to before the reboot"`). Planners and executors must preserve exact window-to-tab groupings (e.g. targeting Window 0 via `wt.exe -w 0` rather than fragmenting tabs across arbitrary new windows).
     - **Mode and flag parity on resumption (user, 2026-11-28):** You must resume with the same mode and execution flags as the last time (user: `"you should resume with the same mode as the last time. If it was run by --dangerously-skip-permissions, the resume should also with it"`). Dropping `--dangerously-skip-permissions` on resumption causes autonomous agents to fall back to interactive TUI tool permission prompts, stalling autonomous multi-agent pipelines and requiring user intervention.
     - **Screen-first diagnosis for session stalls:** When a session is reported stalled, stuck, or asking for confirmation, inspect the live console screen (`send_to_tty.sh --read <target>`) immediately before speculating or reading repository plan text. Distinguish interactive TUI permission/dialog prompts (such as `~/.local/bin/send_to_tty` vs `$HOME/.local/bin/send_to_tty` exact prefix permission checks in `settings.json`) from project specification gates.
+37. **Text that leaves the machine under the user's name is shown to the user first (user, 2026-11-30).**
+    - Whatever you or your executor send to an outside site or service under the user's name is shown to the user
+      word for word and sent only after the user's yes for that text (Part A, rule 32).
+    - A yes to upload a file is not a yes to text added to it. No handover orders such a send without that yes
+      quoted.
+38. **On WSL, data goes on a Windows drive (user, 2026-11-30).**
+    - A handover or plan step that downloads or writes large data on WSL names its folder under `/mnt/<drive>/`, never
+      the WSL disk, and the commands for the user name that folder (Part A, rule 33).
+    - Check the drive's free space against the size before you order it.
 
 ## Part C. What each agent is like as an executor
 
@@ -513,6 +539,11 @@ brand: what a profile shows is turned into a rule for the seat, in Part A or Par
 - **Weak at:** small read-only checks run outside the logger, about 40 s in all, which it disclosed.
 - **Use it for:** record-building and other executor work that needs exact rules and care. It is the executor to
   choose when a record must be right.
+- **Seen on 30 November,** in project "zindi-vessel-noise", as "vessel executor" (`claude:687065`): it built the
+  VTUAD download script from the template, with captures and checks, but kept the template's default folder inside
+  the repository, on the WSL disk, and the commands it gave the user named no folder. The cause was in the template
+  too: its default folder was the repository. Prevention: Part A, rule 33, and the template's Windows-drive default
+  on WSL.
 
 ### Driving agy and Codex: operational differences
 
@@ -577,6 +608,11 @@ Observed in E1, 5–14 November 2026, on WSL. agy is easier to drive. Codex has 
     time. The user at 22:57: "the format is not good as expected. It keeps jumping". Prevention: the pipeline's own
     dashboard and its workers; `check_frame.py`, which fails a terminal capture that scrolls and a complete capture
     with no file in flight; and Part A, rule 28, and Part B, rule 30: a check covers the path the user's run takes.
+- **Seen on 30 November, in the session "vessel reviewer"** (`claude:677724`, project "zindi-vessel-noise", in the
+  planner's seat): at the user's word "use Chrome remote control to upload yourself" it uploaded a submission file
+  to Zindi through the user's Chrome, and typed into the form's optional comment a text of its own ("Measurement
+  only (review R1): v3 blend of GBDT + neural, trained on v3 synthetic mixtures. Not for final selection.") that the
+  user had not seen. The user: "vessel reviewer uploaded drafted texts/docs without asking me to review the detailed contents". Prevention: Part A, rule 32, and Part B, rule 37.
 
 ## The incidents behind the rules
 
@@ -638,3 +674,5 @@ Observed in E1, 5–14 November 2026, on WSL. agy is easier to drive. Codex has 
 | 28 Nov | agy "Env Set Up" | Resumed all post-reboot agy sessions with bare `agy --conversation <id>` missing `--dangerously-skip-permissions`, while only `Env Set Up` had the flag. This caused `e2 Committee` and `AI management` to block on interactive TUI tool permission prompts on `send_to_tty` and `./install-all.sh`. User: "that's it. so the "permission asking" fix is: you should resume with the same mode as the last time. If it was run by --dangerously-skip-permissions, the resume should also with it" | B36, Part A rule 27 |
 | 29 Nov | agy "Env Set Up" | Second reboot of the machine (uptime 4 min). Restored the 8 other sessions: `AI management` and `money search` into Window 0 (`wt.exe -w 0`), one new window each for the Zindi tabs and the e2 tabs (`wt.exe -w new`), every agy tab with `--dangerously-skip-permissions` (B36). The Codex tabs were started as `codex --yolo resume <thread>`: the flag was inferred from `~/.bash_history` (`codex --yolo`), not from what those sessions had run. Evidence for "restored" was `ps -eo tty,args` (8 processes, flags visible); the window each tab landed in was not checked. The Colab job of the day before had already finished (`[H11B-AGY DONE]` on the vessel executor screen) | B36, A26, Part A rule 27 |
 | 29 Nov | agy "Env Set Up" | The rules gate re-arms after every edit of a file it lists: each of this session's regulation edits made the PreInvocation notice return, and the agent answered some turns with "rules gate still pending" instead of re-reading. The listed file is above the tool's read limit (46,080 bytes per call), so a whole read takes two calls (`ByteOffset=46080`). Batch the edits, then read the file whole once at the end | A29, B31 |
+| 30 Nov | Claude Code "vessel reviewer" | At the user's word to upload a file through Chrome, it uploaded `step6_ensemble_v3.csv` to Zindi (submission `cvtCWuPR`, 23:33 CST) and typed a comment of its own into the form without showing it to the user. The user: "vessel reviewer uploaded drafted texts/docs without asking me to review the detailed contents" | A32, B37 |
+| 30 Nov | Claude Code "vessel executor"; the download template | The VTUAD download script kept the template's default folder, inside the repository on the WSL disk, and the commands for the user named no folder (`tools/vtuad_download.sh`, `tools/vtuad_download.sh vessel`: 3.7 GB and 20.8 GB). The user: "for wsl, the download should go outside wsl, like /mnt/d or even /mnt/e". The template now defaults to a Windows drive on WSL (`WSL_DL_ROOT`, `/mnt/d`) and warns on a folder on the WSL disk | A33, B38 |

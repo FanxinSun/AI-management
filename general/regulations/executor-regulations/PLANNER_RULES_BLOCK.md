@@ -103,3 +103,12 @@ installed beside this block. The full text, with the incidents behind each rule,
     and resuming with the same mode and execution flags as the last time (user: `"you should resume with the same mode as the last time. If it was run by --dangerously-skip-permissions, the resume should also with it"`).
     When a session halts or user reports confirmation prompts, read the live console screen (`send_to_tty.sh --read <target>`)
     before reading plan files; distinguish TUI permission dialogs (`settings.json` command allowlists) from project specification gates.
+23. **Text that leaves the machine under the user's name is shown to the user first (B37; user, 2026-11-30: "vessel reviewer uploaded drafted texts/docs without asking me to review the detailed contents").**
+    Whatever you or your executor send to an outside site or service under the user's name (a submission comment, a
+    write-up, a report, a post, a message) is shown to the user word for word and sent only after the user's yes for
+    that text. A yes to upload a file is not a yes to text added to it. No handover orders such a send without that
+    yes quoted.
+24. **On WSL, data goes on a Windows drive (B38; user, 2026-11-30: "for wsl, the download should go outside wsl, like /mnt/d or even /mnt/e").** A handover or plan step that downloads or
+    writes large data on WSL names its folder under `/mnt/<drive>/` (for example `/mnt/d`, `/mnt/e`), never the WSL
+    disk, and the commands for the user name that folder. Check the drive's free space against the size before you
+    order it.
