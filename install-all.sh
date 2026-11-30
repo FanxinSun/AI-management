@@ -21,5 +21,6 @@ run bash claude/hooks/claude-guardrails/install-claude-guardrails-hook.sh       
 run bash agy/hooks/rules-gate/install-agy-rules-gate-hook.sh                                     # agy rules-gate hook
 run codex/style/codex-focus/install-codex-style.sh                                               # Codex TUI style
 run fix/wsl-clipboard/install-wsl-clipboard.sh                                                   # WSL wl-paste screenshot bridge
+if [ -f viz/install-viz.sh ]; then run bash viz/install-viz.sh; else echo "--- viz: skipped, the submodule is not checked out (git submodule update --init viz)"; fi   # viz kit: the viz command and its skill
 echo "done: $ok ok, $fail failed"
 [ "$fail" -eq 0 ]

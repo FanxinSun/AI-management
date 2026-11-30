@@ -143,6 +143,11 @@ The repository is organized cleanly at the top level into 5 folders — **target
 * **[Samsung Odyssey G8 (`samsung-odyssey-g8`)](fix/samsung-odyssey-g8/README.md)**: Display configuration, VSS auditing, and Night Light / Iris triage.
 * **[Codex `app-server` Socket Starvation (`codex-app-server-socket`)](fix/codex-app-server-socket/README.md)**: "workspace routing discovery timed out" when a supervisor floods the Codex socket; diagnosis and fix.
 
+## 6. Project Visualization Kit — `viz/` (a git submodule)
+
+* **[viz](viz/README.md)**: lets any AI agent visualize the project it works in: each quantity against its expectation and against the previous run, what is blocked, and the few decisions that only the user can take, in plain words. It is its own public repository, [FanxinSun/viz](https://github.com/FanxinSun/viz): `git submodule update --init viz` fetches it into a clone of this repository, and `viz guide` lists its instructions.
+* **A project's viz is managed by a separate session.** Set by the user on 2026-11-30, verbatim: "the viz should be generally managed in a separate ai session, the project should NOT mix viz and project's canonical plans together, especially the project Committee should NOT manage the viz part". A project's viz session works only in the project's `viz/` folder, which is a git repository of its own. No step of viz enters the project's plan, and the project's Committee, manager and executor never manage it. The kit is developed in its own repository, under its own plan (`viz/plan/PLAN.md`).
+
 ---
 
 ## Quick Start
@@ -150,6 +155,7 @@ The repository is organized cleanly at the top level into 5 folders — **target
 ### Install All Portable Tools, Skills & Hooks
 
 ```bash
+git submodule update --init viz   # the viz kit (section 6), a submodule
 ./install-all.sh
 ./general/regulations/executor-regulations/install-executor-rules.sh
 ```
@@ -242,10 +248,11 @@ If Buy Me a Coffee is not convenient, [Alipay](assets/alipay.jpg) is also availa
 │   ├── custom-build/                  # README.md, PLAN.md, launcher/, session-helpers/, source/, tooling/
 │   └── skills/
 │       └── agent-bridge/              # SKILL.md, install-agent-bridge.sh
-└── fix/
-    ├── asus-aura-fans/                # README.md, set-fan-leds.ps1, set-fan-leds.sh
-    ├── codex-app-server-socket/       # README.md
-    ├── nuphy-air96/                   # README.md, apply-nuphy-air96-mappings.sh, default.json
-    ├── samsung-odyssey-g8/            # README.md, check-display.ps1, check-display.sh
-    └── wsl-clipboard/                 # README.md, install-wsl-clipboard.sh, wl-paste, wl-paste.cpp
+├── fix/
+│   ├── asus-aura-fans/                # README.md, set-fan-leds.ps1, set-fan-leds.sh
+│   ├── codex-app-server-socket/       # README.md
+│   ├── nuphy-air96/                   # README.md, apply-nuphy-air96-mappings.sh, default.json
+│   ├── samsung-odyssey-g8/            # README.md, check-display.ps1, check-display.sh
+│   └── wsl-clipboard/                 # README.md, install-wsl-clipboard.sh, wl-paste, wl-paste.cpp
+└── viz/                               # submodule FanxinSun/viz: README.md, bin/viz, vizkit/, docs/, skill/, install-viz.sh
 ```
