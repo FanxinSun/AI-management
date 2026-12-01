@@ -45,7 +45,13 @@ colab exec -s my-run -f train.py --timeout 7200
   ```
 - **Large datasets:** Put files on Google Drive (`gdrive files upload ...`) and mount inside Colab with `colab drivemount /content/drive`.
 
-### 4. Teardown
+### 4. Browser Fallback via Dedicated Chrome (`chrome-ai`, port `9223`)
+When `colab` CLI fails to allocate a GPU stronger than the local RTX 5080 and you use Chrome remote control:
+- **Always open the dedicated zero-prompt Chrome (`Chrome (AI Control)`):** run `~/.local/bin/chrome-ai --open https://colab.research.google.com` (uses `--user-data-dir="C:\Users\<WinUser>\AppData\Local\Google\Chrome\RemoteControl"`, port `9223`, already persistently signed in as `liangpingting6@gmail.com`).
+- **Never** attach to regular Chrome (`User Data` / port `9222` / `DevToolsActivePort`, which prompts `"Allow remote debugging?"` per connection) or create a separate `--user-data-dir`.
+- Fetch `http://127.0.0.1:9223/json/version` (`webSocketDebuggerUrl`) using Windows `node.exe` (`/mnt/c/Program Files/nodejs/node.exe`) or `powershell.exe` with **`</dev/null`** so stdin never hangs from WSL2.
+
+### 5. Teardown
 ```bash
 colab stop -s my-run
 ```

@@ -142,7 +142,7 @@ The repository is organized cleanly at the top level into 5 folders — **target
 * **[ASUS Aura Sync Box Fan LEDs (`asus-aura-fans`)](fix/asus-aura-fans/README.md)**: CLI tool (`set-fan-leds.sh` / `set-fan-leds.ps1`) for chassis ARGB dimming.
 * **[Samsung Odyssey G8 (`samsung-odyssey-g8`)](fix/samsung-odyssey-g8/README.md)**: Display configuration, VSS auditing, and Night Light / Iris triage.
 * **[Codex `app-server` Socket Starvation (`codex-app-server-socket`)](fix/codex-app-server-socket/README.md)**: "workspace routing discovery timed out" when a supervisor floods the Codex socket; diagnosis and fix.
-* **[Dedicated Chrome AI Control (`chrome-remote-control`)](fix/chrome-remote-control/README.md)**: Permanent zero-prompt CDP Chrome profile (`chrome-ai`, port `9223`, `--user-data-dir=...\RemoteControl`) with Windows shortcuts so AI agents connect without triggering `"Allow remote debugging?"`.
+* **[Dedicated Chrome AI Control (`chrome-remote-control`)](fix/chrome-remote-control/README.md)**: Permanent zero-prompt CDP Chrome profile (`~/.local/bin/chrome-ai`, port `9223`, `--user-data-dir=...\RemoteControl`, persistently signed in as `liangpingting6@gmail.com`) with Windows shortcuts (`Chrome (AI Control).lnk`). AI agents must always open/attach to this dedicated Chrome instead of regular Chrome (`User Data` / port `9222`), avoiding `"Allow remote debugging?"` prompts.
 
 ## 6. Project Visualization Kit — `viz/` (a git submodule)
 

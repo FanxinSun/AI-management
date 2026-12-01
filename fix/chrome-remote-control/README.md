@@ -11,8 +11,8 @@ Chrome 136+ / 144+ (observed here on Windows Chrome `158.0.8127.37`):
 
 Running a separate Chrome instance with its own `--user-data-dir` (`C:\Users\ROG\AppData\Local\Google\Chrome\RemoteControl`) and `--remote-debugging-port=9223`:
 - Runs side-by-side with your regular Chrome (`User Data`) without port or lock conflicts (`9222` stays untouched if `User Data` holds it).
-- Never shows the `"Allow remote debugging?"` dialog — verified with two consecutive WebSocket `Target.getTargets` clients on headed Chrome `158.0.8127.37` connecting in 5 ms and 2 ms with zero prompts.
-- Requires signing in **once** inside `Chrome (AI Control)` to whichever Google / Colab / Zindi / GCP accounts AI agents use; sessions persist across restarts and reboots.
+- Never shows the `"Allow remote debugging?"` dialog — verified with two consecutive WebSocket `Target.getTargets` clients on headed Chrome `158.0.8127.37` connecting in 5 ms and 2 ms with zero prompts (and re-verified post-login at 57 ms and 1 ms).
+- **Persistent Login (`liangpingting6@gmail.com`):** Signed in once inside `Chrome (AI Control)` (`RemoteControl\Default`, `PINGTING LIANG`, `clear_on_exit` unset/`None`), so cookies and Google/Colab sessions persist across restarts and reboots. Note that regular Chrome (`User Data`) stores its own encrypted profiles separately (`Default` `sunfxcatl@gmail.com`, `Profile 1` `realpklionmagnus@gmail.com`, `Profile 2` `liangpingting6@gmail.com`, `Profile 3` `vernondabby386@gmail.com`); never copy cookies across directories and never launch an ad-hoc `--user-data-dir` (it will not have the saved login).
 
 ## Install
 
@@ -31,13 +31,23 @@ Both shortcuts launch:
 "C:\Program Files\Google\Chrome\Application\chrome.exe" --remote-debugging-port=9223 --user-data-dir="C:\Users\ROG\AppData\Local\Google\Chrome\RemoteControl" --remote-allow-origins=* --no-first-run --no-default-browser-check
 ```
 
-## Usage (Agents & Humans)
+## Mandatory Agent Workflow (Always Open This Dedicated Chrome)
+
+When any AI agent needs Chrome remote control on this machine:
+1. **Always use `~/.local/bin/chrome-ai`** (port `9223`, `RemoteControl` dir, already signed in as `liangpingting6@gmail.com`). **Never** connect to regular Chrome (`User Data` / port `9222` / `DevToolsActivePort`, which prompts `"Allow remote debugging?"` on every WebSocket client) and **never** invent another `--user-data-dir`.
+2. **Start / open URL / discover WS endpoint:**
+   ```bash
+   ~/.local/bin/chrome-ai                                   # ensure running, print ws://127.0.0.1:9223/devtools/browser/...
+   ~/.local/bin/chrome-ai --status                          # check status without launching
+   ~/.local/bin/chrome-ai --open https://colab.research.google.com  # open URL in RemoteControl Chrome
+   ~/.local/bin/chrome-ai --stop                            # stop only the RemoteControl Chrome instance
+   ```
+3. **Connect from Windows runtime (`node.exe` / `powershell.exe`) with `</dev/null`:**
+   - `--remote-debugging-port=9223` serves `http://127.0.0.1:9223/json/version` (`webSocketDebuggerUrl`) and does **not** write a `DevToolsActivePort` file.
+   - Because WSL2 NAT mode separates Linux `127.0.0.1` from Windows `127.0.0.1`, connect using Windows `node.exe` (`/mnt/c/Program Files/nodejs/node.exe`) or `powershell.exe` on `http://127.0.0.1:9223/json/version`.
+   - **Critical WSL2 hang guard:** Always pass **`</dev/null`** when invoking Windows executables (`powershell.exe`, `cmd.exe`, `node.exe`, `tasklist.exe`) from non-interactive agent shells so they never hang reading open stdin.
 
 ```bash
-chrome-ai            # ensure Chrome (AI Control) is running, print ws://127.0.0.1:9223/devtools/browser/...
-chrome-ai --status   # check status without launching
-chrome-ai --open https://colab.research.google.com
-chrome-ai --stop     # stop only the RemoteControl Chrome instance
+# Example: fetch CDP version from Windows PowerShell without hanging stdin
+powershell.exe -NoProfile -NonInteractive -Command "(Invoke-WebRequest -UseBasicParsing -Uri 'http://127.0.0.1:9223/json/version' -TimeoutSec 2).Content" </dev/null
 ```
-
-From Windows `node.exe` (`/mnt/c/Program Files/nodejs/node.exe`), fetch `http://127.0.0.1:9223/json/version` (`webSocketDebuggerUrl`) instead of reading `User Data\DevToolsActivePort` (note: `--remote-debugging-port` serves `/json/version` on HTTP and does not write a `DevToolsActivePort` file).
