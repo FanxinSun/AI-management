@@ -14,6 +14,8 @@ Can be run:
   codex_auto_resume.py --uninstall         # Remove systemd user service and timer
 """
 
+from __future__ import annotations
+
 import argparse
 import datetime
 import glob
