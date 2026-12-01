@@ -1,0 +1,135 @@
+#!/usr/bin/env bash
+# Manage and connect to the dedicated zero-prompt Chrome (AI Control) instance on WSL2.
+# Uses a non-default --user-data-dir (RemoteControl) with --remote-debugging-port=9223 so Chrome
+# never shows the "Allow remote debugging?" modal on CDP WebSocket connections.
+set -euo pipefail
+
+PORT="${CHROME_AI_PORT:-9223}"
+CHROME_EXE_WIN="${CHROME_AI_EXE:-C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe}"
+CMD_EXE="/mnt/c/WINDOWS/System32/cmd.exe"
+PS_EXE="/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe"
+if [[ ! -x "$PS_EXE" ]]; then
+    PS_EXE="$(command -v powershell.exe || true)"
+fi
+
+if [[ -n "${CHROME_AI_WIN_USER:-}" ]]; then
+    WIN_USER="$CHROME_AI_WIN_USER"
+elif [[ -x "$CMD_EXE" ]]; then
+    WIN_USER="$( (cd /mnt/c && "$CMD_EXE" /d /c "echo %USERNAME%" </dev/null 2>/dev/null) | tr -d '\r\n' || true)"
+    [[ -z "$WIN_USER" || "$WIN_USER" == "%USERNAME%" ]] && WIN_USER="ROG"
+else
+    WIN_USER="ROG"
+fi
+
+WIN_DATA_DIR="${CHROME_AI_DATA_DIR:-C:\\Users\\${WIN_USER}\\AppData\\Local\\Google\\Chrome\\RemoteControl}"
+
+usage() {
+    cat <<'EOF'
+Usage: chrome-ai [--status | --ws | --json | --open URL | --stop | --help]
+
+Manages the dedicated "Chrome (AI Control)" browser instance on Windows from WSL2:
+  User Data Dir : C:\Users\<WinUser>\AppData\Local\Google\Chrome\RemoteControl
+  Debug Port    : 9223 (override with CHROME_AI_PORT)
+
+Options:
+  (no args)     Ensure Chrome (AI Control) is running and print its WebSocket URL
+  --status      Check if port 9223 is listening (exit 0 running, 1 stopped; does not launch)
+  --ws          Ensure running and print only ws://127.0.0.1:<port>/devtools/browser/...
+  --json        Ensure running and print raw /json/version JSON
+  --open URL    Ensure running and open URL in the RemoteControl Chrome instance
+  --stop        Stop only Chrome processes using the RemoteControl user-data-dir
+  --help, -h    Show this help
+EOF
+}
+
+fetch_version_json() {
+    (cd /mnt/c && "$PS_EXE" -NoProfile -NonInteractive -Command \
+        "try { (Invoke-WebRequest -UseBasicParsing -Uri 'http://127.0.0.1:${PORT}/json/version' -TimeoutSec 2).Content } catch { exit 1 }" </dev/null 2>/dev/null) | tr -d '\r'
+}
+
+extract_ws() {
+    python3 -c 'import json,sys; print(json.load(sys.stdin)["webSocketDebuggerUrl"])'
+}
+
+launch_chrome() {
+    local url="${1:-about:blank}"
+    (cd /mnt/c && "$PS_EXE" -NoProfile -NonInteractive -Command "
+        New-Item -ItemType Directory -Force -Path '${WIN_DATA_DIR}' | Out-Null
+        Start-Process -FilePath '${CHROME_EXE_WIN}' -ArgumentList @(
+            '--remote-debugging-port=${PORT}',
+            '--user-data-dir=${WIN_DATA_DIR}',
+            '--remote-allow-origins=*',
+            '--no-first-run',
+            '--no-default-browser-check',
+            '${url}'
+        ) | Out-Null
+    " </dev/null)
+}
+
+wait_for_ready() {
+    local i json=""
+    for i in $(seq 1 30); do
+        if json="$(fetch_version_json)" && [[ -n "$json" ]]; then
+            printf '%s\n' "$json"
+            return 0
+        fi
+        sleep 0.5
+    done
+    echo "chrome-ai: timed out waiting for http://127.0.0.1:${PORT}/json/version" >&2
+    return 1
+}
+
+MODE="ensure"
+OPEN_URL=""
+while (($#)); do
+    case "$1" in
+        --status) MODE="status"; shift ;;
+        --ws) MODE="ws"; shift ;;
+        --json) MODE="json"; shift ;;
+        --stop) MODE="stop"; shift ;;
+        --open)
+            [[ $# -ge 2 ]] || { echo "missing URL for --open" >&2; exit 2; }
+            MODE="open"; OPEN_URL="$2"; shift 2 ;;
+        --help|-h) usage; exit 0 ;;
+        *) echo "unknown option: $1" >&2; usage >&2; exit 2 ;;
+    esac
+done
+
+[[ -x "$PS_EXE" ]] || { echo "chrome-ai: powershell.exe not found (WSL2 required)" >&2; exit 1; }
+
+case "$MODE" in
+    status)
+        if json="$(fetch_version_json)" && [[ -n "$json" ]]; then
+            ws="$(printf '%s' "$json" | extract_ws)"
+            printf 'running %s\n' "$ws"
+            exit 0
+        fi
+        echo "stopped"
+        exit 1
+        ;;
+    stop)
+        (cd /mnt/c && "$PS_EXE" -NoProfile -NonInteractive -Command "
+            Get-CimInstance Win32_Process -Filter \"name='chrome.exe'\" |
+              Where-Object { \$_.CommandLine -like '*\\Google\\Chrome\\RemoteControl*' } |
+              ForEach-Object { Stop-Process -Id \$_.ProcessId -Force -ErrorAction SilentlyContinue }
+        " </dev/null)
+        echo "stopped RemoteControl Chrome (if running)"
+        exit 0
+        ;;
+    open)
+        launch_chrome "$OPEN_URL"
+        json="$(wait_for_ready)"
+        printf '%s' "$json" | extract_ws
+        ;;
+    ensure|ws|json)
+        if ! json="$(fetch_version_json)" || [[ -z "$json" ]]; then
+            launch_chrome "about:blank"
+            json="$(wait_for_ready)"
+        fi
+        if [[ "$MODE" == "json" ]]; then
+            printf '%s\n' "$json"
+        else
+            printf '%s' "$json" | extract_ws
+        fi
+        ;;
+esac

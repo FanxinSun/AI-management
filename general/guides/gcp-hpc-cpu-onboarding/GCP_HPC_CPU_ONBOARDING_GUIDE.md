@@ -44,6 +44,8 @@ Per `developers.google.com/program/plans-and-pricing`, `developers.google.com/pr
 
 ## 3. Human–Agent Co-Execution Pattern ("Break-Down Teaching" on WSL2 Chrome)
 
+> **Zero-Prompt AI Browser Option (`chrome-ai`, added 2026-12-01):** To avoid per-connection `"Allow remote debugging?"` popups completely, use the dedicated `Chrome (AI Control)` profile (`chrome-ai` -> `http://127.0.0.1:9223/json/version`, `--user-data-dir="...\Google\Chrome\RemoteControl"`, see [`fix/chrome-remote-control/`](../../../fix/chrome-remote-control/README.md)) instead of `User Data\DevToolsActivePort` (port `9222`). The steps below apply when attaching to the user's main `User Data` profile instead.
+
 System safety policies strictly prohibit an agent from clicking browser security consent gates (`chrome://inspect/#remote-debugging` toggle, CDP **"Allow"** popups, Google OAuth consent) or filling personal payment/card forms — even when the user grants blanket permission in chat. Rather than stopping at a monolithic refusal ("I cannot do this"), breaking the workflow into atomic agent-prepared steps + single human gate clicks makes the collaboration fast and seamless:
 
 1. **Open `chrome://` URLs in a New Tab (Not a New Window) on WSL2:**
