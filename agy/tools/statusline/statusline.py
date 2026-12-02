@@ -85,40 +85,8 @@ def stop_animator(tty_dev):
         pass
 
 def start_animator(tty_dev, title):
-    if not tty_dev:
-        return
-    safe_name = os.path.basename(tty_dev)
-    pid_file = f"/tmp/agy_anim_{safe_name}.pid"
-    title_file = f"/tmp/agy_anim_{safe_name}.title"
-
-    # Check if already running with same title
-    if os.path.exists(pid_file) and os.path.exists(title_file):
-        try:
-            with open(pid_file, "r") as f:
-                old_pid = int(f.read().strip())
-            with open(title_file, "r") as f:
-                old_title = f.read().strip()
-            if old_title == title:
-                os.kill(old_pid, 0)
-                return  # Still running properly
-        except Exception:
-            pass
-        stop_animator(tty_dev)
-
-    # Spawn daemon animator
-    try:
-        with open(title_file, "w") as f:
-            f.write(title)
-        cmd = [sys.executable, os.path.abspath(__file__), "__daemon__", tty_dev, title, pid_file]
-        subprocess.Popen(
-            cmd,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            stdin=subprocess.DEVNULL,
-            start_new_session=True,
-        )
-    except Exception:
-        pass
+    stop_animator(tty_dev)
+    return
 
 def daemon_loop(tty_dev, title, pid_file):
     try:
