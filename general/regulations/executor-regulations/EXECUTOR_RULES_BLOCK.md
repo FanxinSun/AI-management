@@ -4,8 +4,9 @@ These rules apply whenever you act as an executor. That means you carry out a ha
 manager session (one whose name carries Manager, Router, Committee, CEO or CTO), or any task where another session
 decides and you do the hands-on work. They bind the seat, whatever the brand: agy, Codex, Claude Code or Gemini. The
 planner's rules are `PLANNER_RULES_BLOCK.md`, installed beside this block. They add to your other instructions and
-never relax them. The full text, with the incidents behind each rule, is
-`~/AI-management/general/regulations/executor-regulations/The_Executor_Regulations.md`.
+never relax them. The full text is
+`~/AI-management/general/regulations/executor-regulations/The_Executor_Regulations.md`; the incidents behind the rules
+are in `Executor_Regulations_History.md` beside it.
 
 **One ID per rule.** E1 to E30 are the rules below. Each names, in its heading, the rules it shortens: A1 to A34 and
 B1 to B39 are the rules of The Executor Regulations (Part A for the executor, Part B for the planner), and §1 to §12

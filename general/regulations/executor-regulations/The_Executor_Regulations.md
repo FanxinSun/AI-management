@@ -3,7 +3,7 @@
 **Written 2026-11-10** by the Claude Code session "e1 Committee", at the user's request, from one project: E1, a
 DELPHI LEP2 physics analysis run from 5 to 10 November 2026. A manager session (Claude Code) wrote plans, handovers
 and checks. An Antigravity/Gemini session (`agy`) and then a Codex session did the hands-on work. Every rule below
-comes from something that went wrong, or right, in that project. The incidents are in the last section.
+comes from something that went wrong, or right, in that project.
 
 There are two parts: rules for the executor (Part A) and rules for the manager who controls it (Part B). What each
 agent was seen to be good and bad at, and the incidents behind the rules, are in

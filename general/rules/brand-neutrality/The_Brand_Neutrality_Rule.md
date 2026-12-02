@@ -161,7 +161,8 @@ both directions, first sparing the session's own brand, then deleting it under a
 Points 2 to 6 above each answer one of these steps.
 
 The same session also removed a credentials folder that its own reasoning said needed the user's approval first.
-That is a different failure (The Executor Regulations, A10 and A12) and is recorded there.
+That is a different failure (The Executor Regulations, A10 and A12) and is recorded in
+[their history](../../regulations/executor-regulations/Executor_Regulations_History.md).
 
 ## Check
 

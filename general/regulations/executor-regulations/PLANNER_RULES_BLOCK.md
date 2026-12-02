@@ -5,8 +5,9 @@ you there: by a Manager, Router, Committee, CEO or CTO marker in your session's 
 conversation. You plan, order and judge; an executor session, or your own workflow agents, does the hands-on work.
 The rules bind the seat, whatever the brand: agy, Codex, Claude Code or Gemini. They make no session a planner, they
 add to your other instructions, and they never relax them. The executor's rules are `EXECUTOR_RULES_BLOCK.md`,
-installed beside this block. The full text, with the incidents behind each rule, is
-`~/AI-management/general/regulations/executor-regulations/The_Executor_Regulations.md`, Part B.
+installed beside this block. The full text is
+`~/AI-management/general/regulations/executor-regulations/The_Executor_Regulations.md`, Part B; the incidents behind
+the rules are in `Executor_Regulations_History.md` beside it.
 
 **One ID per rule.** P1 to P25 are the rules below. Each names, in its heading, the rules it shortens: B1 to B39 are
 Part B of The Executor Regulations (A1 to A34 its Part A), and §1 to §12 the sections of `~/.claude/CLAUDE.md`. E1 to

@@ -44,7 +44,7 @@ Open sessions keep the old binary until restarted (the script writes a new file 
 - Known risk: the new code allocates (`concatstring2`) at a place the Go compiler gave no stack map for. The script zeroes
   the stack slots the map could name, so a garbage collection during that call reads zeros. If agy ever crashes in
   `/resume`, revert with the `cp` above and say so here.
-- The Executor Regulations, incident table, row "28 Nov agy /resume", records the whole story.
+- The incident table in the history of the Executor Regulations ([`Executor_Regulations_History.md`](../../../general/regulations/executor-regulations/Executor_Regulations_History.md)), row "28-29 Nov", agy "Env Set Up", **`/resume` scope and labels**, records the whole story.
 
 ## Related agy settings (`~/.gemini/antigravity-cli/settings.json`)
 
