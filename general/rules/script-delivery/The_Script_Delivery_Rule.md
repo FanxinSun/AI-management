@@ -110,7 +110,7 @@ before the user has run it.
    names the user's direct instruction as what lifts it. Building and delivering a correct script is the executor's
    own work: no order, handover or approval from a manager gates it, and the manager's part is the check.
 
-Points 2 and 6 apply Executor rules 1 and 8 (no make-up; a check must be able to fail) to a script's format. Point 3
+Points 2 and 6 apply E1 and E8 (no make-up; a check must be able to fail) to a script's format. Point 3
 is the pipeline guide's §5, point 5, made a duty of both sides.
 
 ## By seat
@@ -125,14 +125,12 @@ is the pipeline guide's §5, point 5, made a duty of both sides.
 | 6. Answers and states | Gives what was asked, the script with its check. Words a state as it is. Asks only what nothing answers | Words a state as it is. Lists for the user only questions that nothing answers |
 | 7. The user's own word | Does what its own user tells it directly, and tells the manager. Builds and delivers the script itself, with no manager's order | Sets no hold that the user's direct instruction does not lift, holds no script for a handover, and does not ask the user again |
 
-The installed short forms are rule 22 of the executor rules and rules 6 to 9 of the planner rules. These rules came
+The installed short forms are E22 of the executor rules and P6 to P9 of the planner rules. These rules came
 of the correcting session's own mistakes (see the incident) and are installed with them:
-- **A checker, a fixture and a written command are proven before they are handed on:** executor rule 23, planner
-  rule 10.
-- **An acknowledgment covers every file it stands for:** executor rule 17, planner rule 11.
-- **Point 7, and asking only what nothing answers (the evening):** executor rules 24 and 25, planner rules 18 and 19.
-- **A check covers the path the user's run takes (the fourth mistake):** executor rules 22 and 23, planner rules 6
-  and 10.
+- **A checker, a fixture and a written command are proven before they are handed on:** E23, P10.
+- **An acknowledgment covers every file it stands for:** E17, P11.
+- **Point 7, and asking only what nothing answers (the evening):** E24 and E25, P18 and P19.
+- **A check covers the path the user's run takes (the fourth mistake):** E22 and E23, P6 and P10.
 
 ## The checker (`check_frame.py`)
 
@@ -286,10 +284,10 @@ The_Script_Delivery_Rule.md in the AI-management repository.
 
 ## Where it is in force
 
-- **The executor, in every brand:** rules 22 to 25 of
-  [`EXECUTOR_RULES_BLOCK.md`](../../regulations/executor-regulations/EXECUTOR_RULES_BLOCK.md), and rules 17 and 18
-  of the handover block in [`HANDOVER_RULES.md`](../../regulations/executor-regulations/HANDOVER_RULES.md), with rule 19.
-- **The planner, in every brand:** rules 6 to 11, 18 and 19 of
+- **The executor, in every brand:** E22 to E25 of
+  [`EXECUTOR_RULES_BLOCK.md`](../../regulations/executor-regulations/EXECUTOR_RULES_BLOCK.md), which the handover block
+  in [`HANDOVER_RULES.md`](../../regulations/executor-regulations/HANDOVER_RULES.md) carries under the same IDs.
+- **The planner, in every brand:** P6 to P11, P18 and P19 of
   [`PLANNER_RULES_BLOCK.md`](../../regulations/executor-regulations/PLANNER_RULES_BLOCK.md).
 - **How they are installed:** `install-executor-rules.sh` puts both blocks into agy's global rules
   (`~/.gemini/config/AGENTS.md`, always loaded) and into the Codex and Claude Code skills `executor-rules` and
@@ -347,8 +345,7 @@ are recorded by the same test as the others:
   asked for the acknowledgment. One session read three of the nine changed files and acknowledged. The other read
   five whole and four in part, and acknowledged. Nothing checked an agy or Codex acknowledgment.
 
-What prevents them now: executor rule 23 and planner rule 10 for the first; for the second, executor rule 17, planner
-rule 11 and [`ack_reads.py`](../mandatory-repo-read/ack_reads.py), which reads the session's own log
+What prevents them now: E23 and P10 for the first; for the second, E17, P11 and [`ack_reads.py`](../mandatory-repo-read/ack_reads.py), which reads the session's own log
 ([The Mandatory Repo-Read Rule](../mandatory-repo-read/The_Mandatory_Repo_Read_Rule.md), "How to acknowledge").
 
 **The evening.** At 21:14 the user asked the executor for "the correct script". It answered with a page of
@@ -369,7 +366,7 @@ questions as "the user's to decide", and told the sessions to ask the user where
 fit. The answers were already there. A resumable script keeps what is on disk. Point 4 says that a run of a script
 under correction is a test. The user had asked for the templates' format. The hold also made a manager's handover
 the condition for an executor's script, and the user rejected that: "your restriction to "only a manager can ..."
-sucks". What prevents it now: point 7, executor rules 22, 24 and 25, planner rules 9, 18 and 19, and the linter's
+sucks". What prevents it now: point 7, E22, E24 and E25, P9, P18 and P19, and the linter's
 `HOLD_WITHOUT_USER` warning, which flags the hold line of that notice.
 
 **The correcting session's fourth mistake.** At 22:21 the user asked the session that wrote this rule to check the
@@ -387,7 +384,7 @@ The user, at 22:57: "the format is not good as expected. It keeps jumping". The 
 22:07 already showed the scrolling: the new checker fails it with lines printed between frames. What prevents it now:
 - the pipeline's own dashboard and its workers (`chunked-pipeline/README.md`, "The screen");
 - point 2, which asks for captures on the path the user's run takes;
-- executor rules 22 and 23, and planner rules 6 and 10;
+- E22 and E23, and P6 and P10;
 - `check_frame.py`, which fails a terminal capture that scrolls, and a complete capture with no file in flight.
 
 ## Check

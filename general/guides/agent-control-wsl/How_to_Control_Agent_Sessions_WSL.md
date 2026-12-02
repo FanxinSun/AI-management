@@ -172,6 +172,32 @@ ps -eo tty,args | grep -E "agy --|codex" | grep -v -E "grep|bg-updater"      # c
 - A tab that opens on a permission dialog was started without the flag it had before: read the screen
   (`send_to_tty.sh --read <target>`) before looking for another cause.
 
+## Relaunching a job in its own tab, and opening a new `agy` tab (2026-12-02)
+
+How rule B36 of the Executor Regulations (E27, P22) is carried out on WSL; the details moved here from that rule on
+2026-12-03.
+
+- **Back to the tab it came from** (user, 2026-12-02: "this is the SOP: go back to where it came from"). Find the
+  tab's shell (`ps -t <tty>`) and read its screen (`send_to_tty.sh --read <target>`), then relaunch the modified
+  script there: `send_to_tty --raw pid:<shell_pid>` or `--tty <pts>`. Never move it into an agent's background
+  task, and never leave the prompt for the user to re-type.
+- **Stopping the old command without killing the wrapper.** In a wrapper or handoff shell whose own command line
+  contains the pattern, `pkill -f "<pattern>"` matches itself and kills the wrapper (`agy:306565`, 2 December).
+  Bracket one character (`[x]pattern`), or scan `/proc/[0-9]*/cmdline` and skip `os.getpid()` and `os.getppid()`.
+- **Opening a new `agy` tab** (found 2026-12-02, `agy:2234`):
+  - launch through a login shell, `bash -lic "agy --dangerously-skip-permissions"`: with a bare `-- agy` the tab
+    dies, because `~/.local/bin` is not on the non-login `PATH`;
+  - `wt.exe -w 0` targets the most recently used window, not the caller's: focus the caller's own Windows Terminal
+    window first, through UI Automation (`CASCADIA_HOSTING_WINDOW_CLASS`), then run `wt.exe -w 0 new-tab ...`;
+  - never probe an unknown `wt.exe` subcommand with `--help`: `wt.exe move-tab --help` opened a stray window;
+  - after the session boots, name it with `send_to_tty --raw <target> "/rename <name>"` (`agy`'s own title
+    overwrites `wt.exe --title`), then check the tab's window through UI Automation and the `TITLE` column of
+    `send_to_tty.sh --list`.
+- **A permission prompt is not a gate of the plan.** Claude Code's allow rules in `settings.json` match a command's
+  prefix exactly: `~/.local/bin/send_to_tty` and `$HOME/.local/bin/send_to_tty` are different prefixes, and the
+  one that is not allowed stops the session at a permission dialog. Read the screen before looking for a gate in the
+  plan.
+
 ## Caveats
 
 - Long text arrives in chunks of about 16 bytes, like fast typing, not as one paste.

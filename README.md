@@ -9,10 +9,10 @@ Tools, regulations, rules, templates, and configuration guides for multi-agent C
 Having your AI agent (or team of agents) read and install this repository fundamentally upgrades how autonomous AI sessions behave on your machine. Instead of isolated, unpredictable, and hallucination-prone agents, you get a disciplined, interconnected, and production-ready multi-agent engineering environment:
 
 ### 1. Hallucination-Free, Disciplined Agent Execution
-* **Zero Make-Up (Rule 1)**: Every number, metric, path, error, and quoted line must come directly from real tool output or files. Agents are barred from inventing facts or guessing file states.
-* **Strict Plan Adherence (Rule 2 & 5)**: Agents follow ordered handover plans step-by-step. They cannot silently alter specifications, delete user code, or take unauthorized shortcuts.
-* **Anti-Regression & Independent Verification (Rule 4 & 8)**: Work already verified is strictly preserved. Every test and check must be capable of failing on an independent source rather than trivially validating against a copy of itself.
-* **Copy-Paste Ready Deliverables (Rule 14)**: Whenever manual user execution is required, agents must provide the exact, full runnable command at the very end of their response.
+* **Zero Make-Up (E1)**: Every number, metric, path, error, and quoted line must come directly from real tool output or files. Agents are barred from inventing facts or guessing file states.
+* **Strict Plan Adherence (E2, E5)**: Agents follow ordered handover plans step-by-step. They cannot silently alter specifications, delete user code, or take unauthorized shortcuts.
+* **Anti-Regression & Independent Verification (E4, E8)**: Work already verified is strictly preserved. Every test and check must be capable of failing on an independent source rather than trivially validating against a copy of itself.
+* **Copy-Paste Ready Deliverables (E14)**: Whenever manual user execution is required, agents must provide the exact, full runnable command at the very end of their response.
 
 ### 2. Autonomous Cross-Terminal Multi-Agent Collaboration (`send_to_tty`)
 * **Breaks Agent Silos**: Enables agents running across different terminal tabs or multiplexers (Windows Terminal, tmux, macOS Terminal) to message each other, dispatch work, and coordinate complex pipelines.
@@ -23,7 +23,7 @@ Having your AI agent (or team of agents) read and install this repository fundam
 * **Interactive Picker Blocker**: Intercepts fragile TUI selection prompts (`AskUserQuestion`), forcing verifiable plain-text approvals with clear provenance trails.
 * **Numerical & Code Hygiene**: Hooks refuse edits introducing `1 - cdf` floating-point precision loss in statistical functions (enforcing `.sf`) and prevent brittle hardcoded `python3.X` site-packages paths.
 * **Pre-Flight Spec Linter (`check_spec.py`)**: Automatically detects vague handover contracts, missing CLI flags, and formatting drift before handovers are executed.
-* **Repository Safety (Rule 11 & 12)**: Strictly gates git push operations and protects unowned/third-party repositories from unauthorized modifications.
+* **Repository Safety (E11, E12)**: Strictly gates git push operations and protects unowned/third-party repositories from unauthorized modifications.
 
 ### 4. Production-Grade Templates & UI Telemetry
 * **Standardized Download Dashboard**: Provides a battle-tested threaded downloader (`fetch_dst.py` + `download_wrapper.sh`) with in-place live redraws, `<100`-col layout, HTTP Range resumption, and POSIX exit codes.
@@ -37,7 +37,7 @@ Running `./install-all.sh` configures hooks, skills, and `$PATH` utilities acros
 
 ## Repository Organization
 
-The repository is organized cleanly at the top level into 5 folders — **target AI brand** (`general/`, `claude/`, `agy/`, `codex/`) plus **`fix/`** (host/hardware/WSL fixes) — and subdivided by **usage category** (`regulations/`, `rules/`, `templates/`, `guides/`, `tools/`, `hooks/`, `skills/`, `style/`, `custom-build/`), with **one case per folder**.
+The repository is organized at the top level by **target AI brand** (`general/`, `claude/`, `agy/`, `codex/`), plus **`fix/`** (host/hardware/WSL fixes), the **`viz/`** submodule (the viz kit, a repository of its own) and `assets/` (images for this README), and subdivided by **usage category** (`regulations/`, `rules/`, `templates/`, `guides/`, `tools/`, `hooks/`, `skills/`, `style/`, `custom-build/`), with **one case per folder**.
 
 ---
 
@@ -45,7 +45,7 @@ The repository is organized cleanly at the top level into 5 folders — **target
 
 ### Regulations (`general/regulations/`)
 * **[Executor Regulations](general/regulations/executor-regulations/The_Executor_Regulations.md)**  
-  Strict rules for `agy`, Codex, and Claude Code sessions acting as executors (no made-up facts, apply given lists exactly, keep what was verified), rules for the manager who orders them, agent profiles, and incident history. The rules bind the seat, whatever the brand: [`EXECUTOR_RULES_BLOCK.md`](general/regulations/executor-regulations/EXECUTOR_RULES_BLOCK.md) for the executor and [`PLANNER_RULES_BLOCK.md`](general/regulations/executor-regulations/PLANNER_RULES_BLOCK.md) for the planner are installed for agy, Codex and Claude Code by [`install-executor-rules.sh`](general/regulations/executor-regulations/install-executor-rules.sh), and [`HANDOVER_RULES.md`](general/regulations/executor-regulations/HANDOVER_RULES.md) is the block to paste into a handover.
+  Strict rules for `agy`, Codex, and Claude Code sessions acting as executors (no made-up facts, apply given lists exactly, keep what was verified), and rules for the manager who orders them; the agent profiles and the incident history are in [`Executor_Regulations_History.md`](general/regulations/executor-regulations/Executor_Regulations_History.md). Every rule has one ID (A and B in the Regulations, E and P in the short forms; since 2026-12-03), and `check_spec.py --rules` keeps the copies in step. The rules bind the seat, whatever the brand: [`EXECUTOR_RULES_BLOCK.md`](general/regulations/executor-regulations/EXECUTOR_RULES_BLOCK.md) for the executor and [`PLANNER_RULES_BLOCK.md`](general/regulations/executor-regulations/PLANNER_RULES_BLOCK.md) for the planner are installed for agy, Codex and Claude Code by [`install-executor-rules.sh`](general/regulations/executor-regulations/install-executor-rules.sh), and [`HANDOVER_RULES.md`](general/regulations/executor-regulations/HANDOVER_RULES.md), built from the executor block by `build_handover_block.py`, is the block to paste into a handover.
 * **[Others' Repositories Regulation](general/regulations/others-repositories/The_Others_Repositories_Regulation.md)**  
   Set by the user on 2026-11-17: without the user's direct approval, no modification, merge, or pull request on a repository (or repo-like resource) that the user does not own.
 * **[Real-Case Sample Upload Regulation](general/regulations/real-case-sample-upload/The_Real_Case_Sample_Upload_Regulation.md)**  
@@ -93,7 +93,7 @@ The repository is organized cleanly at the top level into 5 folders — **target
 * **[Google Cloud HPC CPU Onboarding & Co-Execution Guide](general/guides/gcp-hpc-cpu-onboarding/GCP_HPC_CPU_ONBOARDING_GUIDE.md)**  
   Colab CPU vs. Zen 5 desktop vs. GCP `H4D`/`C4D`, `$0`-upfront Ultra Developer Program credit onboarding (avoiding the `$5` Prepay trap), SKU exclusions, WSL2 multi-profile CDP human–agent break-down workflow, and cross-brand `gcp-cpu-compute` skill installer ([`install-gcp-cpu-skill.sh`](general/guides/gcp-hpc-cpu-onboarding/install-gcp-cpu-skill.sh)).
 * **[Poe.com CLI Local WSL2 Connection Guide](general/guides/poe-cli-wsl/POE_CLI_WSL_GUIDE.md)**  
-  Drive Poe.com models (Claude-Fable-5.1, Claude 3.5/4.5, Gemini 3.8/4 Flash, Grok, GPT) from the terminal via points-billed execution on `sunfxcatl@gmail.com`, zero-interruption background Windows Chrome cookie sync (`sync_poe_cookies_wsl.sh`), and cross-brand `poe-cli` skill.
+  Drive Poe.com models (Claude-Fable-5.1, Claude 3.5/4.5, Gemini 3.8/4 Flash, Grok, GPT) from the terminal via points-billed execution on the user's Poe account, zero-interruption background Windows Chrome cookie sync (`sync_poe_cookies_wsl.sh`), and cross-brand `poe-cli` skill.
 * **[macOS iMessage & chat.db Automation Guide](general/guides/macos-messages-automation/MACOS_MESSAGES_AUTOMATION_GUIDE.md)**  
   Reading `chat.db`, multi-image consecutive message split handling, avoiding `imagent` TCC sandbox denials, bypassing broken Sequoia AppleScript `send file`, native pasteboard compose, and rigorous delivery verification.
 
@@ -144,7 +144,7 @@ The repository is organized cleanly at the top level into 5 folders — **target
 * **[ASUS Aura Sync Box Fan LEDs (`asus-aura-fans`)](fix/asus-aura-fans/README.md)**: CLI tool (`set-fan-leds.sh` / `set-fan-leds.ps1`) for chassis ARGB dimming.
 * **[Samsung Odyssey G8 (`samsung-odyssey-g8`)](fix/samsung-odyssey-g8/README.md)**: Display configuration, VSS auditing, and Night Light / Iris triage.
 * **[Codex `app-server` Socket Starvation (`codex-app-server-socket`)](fix/codex-app-server-socket/README.md)**: "workspace routing discovery timed out" when a supervisor floods the Codex socket; diagnosis and fix.
-* **[Dedicated Chrome AI Control (`chrome-remote-control`)](fix/chrome-remote-control/README.md)**: Permanent zero-prompt CDP Chrome profile (`~/.local/bin/chrome-ai`, port `9223`, `--user-data-dir=...\RemoteControl`, persistently signed in as `liangpingting6@gmail.com`) with Windows shortcuts (`Chrome (AI Control).lnk`). AI agents must always open/attach to this dedicated Chrome instead of regular Chrome (`User Data` / port `9222`), avoiding `"Allow remote debugging?"` prompts.
+* **[Dedicated Chrome AI Control (`chrome-remote-control`)](fix/chrome-remote-control/README.md)**: Permanent zero-prompt CDP Chrome profile (`~/.local/bin/chrome-ai`, port `9223`, `--user-data-dir=...\RemoteControl`, persistently signed in to its Google account) with Windows shortcuts (`Chrome (AI Control).lnk`). AI agents must always open/attach to this dedicated Chrome instead of regular Chrome (`User Data` / port `9222`), avoiding `"Allow remote debugging?"` prompts.
 
 ## 6. Project Visualization Kit — `viz/` (a git submodule)
 
@@ -201,7 +201,7 @@ If Buy Me a Coffee is not convenient, [Alipay](assets/alipay.jpg) is also availa
 │   └── alipay.jpg
 ├── general/
 │   ├── regulations/
-│   │   ├── executor-regulations/      # The_Executor_Regulations.md, EXECUTOR_RULES_BLOCK.md, PLANNER_RULES_BLOCK.md, HANDOVER_RULES.md, installer
+│   │   ├── executor-regulations/      # The_Executor_Regulations.md, Executor_Regulations_History.md, EXECUTOR_RULES_BLOCK.md, PLANNER_RULES_BLOCK.md, HANDOVER_RULES.md, build_handover_block.py, installer
 │   │   ├── others-repositories/       # The_Others_Repositories_Regulation.md
 │   │   └── real-case-sample-upload/   # The_Real_Case_Sample_Upload_Regulation.md
 │   ├── rules/

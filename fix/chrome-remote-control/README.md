@@ -12,7 +12,7 @@ Chrome 136+ / 144+ (observed here on Windows Chrome `158.0.8127.37`):
 Running a separate Chrome instance with its own `--user-data-dir` (`C:\Users\ROG\AppData\Local\Google\Chrome\RemoteControl`) and `--remote-debugging-port=9223`:
 - Runs side-by-side with your regular Chrome (`User Data`) without port or lock conflicts (`9222` stays untouched if `User Data` holds it).
 - Never shows the `"Allow remote debugging?"` dialog — verified with two consecutive WebSocket `Target.getTargets` clients on headed Chrome `158.0.8127.37` connecting in 5 ms and 2 ms with zero prompts (and re-verified post-login at 57 ms and 1 ms).
-- **Persistent Login (`liangpingting6@gmail.com`):** Signed in once inside `Chrome (AI Control)` (`RemoteControl\Default`, `PINGTING LIANG`, `clear_on_exit` unset/`None`), so cookies and Google/Colab sessions persist across restarts and reboots. Note that regular Chrome (`User Data`) stores its own encrypted profiles separately (`Default` `sunfxcatl@gmail.com`, `Profile 1` `realpklionmagnus@gmail.com`, `Profile 2` `liangpingting6@gmail.com`, `Profile 3` `vernondabby386@gmail.com`); never copy cookies across directories and never launch an ad-hoc `--user-data-dir` (it will not have the saved login).
+- **Persistent Login:** Signed in once to its Google account inside `Chrome (AI Control)` (`RemoteControl\Default`, `clear_on_exit` unset/`None`), so cookies and Google/Colab sessions persist across restarts and reboots. Note that regular Chrome (`User Data`) stores its own encrypted profiles separately (`Default`, `Profile 1`, `Profile 2`, `Profile 3`, each signed in to its own account); never copy cookies across directories and never launch an ad-hoc `--user-data-dir` (it will not have the saved login).
 
 ## Install
 
@@ -34,7 +34,7 @@ Both shortcuts launch:
 ## Mandatory Agent Workflow (Always Open This Dedicated Chrome)
 
 When any AI agent needs Chrome remote control on this machine:
-1. **Always use `~/.local/bin/chrome-ai`** (port `9223`, `RemoteControl` dir, already signed in as `liangpingting6@gmail.com`). **Never** connect to regular Chrome (`User Data` / port `9222` / `DevToolsActivePort`, which prompts `"Allow remote debugging?"` on every WebSocket client) and **never** invent another `--user-data-dir`.
+1. **Always use `~/.local/bin/chrome-ai`** (port `9223`, `RemoteControl` dir, already signed in to its Google account). **Never** connect to regular Chrome (`User Data` / port `9222` / `DevToolsActivePort`, which prompts `"Allow remote debugging?"` on every WebSocket client) and **never** invent another `--user-data-dir`.
 2. **Start / open URL / discover WS endpoint:**
    ```bash
    ~/.local/bin/chrome-ai                                   # ensure running, print ws://127.0.0.1:9223/devtools/browser/...

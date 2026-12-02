@@ -11,10 +11,17 @@ Catches concrete defect classes observed in multi-agent physics/software workflo
   - CDF_TAIL: the same upper-tail cancellation for any other distribution, `1 - <dist>.cdf(x)`, direct or
     through a temporary (use `.sf` / `.logsf`). Comments and string literals are never findings.
   - HARDCODED_PY_MINOR_SITE: hardcoded `.local/lib/python3.<N>/site-packages`.
-  - SPLITLINES_LINE_NUM: `.splitlines(` usage (splits on form feeds `\x0c`; violates Rule 9).
+  - SPLITLINES_LINE_NUM: `.splitlines(` usage (splits on form feeds `\x0c`; violates E9).
   - FIXED_BOUND_MINIMIZE: unexpanded hardcoded `minimize_scalar(..., method='bounded', bounds=(...))`.
   - PLAN_LAYOUT: a Markdown file that is a plan file by name (`plan` or `subplan` as a whole word of the
     name) but does not sit where The Project Planning Rule puts plan files (added 2026-11-26).
+  - RULES_ID, RULES_COVERAGE, RULES_REF, RULES_HANDOVER, RULES_BARE_REF, RULES_SIZE (`--rules`, added
+    2026-12-03): a rule whose ID differs from its number, an A or B rule with no short form, an ID or § that
+    does not exist, a handover block not built from the executor block, a bare rule number in a file on the
+    reading list, and a listed file over 45,000 bytes.
+
+`--rules [ROOT]` makes only the RULES_* checks on the AI-management repository at ROOT (default: the one that
+holds this script); exit 0 when there is no finding, 1 when there is one, 2 when a needed file is missing.
 
 `--plan-layout` makes only the PLAN_LAYOUT check, on every Markdown file under the given directories and
 on the given file paths, existing or planned; exit 0 when every plan file is canonical, 1 otherwise.
@@ -84,7 +91,7 @@ HEADER_NOTE_RE = re.compile(
 
 HARDCODED_PY_SITE_RE = re.compile(r"\.local/lib/python3\.\d+/site-packages")
 
-# A hold that keeps a session from its work until another session acts (2026-11-27, planner rule 18): it must name
+# A hold that keeps a session from its work until another session acts (2026-11-27, P18): it must name
 # the user's direct instruction as what lifts it. Text in backticks or quotation marks, and quoted (">") lines, are
 # quotations, not holds.
 HOLD_UNTIL_RE = re.compile(r"\b(?:until|till|before|waits?\s+for|awaiting)\b[^.;]*\b(?:handover|hand-over|committee|manager|planner|router|nudge)", re.IGNORECASE)
@@ -145,7 +152,7 @@ def lint_markdown(path: Path, text: str) -> List[Finding]:
             findings.append(Finding(
                 "WARN", "HOLD_WITHOUT_USER", str(path), idx,
                 "Holds a session from its work until another session acts, without naming the user's direct instruction "
-                "as what lifts the hold (planner rule 18; the user, 2026-11-27).",
+                "as what lifts the hold (P18; the user, 2026-11-27).",
             ))
 
     if NO_REASK_RE.search(text) and not TIMESTAMP_RE.search(text):
@@ -656,7 +663,7 @@ def _token_site_and_splitlines(path: Path, text: str, lines: List[str]) -> List[
             seen_split.add(tok.start[0])
             findings.append(Finding(
                 "WARN", "SPLITLINES_LINE_NUM", str(path), tok.start[0],
-                "`.splitlines()` also splits on form feeds (`\\x0c`); use `.split('\\n')` when counting file/PDF lines (Executor Rule 9).",
+                "`.splitlines()` also splits on form feeds (`\\x0c`); use `.split('\\n')` when counting file/PDF lines (E9).",
             ))
     return findings
 
@@ -691,7 +698,7 @@ def lint_python(path: Path, text: str) -> List[Finding]:
     for ln in sorted(splitlines_lines):
         findings.append(Finding(
             "WARN", "SPLITLINES_LINE_NUM", str(path), ln,
-            "`.splitlines()` also splits on form feeds (`\\x0c`); use `.split('\\n')` when counting file/PDF lines (Executor Rule 9).",
+            "`.splitlines()` also splits on form feeds (`\\x0c`); use `.split('\\n')` when counting file/PDF lines (E9).",
         ))
     findings.sort(key=lambda f: (f.line, f.code))
     return findings
@@ -989,6 +996,277 @@ def hook_main() -> int:
         print(reason)
         return 10
     return 0
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# --rules (added 2026-12-03): one ID per rule, every rule of the Regulations with a short form, every cited ID
+# existing, the handover block built from the executor block, no bare rule numbers and no oversized file on the
+# reading list.
+
+RULES_MAX_BYTES = 45000
+RULES_REGS_DIR = "general/regulations/executor-regulations"
+RULES_READING_LIST = "general/rules/mandatory-repo-read/reading-list.txt"
+RULES_FILES = {
+    "regs": RULES_REGS_DIR + "/The_Executor_Regulations.md",
+    "exec": RULES_REGS_DIR + "/EXECUTOR_RULES_BLOCK.md",
+    "plan": RULES_REGS_DIR + "/PLANNER_RULES_BLOCK.md",
+    "handover": RULES_REGS_DIR + "/HANDOVER_RULES.md",
+    "builder": RULES_REGS_DIR + "/build_handover_block.py",
+}
+RULE_LINE_RE = re.compile(r"^(\d+)(a?)\. \*\*(?:([AEBP])(\d+)(a?) · )?")
+RULE_ID_TOKEN_RE = re.compile(r"(?<![\w/.#-])([AEBP])(\d+)(a?)(?!\w)")
+RULE_RANGE_RE = re.compile(r"(?<![\w/.#-])([AB])(\d+)\s*[–-]\s*\1?(\d+)(?!\w)")
+RULE_SECTION_RE = re.compile(r"§(\d+)")
+BARE_RULE_REF_RE = re.compile(
+    r"(?<![\w`])(?:(?:[Ee]xecutor|[Pp]lanner|[Mm]anager|[Hh]andover)\s+)?[Rr]ules?\s+\d+"
+    r"|(?<![\w`.])[AB][1-7]\.\d+a?(?![\w`])"
+)
+INLINE_CODE_RE = re.compile(r"`[^`\n]*`")
+
+
+def _blank_code(lines: List[str]) -> List[str]:
+    """The lines with fenced blocks and inline code spans blanked, so that `A100` or a quoted command is no ID."""
+    out, fenced = [], False
+    for line in lines:
+        if line.lstrip().startswith("```"):
+            fenced = not fenced
+            out.append("")
+            continue
+        out.append("" if fenced else INLINE_CODE_RE.sub(lambda m: " " * len(m.group(0)), line))
+    return out
+
+
+def _reading_list(root: Path) -> List[str]:
+    paths = []
+    for raw in (root / RULES_READING_LIST).read_text(encoding="utf-8").split("\n"):
+        words = raw.split("#", 1)[0].split()
+        path = words[0] if len(words) == 1 else words[1] if len(words) == 2 else None
+        if path and path not in paths:          # a file listed for both platforms is one file
+            paths.append(path)
+    return paths
+
+
+def _parse_rules(rel: str, lines: List[str], want: str, findings: List[Finding]):
+    """{id: line} for the rules of one file or part, and {id: heading text}; findings for IDs that do not fit."""
+    ids: Dict[str, int] = {}
+    heads: Dict[str, str] = {}
+    expect = 1
+    for i, line in enumerate(lines):
+        m = RULE_LINE_RE.match(line)
+        if not m:
+            continue
+        num, sub, letter, idnum, idsub = m.groups()
+        if letter is None:
+            findings.append(Finding("ERROR", "RULES_ID", rel, i + 1, f"rule {num}{sub} carries no ID ({want}{num}{sub})"))
+            continue
+        rid = f"{letter}{idnum}{idsub}"
+        if letter != want or (idnum, idsub) != (num, sub):
+            findings.append(Finding("ERROR", "RULES_ID", rel, i + 1,
+                                    f"rule {num}{sub} carries the ID {rid}; it must be {want}{num}{sub}"))
+            continue
+        if not sub:
+            if int(num) != expect:
+                findings.append(Finding("ERROR", "RULES_ID", rel, i + 1,
+                                        f"{rid} comes where {want}{expect} is due: number the rules 1, 2, 3, ... in order"))
+            expect = int(num) + 1
+        ids[rid] = i + 1
+        head = " ".join(lines[i:i + 4])
+        head = head[head.index(" · ") + 3:]
+        heads[rid] = head.split("**", 1)[0]
+    return ids, heads
+
+
+def _cited(text: str) -> Set[str]:
+    """The A and B rule IDs that a heading names, ranges (A1–A5) expanded."""
+    out: Set[str] = set()
+    for m in RULE_RANGE_RE.finditer(text):
+        a, b = int(m.group(2)), int(m.group(3))
+        out.update(f"{m.group(1)}{k}" for k in range(a, b + 1))
+    for m in RULE_ID_TOKEN_RE.finditer(text):
+        if m.group(1) in "AB":
+            out.add(f"{m.group(1)}{m.group(2)}{m.group(3)}")
+    return out
+
+
+def rules_findings(root: Path) -> Tuple[Dict[str, int], List[Finding]]:
+    findings: List[Finding] = []
+    missing = [RULES_FILES[k] for k in RULES_FILES if not (root / RULES_FILES[k]).is_file()]
+    if not (root / RULES_READING_LIST).is_file():
+        missing.append(RULES_READING_LIST)
+    if missing:
+        raise FileNotFoundError("not found under %s: %s" % (root, ", ".join(missing)))
+    text = {k: (root / RULES_FILES[k]).read_text(encoding="utf-8") for k in ("regs", "exec", "plan", "handover")}
+    lines = {k: v.split("\n") for k, v in text.items()}
+    blank = {k: _blank_code(v) for k, v in lines.items()}
+
+    # 1. IDs: E in the executor block, P in the planner block, A and B in Parts A and B of the Regulations.
+    e_ids, e_heads = _parse_rules(RULES_FILES["exec"], blank["exec"], "E", findings)
+    p_ids, p_heads = _parse_rules(RULES_FILES["plan"], blank["plan"], "P", findings)
+    regs = blank["regs"]
+    a_at = next((i for i, l in enumerate(regs) if l.startswith("## Part A")), None)
+    b_at = next((i for i, l in enumerate(regs) if l.startswith("## Part B")), None)
+    if a_at is None or b_at is None or b_at < a_at:
+        findings.append(Finding("ERROR", "RULES_ID", RULES_FILES["regs"], 1, "no '## Part A' heading before a '## Part B' heading"))
+        a_ids, b_ids = {}, {}
+    else:
+        part_a = [""] * len(regs)
+        part_b = [""] * len(regs)
+        part_a[a_at:b_at] = regs[a_at:b_at]
+        part_b[b_at:] = regs[b_at:]
+        a_ids, _ = _parse_rules(RULES_FILES["regs"], part_a, "A", findings)
+        b_ids, _ = _parse_rules(RULES_FILES["regs"], part_b, "B", findings)
+    known = set(e_ids) | set(p_ids) | set(a_ids) | set(b_ids)
+
+    # 2. Coverage: every A rule is shortened by an E rule, every B rule by a P or an E rule.
+    by_e: Set[str] = set().union(*[_cited(h) for h in e_heads.values()]) if e_heads else set()
+    by_p: Set[str] = set().union(*[_cited(h) for h in p_heads.values()]) if p_heads else set()
+    for rid, at in a_ids.items():
+        if rid not in by_e:
+            findings.append(Finding("ERROR", "RULES_COVERAGE", RULES_FILES["regs"], at,
+                                    f"{rid} has no short form: no E rule's heading names it"))
+    for rid, at in b_ids.items():
+        if rid not in by_p and rid not in by_e:
+            findings.append(Finding("ERROR", "RULES_COVERAGE", RULES_FILES["regs"], at,
+                                    f"{rid} has no short form: no P or E rule's heading names it"))
+
+    # 3. Every cited ID exists, and every § is a section of ~/.claude/CLAUDE.md (1 to 12).
+    for k in ("regs", "exec", "plan", "handover"):
+        for i, line in enumerate(blank[k]):
+            if "handover-lint: allow" in lines[k][i]:
+                continue
+            for m in RULE_ID_TOKEN_RE.finditer(line):
+                rid = f"{m.group(1)}{m.group(2)}{m.group(3)}"
+                if rid not in known:
+                    findings.append(Finding("ERROR", "RULES_REF", RULES_FILES[k], i + 1, f"{rid} is no rule's ID"))
+            for m in RULE_SECTION_RE.finditer(line):
+                if not 1 <= int(m.group(1)) <= 12:
+                    findings.append(Finding("ERROR", "RULES_REF", RULES_FILES[k], i + 1,
+                                            f"§{m.group(1)}: ~/.claude/CLAUDE.md has sections §1 to §12"))
+
+    # 4. The handover block is the one built from the executor block.
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("build_handover_block", str(root / RULES_FILES["builder"]))
+    builder = importlib.util.module_from_spec(spec)
+    keep, sys.dont_write_bytecode = sys.dont_write_bytecode, True     # no __pycache__ in the repository
+    try:
+        spec.loader.exec_module(builder)
+    finally:
+        sys.dont_write_bytecode = keep
+    try:
+        built = builder.build(text["exec"])
+        have = builder.current_block(text["handover"])
+        if have != built:
+            begin = next(i for i, l in enumerate(lines["handover"]) if l.startswith(builder.BEGIN))
+            a, b = have.split("\n"), built.split("\n")
+            k = next(j for j in range(max(len(a), len(b))) if (a[j] if j < len(a) else None) != (b[j] if j < len(b) else None))
+            findings.append(Finding("ERROR", "RULES_HANDOVER", RULES_FILES["handover"], begin + 2 + k,
+                                    "the handover block differs from the one built from EXECUTOR_RULES_BLOCK.md; run "
+                                    + RULES_FILES["builder"] + " --write"))
+    except (builder.ParseError, ValueError, StopIteration) as e:
+        findings.append(Finding("ERROR", "RULES_HANDOVER", RULES_FILES["handover"], 1, f"cannot build or find the block: {e}"))
+
+    # 5. The reading list: every file there, under the size one read holds, and citing rules by ID.
+    listed = _reading_list(root)
+    for rel in listed:
+        p = root / rel
+        if not p.is_file():
+            findings.append(Finding("ERROR", "RULES_SIZE", RULES_READING_LIST, 1, f"listed file not found: {rel}"))
+            continue
+        size = p.stat().st_size
+        if size > RULES_MAX_BYTES:
+            findings.append(Finding("ERROR", "RULES_SIZE", rel, 1,
+                                    f"{size} bytes, more than the {RULES_MAX_BYTES} one read holds: split it"))
+        flines = p.read_text(encoding="utf-8").split("\n")
+        for i, line in enumerate(_blank_code(flines)):
+            if "handover-lint: allow" in flines[i]:
+                continue
+            for m in BARE_RULE_REF_RE.finditer(line):
+                findings.append(Finding("ERROR", "RULES_BARE_REF", rel, i + 1,
+                                        f"'{m.group(0)}' cites a rule by a bare number; cite its ID (E, P, A, B or §)"))
+    counts = {"E": len(e_ids), "P": len(p_ids), "A": len(a_ids), "B": len(b_ids), "listed": len(listed)}
+    return counts, findings
+
+
+def rules_main(root_arg: str) -> int:
+    root = Path(root_arg) if root_arg else Path(__file__).resolve().parents[3]
+    try:
+        counts, findings = rules_findings(root)
+    except (OSError, UnicodeDecodeError) as e:
+        print(f"check_spec.py --rules: {e}", file=sys.stderr)
+        return 2
+    for f in findings:
+        print(f.format())
+    print(f"Checked the rules in {root}: {counts['E']} executor (E), {counts['P']} planner (P), {counts['A']} Part A "
+          f"and {counts['B']} Part B rules, {counts['listed']} listed file(s): {len(findings)} finding(s)")
+    return 1 if findings else 0
+
+
+def rules_selftest(check) -> None:
+    builder_src = Path(__file__).resolve().parents[3] / RULES_FILES["builder"]
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        regs = root / RULES_REGS_DIR
+        regs.mkdir(parents=True)
+        (root / "general/rules/mandatory-repo-read").mkdir(parents=True)
+        (root / "docs").mkdir()
+        (root / RULES_FILES["builder"]).write_bytes(builder_src.read_bytes())
+        (root / RULES_READING_LIST).write_text(
+            "# list\n" + "\n".join(RULES_FILES[k] for k in ("regs", "exec", "plan", "handover"))
+            + "\nlinux docs/guide.md\ndarwin docs/guide.md\n", encoding="utf-8")
+        files = {
+            "regs": "# Regs\n\n## Part A. Executor\n\n1. **A1 · Copy.** One (§1).\n2. **A2 · Order.** Two.\n"
+                    "2a. **A2a · Amended.** Two a.\n\n## Part B. Manager\n\n1. **B1 · Page.** See A2.\n"
+                    "2. **B2 · Protect.** On `A100` GPUs.\n",
+            "exec": "## Executor rules\n\n**User gates come first.** Gates (E2).\n\n"
+                    "1. **E1 · Copy (A1, A2a).** Core one.\n   - Detail one.\n2. **E2 · Order (A2; B2).** Core two.\n",
+            "plan": "## Planner rules\n\n1. **P1 · Page (B1–B2).** Core (E1).\n",
+            "handover": "# Handover\n\n<!-- BEGIN GENERATED by build_handover_block.py from EXECUTOR_RULES_BLOCK.md: "
+                        "do not edit by hand -->\n<!-- END GENERATED -->\n\nTail (P1).\n",
+        }
+        for k, v in files.items():
+            (root / RULES_FILES[k]).write_text(v, encoding="utf-8")
+        (root / "docs/guide.md").write_text("A guide that cites E1.\n", encoding="utf-8")
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("bhb_selftest", str(root / RULES_FILES["builder"]))
+        bhb = importlib.util.module_from_spec(spec)
+        keep, sys.dont_write_bytecode = sys.dont_write_bytecode, True
+        try:
+            spec.loader.exec_module(bhb)
+        finally:
+            sys.dont_write_bytecode = keep
+        hand = root / RULES_FILES["handover"]
+        hand.write_text(bhb.splice(hand.read_text(encoding="utf-8"), bhb.build(files["exec"])), encoding="utf-8")
+
+        def codes() -> List[str]:
+            return sorted(f.code for f in rules_findings(root)[1])
+
+        clean = codes()
+        check("rules: a consistent fixture has no finding (ranges expanded, `A100` is no ID)", clean == [], repr(clean))
+
+        def mutate(key_or_path, old, new, want, label):
+            p = root / (RULES_FILES[key_or_path] if key_or_path in RULES_FILES else key_or_path)
+            before = p.read_text(encoding="utf-8")
+            assert old in before, old
+            p.write_text(before.replace(old, new, 1), encoding="utf-8")
+            got = codes()
+            p.write_text(before, encoding="utf-8")
+            check("rules: " + label, got == want, repr(got))
+
+        # E3 in E2's place: its ID is wrong, so A2 loses its short form, "E2" and "E3" name no rule, and the
+        # handover block no longer matches the executor block.
+        mutate("exec", "2. **E2 · ", "2. **E3 · ",
+               ["RULES_COVERAGE", "RULES_HANDOVER", "RULES_ID", "RULES_REF", "RULES_REF"], "an ID that differs from its number")
+        mutate("exec", "(A1, A2a)", "(A1)", ["RULES_COVERAGE", "RULES_HANDOVER"], "an A rule that no E heading names")
+        mutate("plan", "(B1–B2)", "(B2)", ["RULES_COVERAGE"], "a B rule that no P or E heading names")
+        mutate("regs", "See A2.", "See B7.", ["RULES_REF"], "a cited ID that does not exist")
+        mutate("regs", "One (§1).", "One (§13).", ["RULES_REF"], "a section that CLAUDE.md does not have")
+        mutate("exec", "Core two.", "Core two, changed.", ["RULES_HANDOVER"], "a handover block not rebuilt")
+        mutate("docs/guide.md", "cites E1.", "cites rule 12.", ["RULES_BARE_REF"], "a bare rule number on the list")
+        mutate("docs/guide.md", "cites E1.", "cites A1.3.", ["RULES_BARE_REF"], "a section.rule number on the list")
+        mutate("docs/guide.md", "cites E1.", "cites rule 12. <!-- handover-lint: allow -->", [],
+               "the allow marker waives a bare number")
+        mutate("docs/guide.md", "cites E1.\n", "cites E1.\n" + "x" * RULES_MAX_BYTES + "\n", ["RULES_SIZE"],
+               "a listed file over the size of one read")
 
 
 def selftest() -> int:
@@ -1291,6 +1569,8 @@ def selftest() -> int:
             repr([lint_bad, lint_good, lint_waived]),
         )
 
+    rules_selftest(check)
+
     print("RESULT:", "PASS" if ok else "FAIL")
     return 0 if ok else 1
 
@@ -1304,6 +1584,10 @@ def main() -> int:
     ap.add_argument("--plan-layout", action="store_true",
                     help="Check only the plan-file layout (The Project Planning Rule): every Markdown file under the "
                          "given directories, and the given file paths, existing or planned. Exit 0 if all canonical, 1 if not.")
+    ap.add_argument("--rules", nargs="?", const="", metavar="ROOT",
+                    help="Check the rule IDs and their short forms, the handover block and the reading list of the "
+                         "AI-management repository at ROOT (default: the repository that holds this script). "
+                         "Exit 0 if no finding, 1 if any, 2 if a needed file is missing.")
     ap.add_argument("paths", nargs="*", help="Files or directories to check.")
     args = ap.parse_args()
 
@@ -1311,6 +1595,8 @@ def main() -> int:
         return selftest()
     if args.hook:
         return hook_main()
+    if args.rules is not None:
+        return rules_main(args.rules)
     if not args.paths:
         ap.error("provide at least one path or --selftest")
 

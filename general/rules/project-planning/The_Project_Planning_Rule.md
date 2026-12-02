@@ -132,7 +132,7 @@ The user's words, relayed by a manager session:
 This rule says where plans live and what shape they have. Who may change them follows the seats
 ([The Executor Regulations](../../regulations/executor-regulations/The_Executor_Regulations.md)): making the plan is
 the manager's work, and an executor does not change the plan. It inserts the manager's exact texts when told to,
-insert-only (Part A, rule 13).
+insert-only (A13).
 
 ## Plan files from before the rule
 
@@ -187,7 +187,7 @@ The_Project_Planning_Rule.md in the AI-management repository.
 
 - Claude Code on the WSL machine: section 3 of `~/.claude/CLAUDE.md` (since 2026-09-23, each addendum on its date),
   the session-start reminder, and the plan-file guard hook.
-- Every agent: rule 20 of [`EXECUTOR_RULES_BLOCK.md`](../../regulations/executor-regulations/EXECUTOR_RULES_BLOCK.md),
+- Every agent: E20 of [`EXECUTOR_RULES_BLOCK.md`](../../regulations/executor-regulations/EXECUTOR_RULES_BLOCK.md),
   which `install-executor-rules.sh` installs into agy's global rules and into the Codex and Claude Code
   executor-rules skills; the required reading list of
   [The Mandatory Repo-Read Rule](../mandatory-repo-read/The_Mandatory_Repo_Read_Rule.md); and the manager's checklist

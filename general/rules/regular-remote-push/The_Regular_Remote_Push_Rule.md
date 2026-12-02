@@ -23,8 +23,8 @@ The quotation above is the rule. The sections below say how sessions apply it. W
 
 This rule adds to existing regulations. One of them changed with the user's ruling of 2026-11-25, the executors' "no push":
 
-- **Others' Repositories Regulation (rule 12):** this push rule applies *only* to repositories the user owns. A repository the user does not own falls under that regulation: never push to, branch, or modify it without the user's direct approval. (Corrected 2026-11-25: the line used to say that the regulation applies only to the user's own repositories.)
-- **No data or secrets in git (rule 11):** never commit or push private data, credentials, tokens, or protected inputs. Describe data-dependent blockers in text without leaking protected content.
+- **Others' Repositories Regulation (E12):** this push rule applies *only* to repositories the user owns. A repository the user does not own falls under that regulation: never push to, branch, or modify it without the user's direct approval. (Corrected 2026-11-25: the line used to say that the regulation applies only to the user's own repositories.)
+- **No data or secrets in git (E11):** never commit or push private data, credentials, tokens, or protected inputs. Describe data-dependent blockers in text without leaking protected content.
 - **Standing permission for private repositories (the user's ruling, 2026-11-25).** The executor rules used to say "no push unless the user approved it", which left this rule without effect for every handover: the executor committed and waited, and a supervisor still could not review from the remote. The Supreme-Committee session put this to the user with the proposal "for private repositories you own, 'push regularly' is a standing permission; public repositories and the OSS review gate stay ask-each-time", and the user answered "agree all with you, fix as you proposed". So a session pushes to a private repository the user owns at milestones, completed steps and blockers, without asking.
 - **Push gates that stay:** a public repository (the user, 2026-07-30: "DO NOT PUSH ANYTHING TO THOSE PUBLIC REPOS OR DOMAINS WITHOUT MY PERMISSION"); the OSS contribution track, where the user reviews a change before any commit or push; and any project, plan or handover that requires the user's yes for each push. There, commit the status/progress update locally and ask the user to approve the push promptly.
 - **Private and the user's, or gated:** check the remote (`gh repo view --json isPrivate,owner`, or the host's equivalent). If it cannot be established that the remote is private and the user's, treat the push as gated.
@@ -48,7 +48,7 @@ own without direct approval. Full text: The_Regular_Remote_Push_Rule.md in the A
 
 ## Where it is in force
 
-- Rule 16 of [`EXECUTOR_RULES_BLOCK.md`](../../regulations/executor-regulations/EXECUTOR_RULES_BLOCK.md) (installed into `~/.gemini/config/AGENTS.md`, `~/.codex/skills/executor-rules/SKILL.md`, and `~/.claude/skills/executor-rules/SKILL.md`).
+- E16 of [`EXECUTOR_RULES_BLOCK.md`](../../regulations/executor-regulations/EXECUTOR_RULES_BLOCK.md) (installed into `~/.gemini/config/AGENTS.md`, `~/.codex/skills/executor-rules/SKILL.md`, and `~/.claude/skills/executor-rules/SKILL.md`).
 - The machine rules file of Claude Code on the WSL machine (`~/.claude/CLAUDE.md`, section 8), since 2026-11-25. It was not in that file before, although this document said so.
 
 ## Origin

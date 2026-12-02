@@ -46,7 +46,7 @@ This rule strengthens Claude Code sessions — whether sitting in the **Manager 
   5. Keep counterfactual/sensitivity tables strictly *ceteris paribus* (vary one truth parameter per comparison) and match exact-vs-asymptotic reference targets to the formula actually implemented.
 
 ### T5. Supervisor Seat Boundaries & Header-Addendum Reconciliation
-- **Why:** While `REPLY.md` line 8 asserted *"ran one calculation of my own that reads no E1 file"*, `Papers Supervisor` compiled and executed `sigcheck.cc` over 24 E1 simulation `.dump` files (`35,987` events) outside E1's compute logger, violating both its read-only header claim and the Manager/Supervisor vs Executor seat split (`The_Executor_Regulations.md` Part B & Rule 7).
+- **Why:** While `REPLY.md` line 8 asserted *"ran one calculation of my own that reads no E1 file"*, `Papers Supervisor` compiled and executed `sigcheck.cc` over 24 E1 simulation `.dump` files (`35,987` events) outside E1's compute logger, violating both its read-only header claim and the Manager/Supervisor vs Executor seat split (`The_Executor_Regulations.md` Part B and E7).
 - **Rule:**
   1. A Supervisor or Reviewer session under a read-only/independent brief may run pure mathematical scripts with zero project-file reads, but must hand C++ builds or multi-file runs over project `.dump`/data files to the project's logged Executor route.
   2. Whenever appending an `Addendum` or `Erratum`, update/annotate any superseded statement in the top header (`Limits kept`, `What I ran`, `Approved cap`) so no top-of-file summary misleads a reader.

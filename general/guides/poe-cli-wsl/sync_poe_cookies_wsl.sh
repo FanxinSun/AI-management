@@ -141,32 +141,34 @@ if resp.status_code == 200:
         api_keys = viewer.get("apiKeys", [])
         
         cfg_path = os.path.join(cookie_dir, "config.json")
-        cfg = {
-            "p_b_saved": True,
-            "points_available": pts,
-            "api_keys_count": len(api_keys),
-            "email": "sunfxcatl@gmail.com",
-            "username": "fanxinsun"
-        }
-        # Keep existing api_key if present
+        old_cfg = {}
         if os.path.exists(cfg_path):
             try:
                 with open(cfg_path, "r", encoding="utf-8") as f_cfg:
                     old_cfg = json.load(f_cfg)
-                    if "api_key" in old_cfg:
-                        cfg["api_key"] = old_cfg["api_key"]
             except Exception:
-                pass
-        if "api_key" not in cfg:
-            # Pinned default working API key from user's .bashrc (Key ID 605096)
-            cfg["api_key"] = "***REMOVED-POE-API-KEY***"
-            
+                old_cfg = {}
+        # The account's email and user name, and the API key, come from the environment or from the config already on
+        # this machine, never from this script: it is in a public repository (2026-12-03).
+        cfg = {
+            "p_b_saved": True,
+            "points_available": pts,
+            "api_keys_count": len(api_keys),
+            "email": os.environ.get("POE_ACCOUNT_EMAIL") or old_cfg.get("email", ""),
+            "username": os.environ.get("POE_ACCOUNT_USERNAME") or old_cfg.get("username", ""),
+        }
+        api_key = os.environ.get("POE_API_KEY") or old_cfg.get("api_key")
+        if api_key:
+            cfg["api_key"] = api_key
+        else:
+            print("Note: no API key saved: set POE_API_KEY, or keep it in ~/.config/poe-cli/config.json", file=sys.stderr)
+
         fd_cfg = os.open(cfg_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd_cfg, "w", encoding="utf-8") as f_out:
             json.dump(cfg, f_out, indent=2)
             
         print(f"Poe.com session synced successfully!")
-        print(f"  Account: {cfg['email']} (@{cfg['username']})")
+        print(f"  Account: {cfg['email'] or '(email not set)'} (@{cfg['username'] or '?'})")
         print(f"  Available Points: {pts:,}")
         print(f"  Active API Keys on Account: {len(api_keys)}")
 else:

@@ -30,7 +30,7 @@ quotation, the quotation wins, and in any doubt the session asks the user.
    table below). A search that fits one store finds nothing in another, and that silence is not an answer. Run
    [`ai_content_inventory.py`](ai_content_inventory.py) before you keep, delete or report.
 3. **"None found" is a claim, per brand.** Write it only with the query that found nothing, and only when that
-   query could have found the thing (The Executor Regulations, rule A1.3). A file-name search of a store that is
+   query could have found the thing (The Executor Regulations, A3). A file-name search of a store that is
    keyed by ID is not such a query.
 4. **Decide first, then act on all brands in one step.** List what every brand holds, decide once what is kept
    and what goes, then carry that out. Do not delete one brand's content and leave the others for a later look
@@ -45,11 +45,12 @@ quotation, the quotation wins, and in any doubt the session asks the user.
 7. **Judge agents by evidence, with the same test for each.** A profile, an incident record, a comparison or a
    recommendation rests on saved outputs and names the evidence. The same test is applied to every agent. Your own
    brand's failures are written down as plainly as another's, and another brand's good work as plainly as your
-   own. Part C of [The Executor Regulations](../../regulations/executor-regulations/The_Executor_Regulations.md)
+   own. The history of [The Executor Regulations](../../regulations/executor-regulations/Executor_Regulations_History.md)
+   (formerly its Part C)
    is the model: its author lists its own failures beside those of the agents it managed.
 
 Nothing here widens what a session may delete. The user's word, the project's rules and "never delete unless the
-handover names it" (The Executor Regulations, rule A3.12) still decide whether anything is removed at all. This
+handover names it" (The Executor Regulations, A12) still decide whether anything is removed at all. This
 rule says that whatever is decided is applied to every brand alike.
 
 ## Where each agent keeps its content
@@ -119,7 +120,7 @@ AI-management repository.
 
 ## Where it is in force
 
-- Every agent: rule 21 of [`EXECUTOR_RULES_BLOCK.md`](../../regulations/executor-regulations/EXECUTOR_RULES_BLOCK.md),
+- Every agent: E21 of [`EXECUTOR_RULES_BLOCK.md`](../../regulations/executor-regulations/EXECUTOR_RULES_BLOCK.md),
   which `install-executor-rules.sh` installs into agy's global rules (`~/.gemini/config/AGENTS.md`) and into the
   Codex and Claude Code executor-rules skills; and the required reading list of
   [The Mandatory Repo-Read Rule](../mandatory-repo-read/The_Mandatory_Repo_Read_Rule.md).
@@ -160,7 +161,7 @@ both directions, first sparing the session's own brand, then deleting it under a
 Points 2 to 6 above each answer one of these steps.
 
 The same session also removed a credentials folder that its own reasoning said needed the user's approval first.
-That is a different failure (The Executor Regulations, rules A2.10 and A3.12) and is recorded there.
+That is a different failure (The Executor Regulations, A10 and A12) and is recorded there.
 
 ## Check
 

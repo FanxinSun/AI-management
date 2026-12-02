@@ -36,19 +36,24 @@ Every session MUST read the entire `~/AI-management` rule set **at least once** 
 17. `general/rules/project-planning/The_Project_Planning_Rule.md`
 18. `general/rules/brand-neutrality/The_Brand_Neutrality_Rule.md`
 19. `general/rules/script-delivery/The_Script_Delivery_Rule.md`
-20. Platform bridge guide as applicable: `general/guides/agent-control-macos/How_to_Control_Agent_Sessions_macOS.md` or `general/guides/agent-control-wsl/How_to_Control_Agent_Sessions_WSL.md`.
+20. `general/regulations/real-case-sample-upload/The_Real_Case_Sample_Upload_Regulation.md`
+21. Platform bridge guide as applicable: `general/guides/agent-control-macos/How_to_Control_Agent_Sessions_macOS.md` or `general/guides/agent-control-wsl/How_to_Control_Agent_Sessions_WSL.md`.
 
 ### How to acknowledge
 
 **Reading is the acknowledgment, for every brand.** What differs is where the proof of the reading is kept.
 
 **Claude Code (since 2026-11-25).** The rules-gate hook records each listed file that the session reads
-whole with the Read tool, by content, and refuses the session's other tools until every listed file is read. There is
+whole with the Read tool, by content, and refuses the session's other tools until every listed file is read. Since
+2026-12-03 it counts what the tool returned: one read that came back complete, or several whose lines together
+cover the file. A read cut short by the tool's size cap counts for nothing (before, such a read was counted). There is
 no command to run and none that can record it: `ack-rules.sh claude-<session_id>` only reports what is read. After a
 commit the hook asks only for the listed files whose content changed. The list the hook uses is
-[`reading-list.txt`](reading-list.txt) beside this file: items 1 to 19 above and the platform's bridge guide. Keep the
-two in step, and keep host and hardware fixes out of these files (they go in `fix/`), because every change to a listed
-file sends every session back to read it.
+[`reading-list.txt`](reading-list.txt) beside this file: items 1 to 20 above and the platform's bridge guide (item 21).
+Keep the two in step, and keep host and hardware fixes out of these files (they go in `fix/`), because every change to
+a listed file sends every session back to read it. Keep every listed file under 45,000 bytes, so that one read can
+hold it (Claude Code's Read returns about 25,000 tokens, agy's 46,080 bytes):
+`general/tools/handover-lint/check_spec.py --rules` fails on a bigger one, and the gate's installer warns about it.
 
 **agy and Codex (since 2026-11-27): checked in the session's own log.** [`ack_reads.py`](ack_reads.py) looks in the
 log that the session itself writes: agy's transcript, or Codex's session log.
@@ -85,7 +90,7 @@ Whenever a task involves downloading datasets, files, or artifacts that the user
    - Keep the **in-place dashboard UI** (`\033[<n>A\033[J`, refreshed every 5 s on TTY / 30 s when piped): overall progress + ETA, windowed speeds, one bar per record/group, active files being fetched, and the **narrow layout below 100 columns**.
    - Keep the **`status` subcommand** (read-only, creates nothing, checks done/partial/bad/missing with no network), **automatic default folder** on bare `./wrapper.sh`, **Ctrl-C safe HTTP Range resume**, **size + checksum verification** (`*.bad` on failure, `fetch-log.tsv`, `SHA256SUMS`), **single-instance guard** skipping self/ancestors/descendants/`caffeinate`, and **exit codes `0` / `1` / `2` / `3`**.
    - Test through the exact launch wrapper (including `status` and `<100` col narrow layout) before delivering.
-3. **Rule 14 (Full runnable command at the very end):** the final element of your closing message MUST be the complete, exact, copy-paste-ready command line(s) (with `cd <repo>` or absolute paths, and all options) for the user to run.
+3. **E14 (Full runnable command at the very end):** the final element of your closing message MUST be the complete, exact, copy-paste-ready command line(s) (with `cd <repo>` or absolute paths, and all options) for the user to run.
 4. **Chain downstream data processing per `CHUNKED_PIPELINE_GUIDE.md` (amended 2026-11-27):** whenever the task includes data processing, skimming, filtering, or validation after download, do **not** stop silently after writing `SHA256SUMS`. Follow [`general/guides/chunked-pipeline-workflow/CHUNKED_PIPELINE_GUIDE.md`](../../guides/chunked-pipeline-workflow/CHUNKED_PIPELINE_GUIDE.md): chain download -> verification -> processing/skimming -> automated checks -> bridge wakeup (`send_to_tty.sh` to Manager/Committee) inside an unattended resumable script (and keep raw downloads until independent Manager acceptance on bounded disk).
 5. **Prove the format before you claim it (2026-11-27):** capture the script's screen at 100 and 80 columns, on the path the user's run takes (the user's wrapper, a terminal, the data as it will be), run `~/AI-management/general/rules/script-delivery/check_frame.py` on the captures, and paste the commands and their output with the delivery. Without it write "format not compared". Build the script by copying the templates' files, and where no template fits what was asked, say so and ask the user. See [`The_Script_Delivery_Rule.md`](../script-delivery/The_Script_Delivery_Rule.md).
 

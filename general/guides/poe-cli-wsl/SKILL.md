@@ -1,12 +1,12 @@
 ---
 name: poe-cli
-description: Query Poe.com AI models and bots from the terminal, inspect compute points balance, list available models, and sync browser credentials. Use when asked to query models on Poe (e.g. Claude-Fable-5.1, Claude 3.5/4.5 Haiku/Sonnet, Gemini, Grok, GPT, or custom bots), check Poe account/points status for sunfxcatl@gmail.com, or test Poe connectivity.
+description: Query Poe.com AI models and bots from the terminal, inspect compute points balance, list available models, and sync browser credentials. Use when asked to query models on Poe (e.g. Claude-Fable-5.1, Claude 3.5/4.5 Haiku/Sonnet, Gemini, Grok, GPT, or custom bots), check the user's Poe account/points status, or test Poe connectivity.
 ---
 
 # poe-cli: query Poe.com models and manage points from the terminal
 
 Use `poe-cli` to query Poe bots, monitor compute points, and list model pricing.
-Billed directly to `sunfxcatl@gmail.com`'s monthly compute points allotment (1.65 million points/month).
+Billed directly to the user's Poe account's monthly compute points allotment (1.65 million points/month).
 
 ## Quick Verification
 

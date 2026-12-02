@@ -64,7 +64,7 @@ Multi-agent pipelines amplify silent errors unless every stage enforces determin
 2. **Strict Structural Guards & Sync Drift = 0:**
    - Run automated project guards (`check_no_home_paths.py`, `check_headers`, `check_ref_tolerance`, `check_reachable`, `check_untested`, `check_lite_drift`, forbidden-symbol grep) on every sync. Zero drift and zero hardcoded home paths are hard gates.
 3. **Mandatory Append-Only Job Loggers (`JSONL`):**
-   - `prep` and `runner` log every compiler `check`, `build`, `compile`, `link`, and `run` invocation to an append-only JSONL ledger (`jobs_p1_*.jsonl` / R1 job log). Reports must derive job counts, non-zero exit counts, and wall-time sums strictly from the JSONL file (Executor Rule 7).
+   - `prep` and `runner` log every compiler `check`, `build`, `compile`, `link`, and `run` invocation to an append-only JSONL ledger (`jobs_p1_*.jsonl` / R1 job log). Reports must derive job counts, non-zero exit counts, and wall-time sums strictly from the JSONL file (E7).
 4. **Dual-Comparator Verification & Mathematical Residual Proofs:**
    - Numeric outputs are verified by two independent comparators (`compare_l72` + `cx11`).
    - Do **not** blindly trust raw bitwise/ULP counters when linear algebra decompositions have sign/near-zero ambiguities: in `L-7-3f` (`qr`), `_KEY_U64` reported `~8.7e18` ULPs on `4x3` matrices solely where mathematical zero entries (`±1e-16`) crossed `0.0`. Instead of relaxing ULP cutoffs or guessing, dispatch a dedicated verification order (`P1-24`) computing exact factorization residuals (`max |Q*R - A*P| <= 2.22e-15`), orthogonality (`max |Q'*Q - I| <= 6.66e-16`), and element-wise deltas (`<= 4.16e-15`) to separate benign IEEE zero-crossing from real defects.

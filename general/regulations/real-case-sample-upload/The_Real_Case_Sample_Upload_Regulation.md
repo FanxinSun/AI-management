@@ -22,7 +22,7 @@ The quotation above is the regulation. The sections below say how sessions apply
    - Copy drafts and typed owner messages strictly by script from git history, saved files, or the session transcript JSONL (`No make-up`). Never retype or paraphrase them.
    - Use the **same `source_id`** across multiple feedback rounds of the same document set (`L2-6a`: follow-up rounds share one `source_id` and count as one case), increment `round`, set `parent_submission_id`, and record `owner_sent_or_approved_version` when the owner sends or confirms the final version.
 4. **Cross-machine paths & strict privacy boundaries.**
-   - Clone `FanxinSun/ownvoice-real-cases` to `~/ownvoice-private/ownvoice-real-cases` on macOS/Linux, or to `/mnt/d/ownvoice-real-cases` on WSL (Rule 29: bulk data on Windows drive).
+   - Clone `FanxinSun/ownvoice-real-cases` to `~/ownvoice-private/ownvoice-real-cases` on macOS/Linux, or to `/mnt/d/ownvoice-real-cases` on WSL (E29: bulk data on a Windows drive).
    - Fail closed unless `gh repo view FanxinSun/ownvoice-real-cases --json isPrivate --jq .isPrivate` returns `true` before pushing.
    - **Never** edit `cases/`, `exports/`, `scripts/`, or another agent's submission directory under `incoming/`.
    - **Never** leak raw drafts, handwritten feedback readings, or private case prose into public repositories (`AI-management`, etc.), cross-agent bridge messages, or public inbox notes. Bridge/inbox reports MUST contain counts, hashes, `submission_id`, `source_id`, `round`, and rule IDs only.

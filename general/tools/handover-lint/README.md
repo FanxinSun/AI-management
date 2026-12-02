@@ -11,17 +11,30 @@ Added on **2026-11-24** after inspecting multi-agent failures in E1 Step 5a acro
 2. **`ERROR [RETIRED_PATH]`** — Flags references to removed pre-reorganization `AI-management` paths (`AI-management/agy-bridge/send_to_tty.sh`, `rules-gate/ack-rules.sh`, `executor-rules/...`, `download-ui-template/...`, old `How_to_Control_Other_Agy_Sessions_*.md`) while permitting installed runtime directories like `~/.claude/agy-bridge/` and bare prose labels like `` `rules-gate/` ``. <!-- handover-lint: allow -->
 3. **`WARN [APPROVAL_PICKER_PATTERN]`** — Warns on quoted `"(Recommended)"` picker selections in approval records (`D89`/`D90`) or `"Do not ask the user again"` relays lacking an audited timestamp (`HH:MM` / ISO UTC). <!-- handover-lint: allow -->
 4. **`WARN [ADDENDUM_HEADER_DRIFT]`** — Warns when a document gains an `## Addendum` / `## Erratum` section while its top header still asserts an unannotated absolute claim such as `"reads no E1 file"` (`REPLY.md` line 8 vs `sigcheck.cc`).
-5. **`WARN [HOLD_WITHOUT_USER]`** (added 2026-11-27, planner rule 18) — Warns on a line that holds a session from its work until another session acts (a handover, the Committee, a manager, a nudge) and does not name the user's direct instruction as what lifts the hold. Example: `change no file in tools/ until the Committee's handover`, from the correction notice of 2026-11-27, which an executor then held up against its own user's request. Quotations are not holds: text in backticks or quotation marks, `>` lines and fenced blocks are skipped, and so is a negated wait ("do not wait for the Committee"). On 2026-11-27 it found nothing in this repository's documents, and 13 lines in the older handovers of `~/.claude/handover/`. All 13 are holds that only a manager's word lifts.
+5. **`WARN [HOLD_WITHOUT_USER]`** (added 2026-11-27, P18) — Warns on a line that holds a session from its work until another session acts (a handover, the Committee, a manager, a nudge) and does not name the user's direct instruction as what lifts the hold. Example: `change no file in tools/ until the Committee's handover`, from the correction notice of 2026-11-27, which an executor then held up against its own user's request. Quotations are not holds: text in backticks or quotation marks, `>` lines and fenced blocks are skipped, and so is a negated wait ("do not wait for the Committee"). On 2026-11-27 it found nothing in this repository's documents, and 13 lines in the older handovers of `~/.claude/handover/`. All 13 are holds that only a manager's word lifts.
 
 ### On `.py` scripts
 1. **`ERROR [NORM_CDF_TAIL]`** — Rejects `1 - stats.norm.cdf(...)` or `1 - ndtr(...)`, which suffers catastrophic float64 cancellation to `0.0` at $z \ge 8.2924$ (`reach.py` v2 and `first_look_stats.py` crashing `limit()`/`upper_limit()` for $n \in \{0,\dots,37\}$); use `stats.norm.sf(...)`.
    **`ERROR [CDF_TAIL]`** (added 2026-11-25) is the same finding for every other distribution: `1 - stats.chi2.cdf(q, 1)` (exactly `0.0` from $q = 70.1$), `1.0 - norm(0, 1).cdf(z)`, or the two-line form through a temporary. The error is already 7% at $z = 8$. Comments and string literals are never findings.
 2. **`ERROR [HARDCODED_PY_MINOR_SITE]`** — Rejects hardcoded `.local/lib/python3.<N>/site-packages` path literals (`first_look_stats.py`), enforcing `site.getusersitepackages()` or `sysconfig` for 10-year portability (`#` comments and docstrings mentioning the pattern are ignored).
-3. **`WARN [SPLITLINES_LINE_NUM]`** — Flags `.splitlines()`, which splits on `\x0c` form feeds in PDF text layers instead of `\n` (Executor Rule 9).
+3. **`WARN [SPLITLINES_LINE_NUM]`** — Flags `.splitlines()`, which splits on `\x0c` form feeds in PDF text layers instead of `\n` (E9).
 4. **`WARN [FIXED_BOUND_MINIMIZE]`** — Flags `minimize_scalar(..., method='bounded', bounds=(const, const))`, which silently clamps MLEs on large excesses/deficits (`D92 (d)` clamping $\hat\mu$ at `60` / `-5`).
 
 ### On plan files (added 2026-11-26)
 1. **`ERROR [PLAN_LAYOUT]`** — a Markdown file that is a plan file by name (`plan` or `subplan` as a whole word of the name, in any letter case, with words split at `_`, `-` and `.`) but does not sit where [The Project Planning Rule](../../rules/project-planning/The_Project_Planning_Rule.md) puts plan files: one `PLAN.md` per project (at the project root or in `<project>/plan/`, never both), `plan/PLAN_lane<N>.md` beside a root `PLAN.md`, and no plan root below another in the same git repository (a directory with its own `.git` is its own project). `PLAN_v2.md`, `test-plan.md` and a second `PLAN.md` further down are findings; `planning-notes.md` is not a plan file by name. The check reads the path only, so the `handover-lint: allow` marker does not waive it. Files under agent configuration, caches, installed packages and `/tmp` are left alone, unless `--plan-layout` names the path. On 2026-11-26 the verdict was compared with the Claude Code plan-file guard on 43 paths (24 refused, 19 allowed): identical.
+
+### On the rules themselves (`--rules`, added 2026-12-03)
+Run on the AI-management repository (default: the one that holds `check_spec.py`). Every finding is an `ERROR`.
+1. **`RULES_ID`** — a rule whose ID differs from its number (`E`, `P` in the two blocks; `A`, `B` in Parts A and B of
+   the Executor Regulations), a rule with no ID, or rules not numbered in order.
+2. **`RULES_COVERAGE`** — an `A` rule that no `E` rule's heading names, or a `B` rule that no `P` or `E` heading names.
+3. **`RULES_REF`** — an ID that is no rule's (`B40`), or a `§` that `~/.claude/CLAUDE.md` does not have, in the
+   Regulations, the two blocks or `HANDOVER_RULES.md` (code spans such as `` `A100` `` are not IDs).
+4. **`RULES_HANDOVER`** — the block in `HANDOVER_RULES.md` differs from the one `build_handover_block.py` builds from
+   `EXECUTOR_RULES_BLOCK.md`; fix it with `build_handover_block.py --write`.
+5. **`RULES_BARE_REF`** — a file on the reading list cites a rule by a bare number (`rule 12`, `Executor Rule 9`,
+   `A1.3`); cite its ID.
+6. **`RULES_SIZE`** — a file on the reading list is over 45,000 bytes, more than one read holds, or is missing.
 
 ## Usage
 
@@ -32,6 +45,9 @@ Added on **2026-11-24** after inspecting multi-agent failures in E1 Step 5a acro
 # Lint handovers, plans, or Python scripts before dispatching
 /usr/bin/python3 -I ~/AI-management/general/tools/handover-lint/check_spec.py path/to/handover.md path/to/stats.py
 /usr/bin/python3 -I ~/AI-management/general/tools/handover-lint/check_spec.py --strict path/to/plan/
+
+# Check the rule IDs, their short forms, the handover block and the reading list (exit 0 clean, 1 findings, 2 missing file)
+/usr/bin/python3 -I ~/AI-management/general/tools/handover-lint/check_spec.py --rules
 
 # Check only the plan-file layout: a whole project, or one file path before the file is written
 /usr/bin/python3 -I ~/AI-management/general/tools/handover-lint/check_spec.py --plan-layout path/to/project/

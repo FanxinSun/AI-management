@@ -1,6 +1,6 @@
 # Poe.com CLI Local WSL2 Connection Guide
 
-This guide documents how to drive **[Poe.com](https://poe.com/)** bots and models from a **WSL2 (Ubuntu)** terminal using `poe-cli` — with points-billed execution on `sunfxcatl@gmail.com` (@fanxinsun) and **100% background, zero-interruption** cookie and API token synchronization from Windows Chrome.
+This guide documents how to drive **[Poe.com](https://poe.com/)** bots and models from a **WSL2 (Ubuntu)** terminal using `poe-cli` — with points-billed execution on the user's Poe account and **100% background, zero-interruption** cookie and API token synchronization from Windows Chrome.
 
 ---
 
@@ -62,5 +62,7 @@ poe-cli chat "Check status" --model claude-haiku-4.5 --usage
 
 ## 4. Environment Variables
 
-- `POE_API_KEY`: Overrides the default API key configured in `~/.config/poe-cli/config.json`.
+- `POE_API_KEY`: Overrides the default API key configured in `~/.config/poe-cli/config.json`. `sync_poe_cookies_wsl.sh`
+  saves the key from `POE_API_KEY` or keeps the one already in that file; it holds no key of its own (2026-12-03), and
+  takes the account's email and user name from `POE_ACCOUNT_EMAIL` and `POE_ACCOUNT_USERNAME` or from that file.
 - `POE_API_BASE`: Overrides the default API gateway (default: `https://api.poe.com/v1`).

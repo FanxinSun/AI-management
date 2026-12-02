@@ -3,8 +3,8 @@
 Moved here on 2026-11-25 from the WSL agent-control guide, which every Claude Code session must read: a host fix
 does not belong in a file on the reading list. The remediation script is
 [`codex/custom-build/tooling/fix_codex.sh`](../../codex/custom-build/tooling/fix_codex.sh). The rule that came out
-of this incident is in Part B of the Executor Regulations: supervisor and catcher loops need deduplication, queue
-caps and failure cooldowns.
+of this incident is B23 of the Executor Regulations (P13 in the planner block): supervisor and catcher loops need
+deduplication, queue caps and failure cooldowns. Its details are at the end of this file.
 
 ## As recorded on 2026-11-22
 
@@ -27,3 +27,14 @@ caps and failure cooldowns.
   3. Break delivery loops immediately on error: in `deliver_pending()`, if `queue_notice()` returns `False`, break out of the batch loop instead of continuing to hammer the socket with remaining notices.
   4. Prune stale queued items from `~/.codex/queue_1.sqlite` (`DELETE FROM queued_items WHERE thread_id = ...`) to relieve queue saturation.
   5. Clear accumulated pending notices in `state.json` (`pending_notices = []`).
+
+## The rule's details (moved here from B23 on 2026-12-03)
+
+- Background supervisors that queue alerts to Codex sessions via `codex queue` or IPC can fail when target sessions hit queue limits (e.g. `code -32600: queue cannot contain more than 100 submissions`).
+- If failed deliveries are not deduplicated or cooled down, pending notices accumulate into thousands of entries.
+- Unbounded retries flood the local `app-server` Unix socket (`~/.codex/app-server-control/app-server-control.sock`), starving internal tokio message loops and causing all local CLI clients (`codex`, `codex --yolo`) to freeze and time out after ~17–21 s with:
+  `Error: account/read failed: account/read failed: workspace routing discovery timed out (code -32603)`.
+- Always bound notice delivery (batch limit ≤ 5 per run, backlog cap ≤ 20), deduplicate identical notices before queueing, and stamp an alert cooldown timestamp immediately upon queue failure to prevent endless retry storms.
+- **Offline session guard:** Supervisor routines must check session presence via `codex-session-status` first; if the executor is offline (`online: false`), exit immediately before executing file scans, residue audits, or notice queueing.
+- **Break on queue failure:** In batch delivery loops (`deliver_pending`), break immediately on the first delivery error instead of sequentially firing the remainder of the batch into a jammed socket.
+- **Disable dormant supervisor timers and purge saturated queues:** When supervised work is idle, ensure background user timers (`cllm-catcher.timer`) are stopped and disabled (`systemctl --user disable --now ...`), and prune stale rows from `~/.codex/queue_1.sqlite` so threads do not stay blocked at the 100-item queue cap.

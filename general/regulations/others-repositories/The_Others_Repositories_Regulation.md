@@ -60,7 +60,7 @@ the AI-management repository.
 ## Where it is in force
 
 Installed on 2026-11-17 as a standing instruction at the user's word: agy's global rules, the Codex and Claude
-executor-rules skills, and rule 12 of `general/regulations/executor-regulations/EXECUTOR_RULES_BLOCK.md`. Claude
+executor-rules skills, and E12 of `general/regulations/executor-regulations/EXECUTOR_RULES_BLOCK.md`. Claude
 Code's machine rules file on the WSL machine (`~/.claude/CLAUDE.md`) carries it as section 7 since 2026-11-25; until
 then that file did not have it, although this document said so.
 
