@@ -88,8 +88,9 @@ GROUPS_HDR_PIPE = "GROUPS (done / total)"
 PROC_HDR = re.compile(r"PROCESSING NOW \(showing \d+ of \d+, longest running first\)$")
 RECENT_HDR = "RECENT"
 WAITING_ROW = re.compile(r"WAITING  .+  since " + CLK + r"  next check in \d+ s")
-PROC_ROW = ("a PROCESSING NOW line", "  <recid> <key> <bar> <p>%  job <i> of <J>  <step> running <t> s",
-            [r"  \S.* running \d+ s"])
+PROC_ROW = ("a PROCESSING NOW line",
+            "  <recid> <key> <bar> <p>%  job <i> of <J>  <step> running <t> s (or   <job id> running <t> s   (the end of the split))",
+            [r"  \S.* running \d+ s", r"(?:   \(the end of the split\))?"])
 RECENT_ROW = re.compile(r"  \[" + UTC + r"\] ")
 TTY_MARK = re.compile(r"\x1b\[\d+A")
 RECORDS_HDR = "RECORDS"
@@ -138,11 +139,25 @@ STAMPED = re.compile(r"\[" + UTC + r"\] (?:file report (?:DONE|FAILED): |file \S
 STAMP_START = re.compile(r"\[\d{4}-\d\d-\d\dT")
 
 
+def apply_bs(s):
+    """Apply literal backspace characters (e.g. ^D\\x08\\x08 emitted by macOS script -q without a stdin tty)."""
+    if "\x08" not in s:
+        return s
+    buf = []
+    for ch in s:
+        if ch == "\x08":
+            if buf:
+                buf.pop()
+        else:
+            buf.append(ch)
+    return "".join(buf)
+
+
 def clean(text):
     """The capture as lines: escape codes out, and of a line rewritten with a carriage return only its last state."""
     out = []
     for line in ANSI.sub("", text).split("\n"):
-        parts = [p for p in line.split("\r") if p.strip()]
+        parts = [p for p in (apply_bs(x) for x in line.split("\r")) if p.strip()]
         out.append(parts[-1].rstrip("\r") if parts else "")
     return out
 
@@ -544,6 +559,14 @@ def selftest():
     expect("a processing row without its running time", "\n".join(lines[:pr] + [lines[pr].replace(" running ", " idle ")]
                                                                   + lines[pr + 1:]), False, "pipeline",
            must_say="a PROCESSING NOW line")
+    expect("a pipeline frame with an end-of-split processing row",
+           "\n".join(lines[:pr] + ["  pt1-tst1-m1 running 12 s   (the end of the split)"] + lines[pr + 1:]),
+           True, "pipeline", True)
+    expect("a processing row with unexpected trailing text",
+           "\n".join(lines[:pr] + ["  pt1-tst1-m1 running 12 s   extra"] + lines[pr + 1:]),
+           False, "pipeline", must_say="has text after its end")
+    expect("a terminal capture prefixed with ^D and backspaces",
+           "^D\x08\x08" + term, True, "pipeline", True, columns=80)
     expect("a job's start line without its compute part",
            "\n".join(x.split(" | compute")[0] if " start (limit" in x else x for x in lines), False, "pipeline",
            must_say="start (limit")

@@ -277,6 +277,8 @@ About these commands:
 - The second run has a new run folder (`PROJECT_PIPE_TEST_TAG=disk`), so it starts the same 10 files again. The
   downloads are under the test server's folder and are already complete, so it moves 0 B.
 - On macOS the `script` form is `script -q FILE COMMAND …`.
+- Because `PROJECT_PIPE_SANDBOX_JOB_S` replaces project jobs with sleep commands, a project whose keep step reads
+  job-produced manifests should guard or stub those manifests when `PROJECT_PIPE_SANDBOX_TEST_ROOT` is set.
 - The checker fails a terminal capture in which anything is printed between two frames, and a complete capture in
   which no frame shows a file in flight.
 - A project that renamed its wrapper (as e7 did) puts its own name in place of `tools/all_in_one.sh`. The rule also
