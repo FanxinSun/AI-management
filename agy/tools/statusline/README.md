@@ -196,3 +196,21 @@ Add the `statusLine` and `title` hooks to `~/.gemini/antigravity-cli/settings.js
    Run `/color red` or `/color yellow`. The badge instantly reflects the chosen color.
 3. **Observe Live Animation:**
    Run any command or ask a question. The tab title actively spins through `⠋⠙⠹⠸⠼...`, and the bottom right displays `⠸ WORKING`. When execution completes, it switches to `⏹️ STOPPED`.
+
+---
+
+## 7. 2026-12-02 Update: Disabled 120ms Tab-Title Daemon & Windows Terminal Scroll-Back Fix
+
+### Why `__daemon__` was disabled
+`start_animator(tty_dev, title)` in `statusline.py` now calls `stop_animator(tty_dev)` and returns immediately without spawning `statusline.py __daemon__`. That eliminates the 8x/sec (120 ms) OSC title write loop (`\033]0;...\007`) on working `agy` tabs—which could trigger scroll-to-bottom snaps in Windows Terminal—while preserving the static working/stopped tab titles and bottom-right statusline pills.
+
+### Companion Windows Terminal `settings.json` changes (hot-reloaded, zero restart)
+In `%LOCALAPPDATA%\Packages\Microsoft.WindowsTerminal_8wekyb3d8bbwe\LocalState\settings.json`:
+- Under `"profiles" -> "defaults"`, set `"snapOnInput": false` so stray input, focus, or input-hook events do not snap scrollback to the bottom across open tabs.
+- Under `"keybindings"`, add `{ "id": "Terminal.ScrollToBottom", "keys": "ctrl+end" }` (alongside built-in `Ctrl+Shift+End`) so `Ctrl+End` jumps straight back to the prompt without re-enabling `snapOnInput`.
+
+### Live recovery without restarting Windows Terminal or WSL
+If a Windows input hook or tab mode wedges again:
+1. Restart only `PowerToys.KeyboardManagerEngine` to reset stuck Windows keyboard/scroll hooks without touching Windows Terminal or WSL.
+2. Reset terminal modes in-place on a wedged bash tab (`printf '\e[?1006l\e[?1015l\e[?1003l\e[?1002l\e[?1000l\e[?1004l\e[?1007l\e7\e[?1049l' > /dev/tty`).
+3. Use Windows Terminal's **Mark Mode (`Ctrl+Shift+M`)** to freeze the viewport when reading a tab with live output streaming underneath.
