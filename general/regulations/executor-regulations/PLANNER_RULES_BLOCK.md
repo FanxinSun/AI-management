@@ -97,7 +97,9 @@ installed beside this block. The full text, with the incidents behind each rule,
     and if a stronger GPU is available upload the script, run it there and watch it through Chrome control; (3) only if
     both failed for a stronger GPU, the local RTX 5080.
     Put this order in every handover that needs a GPU. The GPU's evidence is the runtime badge or `nvidia-smi`, never
-    the request.
+    the request. **Parallel start-fast (user, 2026-12-02: "run on CLI T4 first, meanwhile check other GPU's availability"):**
+    do not hold a job idle while probing `G4`/`A100`/`H100`; start on `colab` CLI `T4` first while checking stronger GPU availability
+    in parallel, and `colab stop` the unused runtime on migration.
 21. **Dispatch non-conflicting idle workers immediately (B35; user, 2026-11-28):** when an executor stops on a quota
     limit or blocker while another worker sits idle at its prompt (even if it owns a background job with zero file
     overlap), dispatch non-conflicting work immediately rather than serializing until the background task finishes.

@@ -17,7 +17,7 @@ Before provisioning or running Colab jobs, read [`references/COLAB_LOCAL_CONTROL
    colab version
    colab sessions
    ```
-3. **Capacity Fallback Across Colab GPUs:** If one GPU tier (e.g., `A100`) returns `HTTP 503 Service Unavailable` or capacity exhaustion, fall back across other Colab GPU tiers (e.g., `--gpu H100` or `--gpu L4`) rather than abandoning Colab for local hardware.
+3. **Capacity Fallback Across Colab GPUs:** If one GPU tier (e.g., `A100`) returns `HTTP 503 Service Unavailable` or capacity exhaustion, fall back across other Colab GPU tiers (e.g., `--gpu H100` or `--gpu L4`) rather than abandoning Colab for local hardware. **Parallel start-fast (user, 2026-12-02):** do not sit idle while probing `G4`/`A100`/`H100`—start the job immediately on `colab` CLI `T4` while checking stronger GPU availability (`L4`/`G4`/`A100`/`H100` via CLI and `chrome-ai`) in parallel, and `colab stop` the unused runtime if you migrate.
 4. **Compute-Unit Hygiene:** VM sessions consume Compute Units while alive. Always pair `colab new` / `colab exec` workflows with an explicit cleanup trap or `colab stop [-s NAME]` when finished (`colab run` auto-tears down unless `--keep` is passed).
 
 ## Common Workflows

@@ -155,7 +155,10 @@ never relax them. The full text, with the incidents behind each rule, is
     signed in as `liangpingting6@gmail.com`; **never** regular Chrome `User Data` / port `9222`; pass `</dev/null` to
     Windows EXEs on WSL2; `fix/chrome-remote-control/README.md`); (3) only if both
     1 and 2 failed for a stronger GPU, use the local RTX 5080. Evidence of the GPU is the connected-runtime badge or
-    `nvidia-smi`, never the request (a browser request can fall back to another tier).
+    `nvidia-smi`, never the request (a browser request can fall back to another tier). **Parallel start-fast (user, 2026-12-02:
+    "run on CLI T4 first, meanwhile check other GPU's availability"):** do not block idle waiting on `G4`/`A100`/`H100` probes;
+    launch the job on `colab` CLI `T4` first while checking stronger GPU availability (`L4`/`G4`/`A100`/`H100` via CLI and
+    `chrome-ai`) in parallel, and `colab stop` the unused runtime if you migrate.
 27. **Restoration fidelity, mode parity & screen-first diagnosis (user, 2026-11-28):** when restoring sessions after a crash,
     restore tabs into their original windows identically (`wt.exe -w 0`) and resume with the exact same mode and flags
     as the previous run: if a session was run with `--dangerously-skip-permissions`, the resume command must also include
