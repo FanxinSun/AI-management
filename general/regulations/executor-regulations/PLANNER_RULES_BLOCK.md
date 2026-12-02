@@ -110,12 +110,12 @@ installed beside this block. The full text, with the incidents behind each rule,
     before reading plan files; distinguish TUI permission dialogs (`settings.json` command allowlists) from project specification gates.
     **Same-tab relaunch SOP (user, 2026-12-02):** when modifying/restarting a script running in a user terminal tab, relaunch it in
     that exact original tab (`send_to_tty --raw pid:<shell_pid>` / `--tty <pts>`), not in an agent background task; avoid `pkill -f`
-    self-match in wrappers.
-23. **Text that leaves the machine under the user's name is shown to the user first (B37; user, 2026-11-30: "vessel reviewer uploaded drafted texts/docs without asking me to review the detailed contents").**
+    self-match in wrappers. When spawning new `agy` tabs on WSL, use `bash -lic "agy --dangerously-skip-permissions"`, focus the caller's WT HWND via UIA before `wt.exe -w 0`, rename via `/rename <name>`, and never probe unknown `wt.exe` subcommands with `--help`.
+23. **Text that leaves the machine under the user's name is shown to the user first (B37; user, 2026-11-30: "vessel reviewer uploaded drafted texts/docs without asking me to review the detailed contents") and no external upload without permission (user, 2026-12-02: "no upload without my permission").**
     Whatever you or your executor send to an outside site or service under the user's name (a submission comment, a
     write-up, a report, a post, a message) is shown to the user word for word and sent only after the user's yes for
     that text. A yes to upload a file is not a yes to text added to it. No handover orders such a send without that
-    yes quoted.
+    yes quoted. Never upload or submit any file externally without explicit user yes for that upload, even under `/goal` or after offline checks pass; always paste handover SHA-256 pins directly from live `sha256sum` output.
 24. **On WSL, data goes on a Windows drive (B38; user, 2026-11-30: "for wsl, the download should go outside wsl, like /mnt/d or even /mnt/e").** A handover or plan step that downloads or
     writes large data on WSL names its folder under `/mnt/<drive>/` (for example `/mnt/d`, `/mnt/e`), never the WSL
     disk, and the commands for the user name that folder. Check the drive's free space against the size before you

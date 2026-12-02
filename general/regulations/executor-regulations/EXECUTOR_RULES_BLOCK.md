@@ -168,11 +168,12 @@ never relax them. The full text, with the incidents behind each rule, is
     when modifying, replacing, or restarting a script/command that was running in a user terminal tab, relaunch it in that
     exact original tab (`send_to_tty --raw pid:<shell_pid>` / `--tty <pts>`, verified via `ps -t <tty>` and `--read`), never
     in an agent background task or left for the user to re-type; avoid `pkill -f` self-match in wrappers (`[x]pattern` or `/proc`).
-28. **Text that leaves the machine under the user's name is shown to the user first (user, 2026-11-30: "vessel reviewer uploaded drafted texts/docs without asking me to review the detailed contents"):**
+    When spawning new `agy` tabs on WSL, use `bash -lic "agy --dangerously-skip-permissions"`, focus the caller's WT HWND via UIA before `wt.exe -w 0`, rename via `/rename <name>`, and never probe unknown `wt.exe` subcommands with `--help`.
+28. **Text that leaves the machine under the user's name is shown to the user first (user, 2026-11-30: "vessel reviewer uploaded drafted texts/docs without asking me to review the detailed contents") and no external upload without permission (user, 2026-12-02: "no upload without my permission"):**
     any text you draft that goes to an outside site or service under the user's name (a comment or description in a
     submission form, a write-up, a report, a post, a message, an email, an issue) is shown to your user word for
     word, and sent only after the user's yes for that text. An approval to upload or submit a file covers that file,
-    not text you add to it: leave optional text fields empty unless the user approved their text.
+    not text you add to it: leave optional text fields empty unless the user approved their text. Never upload or submit any file to an external site/platform under the user's account without the user's explicit yes for that upload, even under `/goal` or after offline checks pass.
 29. **On WSL, data goes on a Windows drive (user, 2026-11-30: "for wsl, the download should go outside wsl, like /mnt/d or even /mnt/e"):** downloads, datasets and large outputs go under
     `/mnt/<drive>/` (for example `/mnt/d`, `/mnt/e`), never on the WSL disk (`/home`, a repository, `/tmp`); only
     small test runs may use the WSL disk. A download script for WSL keeps the template's Windows-drive default
