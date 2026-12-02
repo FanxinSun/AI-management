@@ -164,7 +164,10 @@ never relax them. The full text, with the incidents behind each rule, is
     as the previous run: if a session was run with `--dangerously-skip-permissions`, the resume command must also include
     it (`agy --dangerously-skip-permissions -r <id>`), never dropping flags to cause interactive permission blocks; when
     investigating a halted session or user report of prompts, inspect the live console screen (`send_to_tty.sh --read <target>`)
-    first rather than assuming a plan-level gate.
+    first rather than assuming a plan-level gate. **Same-tab relaunch SOP (user, 2026-12-02: "go back to where it came from"):**
+    when modifying, replacing, or restarting a script/command that was running in a user terminal tab, relaunch it in that
+    exact original tab (`send_to_tty --raw pid:<shell_pid>` / `--tty <pts>`, verified via `ps -t <tty>` and `--read`), never
+    in an agent background task or left for the user to re-type; avoid `pkill -f` self-match in wrappers (`[x]pattern` or `/proc`).
 28. **Text that leaves the machine under the user's name is shown to the user first (user, 2026-11-30: "vessel reviewer uploaded drafted texts/docs without asking me to review the detailed contents"):**
     any text you draft that goes to an outside site or service under the user's name (a comment or description in a
     submission form, a write-up, a report, a post, a message, an email, an issue) is shown to your user word for
