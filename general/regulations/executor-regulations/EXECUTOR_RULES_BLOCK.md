@@ -172,3 +172,13 @@ never relax them. The full text, with the incidents behind each rule, is
     small test runs may use the WSL disk. A download script for WSL keeps the template's Windows-drive default
     (`WSL_DL_ROOT` in `general/templates/download-ui/download_wrapper.sh`), the command you give the user names the
     folder, and you check that drive's free space (`df -h /mnt/<drive>`) against the download's size first.
+30. **Real-case sample upload (user, 2026-12-02):** every AI session on every machine (Claude Code, agy, Codex, Gemini)
+    has the standing obligation to assist collecting and uploading AI-draft + owner-feedback cases into
+    `FanxinSun/ownvoice-real-cases` (`~/ownvoice-private/ownvoice-real-cases` on macOS/Linux,
+    `/mnt/d/ownvoice-real-cases` on WSL). On user request (or once non-intrusively after a multi-round prose revision is
+    approved/sent, uploading ONLY with the user's explicit yes), follow `AGENT_SUBMISSION_GUIDE.md`: copy
+    drafts/transcripts/photos verbatim by script into `incoming/<YYYYMMDD>_<machine>_<source_id>_r<round>/`, preserve
+    `source_id` across rounds, record typed `owner_approval`, run `python3 tools/validate_submission.py`, verify
+    `isPrivate == true`, and push with `bash tools/upload_case.sh`. Never put raw drafts or case prose into public
+    repos or bridge messages (counts, hashes, IDs only). See
+    `general/regulations/real-case-sample-upload/The_Real_Case_Sample_Upload_Regulation.md`.

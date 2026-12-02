@@ -9,6 +9,7 @@ README.md
 general/rules/mandatory-repo-read/The_Mandatory_Repo_Read_Rule.md
 general/regulations/executor-regulations/The_Executor_Regulations.md
 general/regulations/others-repositories/The_Others_Repositories_Regulation.md
+general/regulations/real-case-sample-upload/The_Real_Case_Sample_Upload_Regulation.md
 general/rules/regular-remote-push/The_Regular_Remote_Push_Rule.md
 claude/rules/ten-years-retention/The_10_Years_Rule.md
 claude/rules/ultracode-workflow/The_Ultracode_Rule.md

@@ -48,6 +48,8 @@ The repository is organized cleanly at the top level into 5 folders — **target
   Strict rules for `agy`, Codex, and Claude Code sessions acting as executors (no made-up facts, apply given lists exactly, keep what was verified), rules for the manager who orders them, agent profiles, and incident history. The rules bind the seat, whatever the brand: [`EXECUTOR_RULES_BLOCK.md`](general/regulations/executor-regulations/EXECUTOR_RULES_BLOCK.md) for the executor and [`PLANNER_RULES_BLOCK.md`](general/regulations/executor-regulations/PLANNER_RULES_BLOCK.md) for the planner are installed for agy, Codex and Claude Code by [`install-executor-rules.sh`](general/regulations/executor-regulations/install-executor-rules.sh), and [`HANDOVER_RULES.md`](general/regulations/executor-regulations/HANDOVER_RULES.md) is the block to paste into a handover.
 * **[Others' Repositories Regulation](general/regulations/others-repositories/The_Others_Repositories_Regulation.md)**  
   Set by the user on 2026-11-17: without the user's direct approval, no modification, merge, or pull request on a repository (or repo-like resource) that the user does not own.
+* **[Real-Case Sample Upload Regulation](general/regulations/real-case-sample-upload/The_Real_Case_Sample_Upload_Regulation.md)**  
+  Set by the user on 2026-12-02: every AI session across machines has the standing obligation to assist collecting and uploading AI-draft + owner-feedback cases into `FanxinSun/ownvoice-real-cases` following `AGENT_SUBMISSION_GUIDE.md` (with explicit owner approval and no raw prose leaks into public repos or bridge messages).
 
 ### Rules (`general/rules/`)
 * **[Mandatory Repo-Read & Download UI Rule](general/rules/mandatory-repo-read/The_Mandatory_Repo_Read_Rule.md)**  
@@ -200,7 +202,8 @@ If Buy Me a Coffee is not convenient, [Alipay](assets/alipay.jpg) is also availa
 ├── general/
 │   ├── regulations/
 │   │   ├── executor-regulations/      # The_Executor_Regulations.md, EXECUTOR_RULES_BLOCK.md, PLANNER_RULES_BLOCK.md, HANDOVER_RULES.md, installer
-│   │   └── others-repositories/       # The_Others_Repositories_Regulation.md
+│   │   ├── others-repositories/       # The_Others_Repositories_Regulation.md
+│   │   └── real-case-sample-upload/   # The_Real_Case_Sample_Upload_Regulation.md
 │   ├── rules/
 │   │   ├── brand-neutrality/          # The_Brand_Neutrality_Rule.md, ai_content_inventory.py, CLAUDE_md_section10.md
 │   │   ├── mandatory-repo-read/       # The_Mandatory_Repo_Read_Rule.md, ack-rules.sh, ack_reads.py, reading-list.txt

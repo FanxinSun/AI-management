@@ -225,6 +225,16 @@ standing rules: for Claude Code, `~/.claude/CLAUDE.md`.
       `general/templates/download-ui/download_wrapper.sh`, overridden by `PROJECT_DL_ROOT`), and the command you give
       the user names the folder.
     - Check that drive's free space (`df -h /mnt/<drive>`) against the download's size first.
+34. **Real-case sample upload (user, 2026-12-02):** every AI session on every machine has the standing obligation to
+    assist collecting and uploading AI-draft + owner-feedback cases into `FanxinSun/ownvoice-real-cases`
+    (`~/ownvoice-private/ownvoice-real-cases` on macOS/Linux, `/mnt/d/ownvoice-real-cases` on WSL).
+    - On user request (or once non-intrusively after a multi-round prose revision is approved/sent, uploading ONLY with
+      the user's explicit yes), follow `AGENT_SUBMISSION_GUIDE.md`: copy drafts/transcripts/photos verbatim by script
+      into `incoming/<YYYYMMDD>_<machine>_<source_id>_r<round>/`, preserve `source_id` across rounds, record typed
+      `owner_approval`, run `python3 tools/validate_submission.py`, verify `isPrivate == true`, and push with
+      `bash tools/upload_case.sh`.
+    - Never put raw drafts or case prose into public repos or bridge messages (counts, hashes, IDs only). See
+      [The Real-Case Sample Upload Regulation](../real-case-sample-upload/The_Real_Case_Sample_Upload_Regulation.md).
 
 ## Part B. Rules for the manager who controls an executor
 
@@ -442,6 +452,13 @@ These are suggestions from the manager's own mistakes. Several executor failures
     - A handover or plan step that downloads or writes large data on WSL names its folder under `/mnt/<drive>/`, never
       the WSL disk, and the commands for the user name that folder (Part A, rule 33).
     - Check the drive's free space against the size before you order it.
+39. **Real-case sample upload (user, 2026-12-02).**
+    - Every AI session on every machine has the standing obligation to assist collecting and uploading AI-draft +
+      owner-feedback cases into `FanxinSun/ownvoice-real-cases` following `AGENT_SUBMISSION_GUIDE.md` (with explicit
+      owner approval and typed `owner_approval`, Part A, rule 34).
+    - Never put raw drafts or case prose into public repos, handovers in public repos, or bridge messages (counts,
+      hashes, IDs only). See
+      [The Real-Case Sample Upload Regulation](../real-case-sample-upload/The_Real_Case_Sample_Upload_Regulation.md).
 
 ## Part C. What each agent is like as an executor
 

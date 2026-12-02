@@ -115,3 +115,8 @@ installed beside this block. The full text, with the incidents behind each rule,
     writes large data on WSL names its folder under `/mnt/<drive>/` (for example `/mnt/d`, `/mnt/e`), never the WSL
     disk, and the commands for the user name that folder. Check the drive's free space against the size before you
     order it.
+25. **Real-case sample upload (B39; user, 2026-12-02).** Every AI session on every machine has the standing obligation to
+    assist collecting and uploading AI-draft + owner-feedback cases into `FanxinSun/ownvoice-real-cases` following
+    `AGENT_SUBMISSION_GUIDE.md` (with explicit owner approval and typed `owner_approval`). Never put raw drafts or case
+    prose into public repos or bridge messages (counts, hashes, IDs only). See
+    `general/regulations/real-case-sample-upload/The_Real_Case_Sample_Upload_Regulation.md`.

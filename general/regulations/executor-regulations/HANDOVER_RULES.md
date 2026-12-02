@@ -38,6 +38,7 @@ the handover is what the executor reads first.
 20. **Cloud compute & execution target fidelity (user, 2026-11-28):** `colab` CLI (`~/.local/bin/colab`, Colab Ultra subscription: `T4`/`L4`/`A100`/`H100`, `~/COLAB_LOCAL_CONTROL.md`) and `gcp-cpu-ctl` (`~/GCP_CPU_LOCAL_CONTROL.md`) are available on this machine. When this handover or the plan designates remote cloud compute, never unilaterally substitute local machine hardware/environments without the user's explicit yes.
 21. **Text that leaves the machine is shown first (user, 2026-11-30):** text you draft that goes to an outside site or service under the user's name (a submission comment, a write-up, a post, a message) is shown to the user word for word and sent only after the user's yes for that text; a yes to upload a file does not cover text added to it.
 22. **On WSL, data goes on a Windows drive (user, 2026-11-30):** downloads, datasets and large outputs go under `/mnt/<drive>/` (for example `/mnt/d`, `/mnt/e`), never on the WSL disk; the commands for the user name that folder, and the drive's free space is checked against the size first.
+23. **Real-case sample upload (user, 2026-12-02):** assist collecting and uploading AI-draft + owner-feedback cases into `FanxinSun/ownvoice-real-cases` following `AGENT_SUBMISSION_GUIDE.md` (explicit owner approval and typed `owner_approval`, `validate_submission.py`, `isPrivate == true`, `upload_case.sh`); never put raw drafts or case prose into public repos or bridge messages.
 ```
 
 ## Rules the manager applies to its own handover
