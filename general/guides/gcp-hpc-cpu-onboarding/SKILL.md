@@ -9,9 +9,10 @@ Remote high-core, high-RAM CPU compute is configured on this machine via Google 
 
 ## When to use this vs. local CPU or Colab GPU
 
-1. **Keep on local AMD Ryzen 7 9800X3D (WSL2):** 1–16 threads, single-core IPC, or L3-cache-sensitive work (`9800X3D` @ up to 5.2 GHz + 96 MB 3D V-Cache beats every cloud CPU per core at $0 cost).
-2. **Use Remote GCP CPU (`gcp-cpu-ctl` / `gcloud`):** Parallel workloads scaling to 32–384 vCPUs (`C4D` / `H4D` AMD EPYC "Turin" Zen 5), datasets needing $>64$ GB RAM (up to ~3 TB DDR5), or multi-node MPI/Slurm (`H4D` 192 dedicated physical cores + 200 Gbps Cloud RDMA). **Do NOT use Colab CPU runtimes** (2–8 slow vCPUs).
-3. **Use Colab CLI (`/home/rog/COLAB_LOCAL_CONTROL.md`):** CUDA / GPU / TPU workloads (`T4` / `L4` / `A100` / `H100`).
+1. **Keep on local AMD Ryzen 7 9800X3D (WSL2):** Single jobs using 1–16 threads, single-core IPC, or L3-cache-sensitive work (`9800X3D` @ up to 5.2 GHz + 96 MB 3D V-Cache beats every cloud CPU per core at $0 cost).
+2. **Mode 1 — Parallel co-execution with 9800X3D (under `CPUS_ALL_REGIONS <= 24`):** Run `c4d-highcpu-16` / `c4d-standard-16` / `c4d-highmem-16` (16 Zen 5 vCPUs, up to 128 GB RAM) **in parallel** with the local 9800X3D on independent shards/folds, or for >64 GB RAM jobs.
+3. **Mode 2 — High-core scale-up (once `CPUS_ALL_REGIONS > 24` is granted):** Scale to `N4D` (48 Zen 5 vCPUs), `N4` (80 vCPUs), `H3` (`h3-standard-88`, 88 physical cores in `us-central1`), `C4D` (64–384 vCPUs, up to 3 TB DDR5), or `H4D` (192 dedicated physical Zen 5 cores + 200 Gbps RDMA). **Do NOT use Colab CPU runtimes** (2–8 slow vCPUs).
+4. **Use Colab CLI (`/home/rog/COLAB_LOCAL_CONTROL.md`):** CUDA / GPU / TPU workloads (`T4` / `L4` / `A100` / `H100`).
 
 ## Before Running Commands
 

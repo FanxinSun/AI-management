@@ -65,3 +65,27 @@ System safety policies strictly prohibit an agent from clicking browser security
 - **Installed SDK:** `/home/rog/sw/google-cloud-sdk` (`gcloud 594.0.1`, `alpha`, `beta`, `gsutil`, `bq`, bundled Python 3.14 — isolated from Conda, `torch_env`, and ROOT/Geant4 stacks).
 - **Wrapper & Env:** `/home/rog/sw/gcp-cpu-ctl.sh` (`~/.local/bin/gcp-cpu-ctl`) and `/home/rog/sw/env-gcloud.sh`.
 - **Cross-Project Routing & Skill:** Machine-wide guide at `/home/rog/GCP_CPU_LOCAL_CONTROL.md` + cross-brand skill installed to Claude Code, Codex, Antigravity/Gemini CLI, and `~/.agents/skills` via [`install-gcp-cpu-skill.sh`](install-gcp-cpu-skill.sh).
+
+---
+
+## 5. Agent Operating Guide: Parallel 9800X3D Co-Execution (`<=24` vCPU) vs. High-Core Scale-Up (`>24` vCPU)
+
+Any AI session choosing CPU compute on this machine must first inspect the live project-wide cap (`CPUS-ALL-REGIONS-per-project`) and per-family quotas (`CPUS-PER-VM-FAMILY-per-project-region`) before provisioning:
+
+```bash
+gcp-cpu-ctl status
+gcloud beta quotas info describe CPUS-ALL-REGIONS-per-project --service=compute.googleapis.com --format="value(dimensionsInfos[0].details.value)"
+```
+
+### Mode 1 — Parallel Co-Execution with Local 9800X3D (when `CPUS_ALL_REGIONS <= 24`)
+- **Reality check:** Under a `24`-vCPU global cap, the largest single Zen 5 VM is **`16` vCPUs** (`c4d-highcpu-16`, `c4d-standard-16`, `c4d-highmem-16`, or `n4d-*-16`). A single `16`-vCPU cloud VM is **slower** than the local Ryzen 7 9800X3D (same 16 threads, ~4.1 GHz vs 5.2 GHz, no 96 MB 3D V-Cache).
+- **When to use Mode 1:**
+  1. **Parallel throughput:** Split independent shards/folds/seeds so the local **9800X3D** and a remote **`c4d-highcpu-16`** run simultaneously (~2× wall-clock throughput, keeping the local PC responsive).
+  2. **High RAM (>64 GB):** Use **`c4d-highmem-16`** (128 GB DDR5) when a job OOMs locally.
+- **Lifecycle:** Always get user permission before `gcp-cpu-ctl up`, use **On-Demand** (never Spot/Preemptible on promotional credits), and run `gcp-cpu-ctl down <name>` immediately on completion.
+
+### Mode 2 — High-Core Scale-Up (once `CPUS_ALL_REGIONS > 24` is granted)
+- **Step-up quota pattern:** New paid accounts with `$0` spend history often receive automatic denial on a direct `0 -> 192` `H4D` jump; request a step-up on `CPUS-ALL-REGIONS-per-project` first (e.g. `24 -> 64` or `88`).
+- **Immediate tiers once `CPUS_ALL_REGIONS` rises:**
+  - **`48–88` vCPUs:** Unlocks families that commonly carry pre-granted regional quotas (`N4D` up to 48 Zen 5 vCPUs, `N4` up to 80 vCPUs, `H3` `h3-standard-88` with 88 dedicated physical cores in `us-central1`).
+  - **`64–384` vCPUs:** `c4d-highcpu-64` / `192` / `384` (once `C4D` family quota is raised) and `h4d-standard-192` / `h4d-highmem-192` (192 dedicated physical Zen 5 cores + 200 Gbps RDMA in `asia-southeast1-a`, `us-central1-a/b/f`, `europe-west4-b/c`, once `H4D` family quota >= 192).
