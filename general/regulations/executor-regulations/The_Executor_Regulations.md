@@ -191,6 +191,8 @@ standing rules: for Claude Code, `~/.claude/CLAUDE.md`.
       do you even ask?"). Where the data source differs (an archive read by byte ranges, an API, files already on
       disk), keep the templates' screen, lines, commands and exit codes exactly, and adapt only the code that
       fetches or reads. Do not draw a format and call it the template's.
+    - Never reuse an older project script after templates change; keep large downloads separated/concurrent
+      (`download-ui/` or `chunked-pipeline/` `WORKERS` + `--status-file`), not 1-file-at-a-time unless ordered.
 26. **A26 · A claim carries its check.** Before you write "restored", "matches", "compliant", "passed" or "done", run the
     check that could have shown the opposite, and paste the command and its output: for a script's screen,
     `general/rules/script-delivery/check_frame.py` on captures at 100 and 80 columns, taken on the path the user's
@@ -416,6 +418,9 @@ These are suggestions from the manager's own mistakes. Several executor failures
     - Give a verdict only on a run that the user started, on a script the user has not objected to, with the pinned
       tools unchanged since. While the user is correcting the script, record no verdict, close no step, push no
       closure and ask nothing about later steps.
+    - Never directly edit user-run download scripts or design/run a large-scale download yourself (P1; 2026-12-02,
+      `e7 Committee`). Audit active project scripts on template/`check_frame.py` updates before user start/resume,
+      and never force a combined 1-file-at-a-time driver when the user asks to separate the download.
     - See [The Script Delivery Rule](../../rules/script-delivery/The_Script_Delivery_Rule.md).
 30. **B30 · What you hand out as a standard is proven first (found 2026-11-27).**
     - A checker, a template, a fixture or a command that other sessions will follow is checked against the code it

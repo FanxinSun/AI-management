@@ -592,6 +592,23 @@ wt_send() {  # tty text submit is_claude
     "$WIN_PS" -NoProfile -NonInteractive -ExecutionPolicy Bypass \
     -File "$(wslpath -w "$(dirname "$(readlink -f "$0")")/conin_inject.ps1")" </dev/null 2>&1 | tr -d '\r'
 }
+macos_tab_history() {  # tty -> terminal history text, or "__TTY_NOT_FOUND__"
+  osascript - "/dev/$1" <<'OSA'
+on run argv
+  set tgt to item 1 of argv
+  tell application "Terminal"
+    repeat with w in windows
+      repeat with t in tabs of w
+        if tty of t is tgt then
+          return history of t
+        end if
+      end repeat
+    end repeat
+  end tell
+  return "__TTY_NOT_FOUND__"
+end run
+OSA
+}
 read_screen() {  # tty
   local tty=$1 tp sock pane
   tp=$(tmux_pane_of "$tty")
@@ -814,24 +831,6 @@ on run argv
     end repeat
   end tell
   return "tty not found: " & tgt
-end run
-OSA
-}
-
-macos_tab_history() {  # tty -> terminal history text, or "__TTY_NOT_FOUND__"
-  osascript - "/dev/$1" <<'OSA'
-on run argv
-  set tgt to item 1 of argv
-  tell application "Terminal"
-    repeat with w in windows
-      repeat with t in tabs of w
-        if tty of t is tgt then
-          return history of t
-        end if
-      end repeat
-    end repeat
-  end tell
-  return "__TTY_NOT_FOUND__"
 end run
 OSA
 }

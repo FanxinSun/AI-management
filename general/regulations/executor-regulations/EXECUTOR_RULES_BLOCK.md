@@ -153,7 +153,10 @@ keystroke (§1).
     - Pass on what a script reported in your own sentence, naming the file you read. A run counts only when the user
       started it, on a script the user has not objected to, with the pinned tools unchanged since.
     - Answer what was asked, and write "done", "closed" or "fixed" only for what a command showed and the user
-      accepted. The planner's side is P6 to P9. See `general/rules/script-delivery/The_Script_Delivery_Rule.md`.
+      accepted. Never reuse a stale project script when the templates changed since: always copy the templates at the
+      acknowledged commit, and keep large downloads separated/concurrent (standalone `download-ui/`, or
+      `chunked-pipeline/` `WORKERS` with `--status-file`) rather than serializing 1-file-at-a-time behind processing
+      unless ordered. The planner's side is P6 to P9. See `general/rules/script-delivery/The_Script_Delivery_Rule.md`.
 23. **E23 · A checker, a fixture and a written command are proven before they are handed on (A28; 2026-11-27).** Take
     a checking tool's patterns from the code that produces what it checks, branch by branch, not from the samples you
     happened to see. Test it at the edges of each value's range, with the producer's own functions where you can.

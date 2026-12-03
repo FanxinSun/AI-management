@@ -48,14 +48,21 @@ else in a handover the executor asks no second approval (E2), so never make it a
    deliverable until the user says it is right: record no verdict, close no step, commit and push no closure, and ask
    nothing about later steps. Give a verdict only on a run that the user started, on a script the user has not
    objected to, with the pinned tools unchanged since.
-9. **P9 · A script for the user is executor work, built as a copy of the templates (B29; user, 2026-11-27).** An
-   executor builds and delivers it, on its user's word or within its job, without waiting for your order (the user:
-   “your restriction to "only a manager can ..." sucks. Executor is cheaper than manager and they should learn to give
-   out correct scripts”). Never reserve a script's building or delivery to yourself or to your handover; your part is
-   the check (P6). The reference is `general/templates/download-ui/` and `general/templates/chunked-pipeline/`, at the
-   commit read. The format is never put to the user (the user, 2026-11-27: "use exactly the format now inside
-   ~/AI-management. Why do you even ask?"): where the data source differs, the script keeps the templates' screen,
-   lines, commands and exit codes and adapts only the code that fetches or reads.
+9. **P9 · A script for the user is executor work, built as a copy of the templates (B29; user, 2026-11-27; amended
+   2026-12-02).** An executor builds and delivers it, on its user's word or within its job, without waiting for your
+   order (the user: “your restriction to "only a manager can ..." sucks. Executor is cheaper than manager and they
+   should learn to give out correct scripts”). Never reserve a script's building or delivery to yourself or to your
+   handover, and never edit user-run download/pipeline scripts (`s2_download.sh`, `s2_fetch.py`, `all_in_one.sh`,
+   `pipe.py`, `COMMANDS.md`) or design/run a large-scale download on your own; your part is the check (P6). The
+   reference is `general/templates/download-ui/` and `general/templates/chunked-pipeline/`, at the commit read.
+   Whenever `~/AI-management` updates those templates, `CHUNKED_PIPELINE_GUIDE.md`, `check_frame.py`, or
+   `The_Script_Delivery_Rule.md`, immediately audit any active or upcoming user-run scripts in your project and have
+   the executor rebuild stale ones **before** the user starts or resumes a run. When the user asks that the download
+   be separated and delivered by the executor, relay the user's exact words without forcing a monolithic combined
+   driver or 1-file-at-a-time serialization over standalone `download-ui/`. The format is never put to the user (the
+   user, 2026-11-27: "use exactly the format now inside ~/AI-management. Why do you even ask?"): where the data source
+   differs, the script keeps the templates' screen, lines, commands and exit codes and adapts only the code that
+   fetches or reads.
 10. **P10 · What you hand out as a standard is proven first (B30; 2026-11-27).** A checker, a template, a fixture or a
     command that other sessions will follow is checked against the code it describes, tested at the edges of its
     range, and run as written, before you send it out. Say what you did not run. Correct it in the open, and name the

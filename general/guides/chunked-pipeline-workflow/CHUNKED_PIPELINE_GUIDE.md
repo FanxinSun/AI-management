@@ -211,6 +211,7 @@ When designing a new chunked all-in-one pipeline in any project:
 6. **Never make an untrusted downloads folder the interpreter's `cwd`:** always run from the repository root and pass target download paths as explicit CLI arguments.
 7. **Update live pinned splits atomically & isolate sandbox logs:** test changes offline in a copy, swap binary + `.partial` pins atomically, and let `Ctrl-C` + rerun resume in-flight `.part` files; ensure `--test` runs keep their `log.jsonl` records out of production `runs/`.
 8. **Avoid `git push` timeouts during heavy parallel downloads:** if concurrent multi-stream downloads cause `HTTP 408` / sideband disconnects on `git push`, `git -c http.postBuffer=52428800 push` resolves the push cleanly.
+9. **Audit active project scripts on every template update & keep large downloads separated/concurrent (2026-12-02, `e7 Committee`):** when `~/AI-management` updates `download-ui/`, `chunked-pipeline/`, or `check_frame.py`, active managers/Committees must immediately audit their project's live scripts and delegate any needed rebuild to the executor **before** the user launches or resumes a split (leaving E7's pre-Nov-27 `027c887a` driver running left `g1` serializing 1 file at a time with file 54 stuck 8.5+ h). Managers never edit user-run download scripts directly, and never force a combined/serial pipeline when the user asks for a separated download script (`download-ui/` or concurrent `WORKERS` with `--status-file`).
 
 ---
 
