@@ -1,17 +1,23 @@
 #!/usr/bin/env python3
-"""codex_auto_resume.py - Autonomous usage-limit watcher and resume utility for Codex sessions.
+"""codex_auto_resume.py - Autonomous usage-limit watcher and resume utility for Codex and agy sessions.
 
-Monitors active OpenAI Codex CLI sessions on Linux/WSL. When a session halts due to hitting
-the 5-hour quota limit (or weekly limit), this tool parses the exact reset timestamp,
+Codex (Linux/WSL only, it reads /proc): monitors active OpenAI Codex CLI sessions. When a session halts
+due to hitting the 5-hour quota limit (or weekly limit), this tool parses the exact reset timestamp,
 waits until quota resets, and automatically injects a resume instruction via send_to_tty.sh.
 
+agy (macOS and Linux, since 2026-12-03): monitors every running Antigravity CLI session through its own
+log (~/.gemini/antigravity-cli/log/cli-<start time>.log). A turn that fails with RESOURCE_EXHAUSTED
+("Resets in 19m17s") leaves the session idle for good, because the model call that would have woken it
+failed. When the reset time has passed and nothing has happened in the session since, the tool sends it a
+resume message once.
+
 Can be run:
-  codex_auto_resume.py --status            # Display status of all running Codex sessions
+  codex_auto_resume.py --status            # Display status of all running Codex and agy sessions
   codex_auto_resume.py --check             # One-shot check & auto-resume eligible sessions
   codex_auto_resume.py --watch             # Run continuously in foreground
   codex_auto_resume.py --resume <target>   # Force immediate resume on target session
-  codex_auto_resume.py --install           # Install systemd user service and timer
-  codex_auto_resume.py --uninstall         # Remove systemd user service and timer
+  codex_auto_resume.py --install           # Install systemd user timer (Linux) or LaunchAgent (macOS)
+  codex_auto_resume.py --uninstall         # Remove it
 """
 
 from __future__ import annotations
@@ -31,8 +37,14 @@ from pathlib import Path
 
 BRIDGE_DIR = Path(os.environ.get("BRIDGE_DIR", Path.home() / ".claude" / "agy-bridge"))
 CODEX_HOME = Path(os.environ.get("CODEX_HOME", Path.home() / ".codex"))
+AGY_HOME = Path(os.environ.get("AGY_HOME", Path.home() / ".gemini" / "antigravity-cli"))
 STATE_FILE = BRIDGE_DIR / "codex_resume_state.json"
 LOG_FILE = BRIDGE_DIR / "codex_resume.log"
+
+# An agy halt older than this is history, not something to resume.
+AGY_MAX_HALT_AGE = 12 * 3600
+# Seconds after the reset time before the resume message is sent (as for Codex).
+RESET_SETTLE = 15
 
 SEND_TO_TTY_CANDIDATES = [
     Path.home() / ".local" / "bin" / "send_to_tty",
@@ -82,6 +94,19 @@ def save_state(state: dict):
     except Exception as e:
         if tmp.exists():
             tmp.unlink(missing_ok=True)
+
+
+def pid_alive(pid: int) -> bool:
+    """True when a process with this pid exists (works on macOS and Linux)."""
+    try:
+        os.kill(int(pid), 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except Exception:
+        return False
+    return True
 
 
 def get_registered_bridge_sessions() -> dict:
@@ -480,6 +505,197 @@ def get_session_records() -> list:
     return records
 
 
+_GO_DURATION_PART = re.compile(r"([0-9]+(?:\.[0-9]+)?)(ms|h|m|s)")
+
+
+def parse_go_duration(text: str) -> int:
+    """Seconds in a Go duration such as '19m17s', '1h2m3s', '1.5s' or '500ms' (rounded down); 0 if unparseable."""
+    if not text:
+        return 0
+    text = text.strip().rstrip(".")
+    parts = _GO_DURATION_PART.findall(text)
+    if not parts or "".join(n + u for n, u in parts) != text:
+        return 0
+    scale = {"h": 3600.0, "m": 60.0, "s": 1.0, "ms": 0.001}
+    return int(sum(float(n) * scale[u] for n, u in parts))
+
+
+_GLOG_PREFIX = re.compile(r"^[IWEF](\d\d)(\d\d) (\d\d):(\d\d):(\d\d)")
+_AGY_LOG_NAME = re.compile(r"cli-(\d{4})(\d\d)(\d\d)_(\d\d)(\d\d)(\d\d)\.log$")
+
+
+def parse_agy_log(path) -> dict | None:
+    """Reads one agy process's log. Returns the open quota halt, or None when there is none.
+
+    A halt is a RESOURCE_EXHAUSTED error with no later user input (`HandleUserInput called`) and no later model
+    call (`streamGenerateContent`): after that the session is alive again. Lines of one event (two within 2 s)
+    count once. Returns {"error_ts", "resets_at" (0 when the message gives none), "message", "conversation"}.
+    """
+    path = Path(path)
+    m = _AGY_LOG_NAME.search(path.name)
+    if not m or not path.exists():
+        return None
+    file_year, file_month = int(m.group(1)), int(m.group(2))
+    halt = None
+    conversation = ""
+    try:
+        with open(path, "r", errors="ignore") as f:
+            for line in f:
+                g = _GLOG_PREFIX.match(line)
+                if not g:
+                    continue
+                month, day, hh, mm, ss = (int(x) for x in g.groups())
+                year = file_year + (1 if month < file_month else 0)
+                try:
+                    ts = int(datetime.datetime(year, month, day, hh, mm, ss).timestamp())
+                except ValueError:
+                    continue
+                if "Forwarding user message to conversation" in line:
+                    c = re.search(r"Forwarding user message to conversation (\S+)", line)
+                    if c:
+                        conversation = c.group(1)
+                if "RESOURCE_EXHAUSTED" in line:
+                    if halt is not None and ts - halt["error_ts"] <= 2:
+                        continue
+                    msg = line.split("] ", 1)[-1].strip()[:200]
+                    d = re.search(r"Resets in ([0-9hms.]+)", line)
+                    secs = parse_go_duration(d.group(1)) if d else 0
+                    halt = {"error_ts": ts, "resets_at": ts + secs if secs else 0, "message": msg}
+                elif "HandleUserInput called" in line or "streamGenerateContent" in line:
+                    halt = None
+    except Exception:
+        return None
+    if halt is not None:
+        halt["conversation"] = conversation
+    return halt
+
+
+def find_agy_processes() -> list:
+    """Running agy sessions from `ps` (works on macOS and Linux). Excludes the background updater."""
+    try:
+        out = subprocess.run(
+            ["ps", "-e", "-o", "pid=,tty=,lstart=,args="],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=15,
+        ).stdout
+    except Exception:
+        return []
+    reg = get_registered_bridge_sessions()
+    procs = []
+    for line in out.splitlines():
+        tok = line.split()
+        if len(tok) < 8 or not tok[0].isdigit():
+            continue
+        args = tok[7:]
+        if os.path.basename(args[0]) != "agy" or "--bg-updater" in args:
+            continue
+        try:
+            start = datetime.datetime.strptime(" ".join(tok[2:7]), "%a %b %d %H:%M:%S %Y")
+        except ValueError:
+            continue
+        pid = int(tok[0])
+        name = ""
+        if pid in reg and reg[pid].get("kind", "agy") in ("", "agy"):
+            name = reg[pid].get("name", "")
+        procs.append({
+            "pid": pid, "tty": tok[1], "start": start, "name": name,
+            "target": name or f"agy:{pid}", "cmd_str": " ".join(args),
+        })
+    return procs
+
+
+def agy_log_for_start(start: datetime.datetime):
+    """agy names its log after its start second, or up to 3 s later."""
+    for k in range(4):
+        t = start + datetime.timedelta(seconds=k)
+        p = AGY_HOME / "log" / f"cli-{t.strftime('%Y%m%d_%H%M%S')}.log"
+        if p.exists():
+            return p
+    return None
+
+
+def get_agy_records(now: float | None = None) -> list:
+    now = time.time() if now is None else now
+    records = []
+    for p in find_agy_processes():
+        log = agy_log_for_start(p["start"])
+        rec = {
+            "pid": p["pid"], "tty": p["tty"], "target": p["target"], "log": str(log) if log else "",
+            "status": "OK", "error_ts": 0, "resets_at": 0, "seconds_remaining": 0, "conversation": "",
+        }
+        if log is None:
+            rec["status"] = "NO_LOG"
+            records.append(rec)
+            continue
+        halt = parse_agy_log(log)
+        if halt and now - halt["error_ts"] <= AGY_MAX_HALT_AGE:
+            rec.update(error_ts=halt["error_ts"], resets_at=halt["resets_at"], conversation=halt["conversation"])
+            if not halt["resets_at"]:
+                rec["status"] = "LIMITED_NO_RESET"
+            elif now < halt["resets_at"] + RESET_SETTLE:
+                rec["status"] = "RATE_LIMITED"
+                rec["seconds_remaining"] = max(0, int(halt["resets_at"] - now))
+            else:
+                rec["status"] = "READY_TO_RESUME"
+        records.append(rec)
+    return records
+
+
+def resume_agy_session(target: str, pid: int, resets_at: int) -> bool:
+    send_cmd = find_send_to_tty()
+    when = datetime.datetime.fromtimestamp(resets_at).strftime("%H:%M") if resets_at else "now"
+    msg = (
+        f"[from agy-auto-resume] Your quota reset at {when}. "
+        "Your last turn stopped on a quota error (RESOURCE_EXHAUSTED) before you answered. "
+        "Carry on with the user's last request and the task you were doing; "
+        "first check any file you were editing for a half-made change."
+    )
+    log_event(f"Resuming agy session {target} (pid {pid}) via {send_cmd} - quota reset at {when}")
+    try:
+        proc = subprocess.run([send_cmd, target, msg], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=30)
+        log_event(f"Resume command result for {target}: {proc.stdout.strip()}")
+        return proc.returncode == 0
+    except Exception as e:
+        log_event(f"Failed to resume {target}: {e}")
+        return False
+
+
+def check_agy(state: dict, now: float) -> tuple[bool, bool]:
+    """Resumes agy sessions whose quota has reset. Returns (state_changed, any_waiting)."""
+    changed = False
+    waiting = False
+    live_keys = set()
+    for r in get_agy_records(now):
+        if r["status"] not in ("RATE_LIMITED", "READY_TO_RESUME", "LIMITED_NO_RESET"):
+            continue
+        key = f"agy:{r['pid']}:{r['error_ts']}"
+        live_keys.add(key)
+        entry = state.get(key) or {}
+        if r["status"] == "LIMITED_NO_RESET":
+            if not entry.get("noted_no_reset"):
+                log_event(f"agy session {r['target']} (pid {r['pid']}) hit a quota error with no reset time; not resuming it automatically")
+                state[key] = {"noted_no_reset": True, "pid": r["pid"], "target": r["target"]}
+                changed = True
+        elif r["status"] == "RATE_LIMITED":
+            waiting = True
+            if entry.get("waiting_for_reset") != r["resets_at"]:
+                log_event(f"agy session {r['target']} (pid {r['pid']}) entered quota limit. Resets in {format_countdown(r['seconds_remaining'])}")
+                state[key] = {"waiting_for_reset": r["resets_at"], "pid": r["pid"], "target": r["target"]}
+                changed = True
+        elif not entry.get("resumed_for_reset"):
+            if resume_agy_session(r["target"], r["pid"], r["resets_at"]):
+                state[key] = {"resumed_for_reset": r["resets_at"], "resumed_at": int(now), "pid": r["pid"], "target": r["target"]}
+                changed = True
+    # A halt that ended (the session answered again) or whose process is gone no longer needs its entry.
+    for k in list(state.keys()):
+        if k.startswith("agy:") and k not in live_keys:
+            entry = state.get(k) or {}
+            resumed_at = entry.get("resumed_at") or 0
+            if not (resumed_at and now - resumed_at <= 24 * 3600 and pid_alive(entry.get("pid") or 0)):
+                state.pop(k, None)
+                changed = True
+    return changed, waiting
+
+
 def format_countdown(seconds: int) -> str:
     if seconds <= 0:
         return "00:00:00"
@@ -492,15 +708,25 @@ def cmd_status():
     records = get_session_records()
     if not records:
         print("No active Codex sessions found.")
-        return 0
+    else:
+        print(f"{'TARGET':<16} {'PID':<8} {'TTY':<8} {'5H-USED':<10} {'RESETS IN':<12} {'WEEKLY':<10} {'STATUS':<15} {'CWD'}")
+        print("-" * 105)
+        for r in records:
+            countdown = format_countdown(r["seconds_remaining"]) if r["resets_at"] else "-"
+            used_5h = f"{r['5h_used']:.1f}%"
+            used_wk = f"{r['weekly_used']:.1f}%"
+            print(f"{r['target']:<16} {r['pid']:<8} {r['tty']:<8} {used_5h:<10} {countdown:<12} {used_wk:<10} {r['status']:<15} {r['cwd']}")
 
-    print(f"{'TARGET':<16} {'PID':<8} {'TTY':<8} {'5H-USED':<10} {'RESETS IN':<12} {'WEEKLY':<10} {'STATUS':<15} {'CWD'}")
-    print("-" * 105)
-    for r in records:
-        countdown = format_countdown(r["seconds_remaining"]) if r["resets_at"] else "-"
-        used_5h = f"{r['5h_used']:.1f}%"
-        used_wk = f"{r['weekly_used']:.1f}%"
-        print(f"{r['target']:<16} {r['pid']:<8} {r['tty']:<8} {used_5h:<10} {countdown:<12} {used_wk:<10} {r['status']:<15} {r['cwd']}")
+    agy = get_agy_records()
+    print()
+    if not agy:
+        print("No active agy sessions found.")
+    else:
+        print(f"{'AGY TARGET':<16} {'PID':<8} {'TTY':<8} {'RESETS IN':<12} {'STATUS':<18} {'CONVERSATION':<14} {'LOG'}")
+        print("-" * 105)
+        for r in agy:
+            countdown = format_countdown(r["seconds_remaining"]) if r["resets_at"] else "-"
+            print(f"{r['target']:<16} {r['pid']:<8} {r['tty']:<8} {countdown:<12} {r['status']:<18} {(r['conversation'] or '-')[:12]:<14} {os.path.basename(r['log']) or '-'}")
     return 0
 
 
@@ -545,7 +771,7 @@ def cmd_check() -> int:
                 state_changed = True
         else:
             s_pid = entry.get("pid")
-            if isinstance(s_pid, int) and s_pid not in active_pids and not os.path.exists(f"/proc/{s_pid}"):
+            if isinstance(s_pid, int) and s_pid not in active_pids and not pid_alive(s_pid):
                 state.pop(k, None)
                 state_changed = True
 
@@ -618,7 +844,11 @@ def cmd_check() -> int:
             if changed:
                 save_state(state)
 
-    return 2 if any_waiting else 0
+    agy_changed, agy_waiting = check_agy(state, now)
+    if agy_changed:
+        save_state(state)
+
+    return 2 if (any_waiting or agy_waiting) else 0
 
 
 def cmd_watch(poll_interval: int = 30):
@@ -632,7 +862,58 @@ def cmd_watch(poll_interval: int = 30):
         return 0
 
 
+LAUNCHD_LABEL = "com.ai-management.codex-auto-resume"
+
+
+def _launchd_plist() -> Path:
+    return Path.home() / "Library" / "LaunchAgents" / f"{LAUNCHD_LABEL}.plist"
+
+
+def cmd_install_launchd():
+    import plistlib
+
+    plist_path = _launchd_plist()
+    plist_path.parent.mkdir(parents=True, exist_ok=True)
+    BRIDGE_DIR.mkdir(parents=True, exist_ok=True)
+    out_log = str(BRIDGE_DIR / "codex_resume.launchd.log")
+    home = str(Path.home())
+    data = {
+        "Label": LAUNCHD_LABEL,
+        "ProgramArguments": [sys.executable, str(Path(__file__).resolve()), "--check"],
+        "StartInterval": 30,
+        "RunAtLoad": True,
+        "EnvironmentVariables": {"PATH": f"{home}/.local/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"},
+        "StandardOutPath": out_log,
+        "StandardErrorPath": out_log,
+    }
+    with open(plist_path, "wb") as f:
+        plistlib.dump(data, f)
+    print(f"Written: {plist_path}")
+    domain = f"gui/{os.getuid()}"
+    subprocess.run(["launchctl", "bootout", domain, str(plist_path)], check=False,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    res = subprocess.run(["launchctl", "bootstrap", domain, str(plist_path)])
+    if res.returncode != 0:
+        print(f"launchctl bootstrap failed (exit {res.returncode})")
+        return 1
+    print(f"Loaded {LAUNCHD_LABEL} (runs --check every 30 s; log {out_log}).")
+    return 0
+
+
+def cmd_uninstall_launchd():
+    plist_path = _launchd_plist()
+    subprocess.run(["launchctl", "bootout", f"gui/{os.getuid()}", str(plist_path)], check=False,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if plist_path.exists():
+        plist_path.unlink()
+        print(f"Removed {plist_path}")
+    print(f"Unloaded {LAUNCHD_LABEL}.")
+    return 0
+
+
 def cmd_install_systemd():
+    if sys.platform == "darwin":
+        return cmd_install_launchd()
     unit_dir = Path.home() / ".config" / "systemd" / "user"
     unit_dir.mkdir(parents=True, exist_ok=True)
 
@@ -676,6 +957,8 @@ WantedBy=timers.target
 
 
 def cmd_uninstall_systemd():
+    if sys.platform == "darwin":
+        return cmd_uninstall_launchd()
     timer_file = Path.home() / ".config" / "systemd" / "user" / "codex-auto-resume.timer"
     service_file = Path.home() / ".config" / "systemd" / "user" / "codex-auto-resume.service"
 
@@ -713,6 +996,8 @@ def main():
     if args.uninstall:
         return cmd_uninstall_systemd()
     if args.resume:
+        if any(p["target"] == args.resume or f"agy:{p['pid']}" == args.resume for p in find_agy_processes()):
+            return 0 if resume_agy_session(args.resume, 0, 0) else 1
         return 0 if resume_session(args.resume, 0, reason="manual request") else 1
     if args.watch:
         return cmd_watch(args.interval)

@@ -72,6 +72,7 @@ Codex sessions halt when hitting the 5-hour quota limit (showing `5h 0% left` or
   codex-auto-resume --watch            # Watch live in terminal foreground
   codex-auto-resume --resume <target>  # Immediately resume target session
   ```
+- Since 2026-12-03 the same watcher also resumes agy sessions that stopped on a `RESOURCE_EXHAUSTED` quota error, from each agy session's own log (`~/.gemini/antigravity-cli/log/`); `--status` prints an agy table after the Codex one. It was written and tested on macOS (details: [How to Control Agent Sessions (macOS)](../agent-control-macos/How_to_Control_Agent_Sessions_macOS.md), section 5c) and has not been run on WSL: pull the repository and re-run `install-agent-bridge-tool.sh`, then check `codex-auto-resume --status`.
 
 ### Switching an executor's model on WSL (tested 2026-11-14)
 

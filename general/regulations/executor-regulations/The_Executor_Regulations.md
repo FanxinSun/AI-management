@@ -354,10 +354,11 @@ These are suggestions from the manager's own mistakes. Several executor failures
     - Keep nudges to two or three lines (B1). After each one, look within about a minute for a sign of work: a reply,
       a commit or a new file. If there is none, ask the user to look at the tab. See
       [How to Control Agent Sessions (WSL)](../../guides/agent-control-wsl/How_to_Control_Agent_Sessions_WSL.md).
-22. **B22 · Codex usage limits: automated auto-resume and supervisor monitoring** (user, 2026-11-17; automated
-    2026-11-28).
-    - Codex cannot resume itself after its usage limit resets. `codex-auto-resume` (a systemd user timer, every 30 s)
-      reads each session's reset time and sends the resume prompt through `send_to_tty.sh` once quota resets;
+22. **B22 · Codex and agy usage limits: automated auto-resume and supervisor monitoring** (user, 2026-11-17;
+    automated 2026-11-28).
+    - Codex and agy cannot resume themselves after a usage limit resets. `codex-auto-resume` (every 30 s: a systemd
+      timer, on macOS a LaunchAgent) reads each session's reset time (agy: from its own log, since 2026-12-03) and
+      sends the resume prompt through `send_to_tty.sh` once quota resets;
       `codex-auto-resume --status` shows the countdowns.
     - On resuming, the executor checks the files it was writing for half-made edits, repairs or reports them, and
       logs the interruption before it goes on.

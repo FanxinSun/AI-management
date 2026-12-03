@@ -26,6 +26,7 @@ sync_file "$SCRIPT_DIR/codex_auto_resume.py" "$BRIDGE_DEST/codex_auto_resume.py"
 ln -sfn "$SCRIPT_DIR/send_to_tty.sh" "$LOCAL_BIN/send_to_tty"
 ln -sfn "$SCRIPT_DIR/send_to_tty.sh" "$LOCAL_BIN/send_to_tty.sh"
 ln -sfn "$SCRIPT_DIR/codex_auto_resume.py" "$LOCAL_BIN/codex-auto-resume"
+ln -sfn "$SCRIPT_DIR/codex_auto_resume.py" "$LOCAL_BIN/agy-auto-resume"
 ln -sfn "$SCRIPT_DIR/codex_auto_resume.py" "$LOCAL_BIN/codex_auto_resume.py"
 
 python3 -B "$SCRIPT_DIR/test_codex_auto_resume.py"

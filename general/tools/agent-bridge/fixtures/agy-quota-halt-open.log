@@ -1,0 +1,36 @@
+I1203 23:15:45.425428   67300 input_loop.go:104] HandleUserInput called with text: "done in another tab, check"
+I1203 23:15:45.450289   67290 conversation_manager.go:1081] Forwarding user message to conversation 7853b1bf-874a-4759-a623-1cbac7e2e6e4 (items=1, media=0)
+I1203 23:15:45.450368   67290 server.go:1887] Sending user message to conversation 7853b1bf-874a-4759-a623-1cbac7e2e6e4 (items=1, media=0)
+I1203 23:15:45.454993   67290 latency_breakdown.go:168] SEND_USER_CASCADE_MESSAGE_LATENCY latency breakdown: map[active_user_state_latency_ms:0 blocking:false cascade_id:7853b1bf-874a-4759-a623-1cbac7e2e6e4 cascade_send_latency_ms:0 hydrate_slash_commands_latency_ms:0 load_trajectory_latency_ms:0 media_count:0 media_summaries_latency_ms:0 message_origin:AGENT_MESSAGE_ORIGIN_UNSPECIFIED resolve_agent_config_latency_ms:0 save_media_latency_ms:0 saved_media_count:0 status:OK total_latency_ms:1 trajectory_id:c1a925d5-b154-4623-af01-ff3a0de0a755 user_prompt_submit_hooks_latency_ms:0]
+E1203 23:15:45.474811   67291 rules.go:595] Global rule truncated from 42531 characters to 23995 characters
+I1203 23:15:45.543952   67291 monitoring.go:532] [Sonar] Resolved active tags: [jetski_mode_turbo policy_guardian sonar_skip_tags] (detected surface: "")
+I1203 23:15:45.544054   67291 monitoring.go:532] [Sonar] Resolved active tags: [jetski_mode_turbo policy_guardian sonar_skip_tags] (detected surface: "")
+E1203 23:15:49.031054   67291 errorreport.go:282] agent executor error: generating and executing: transport error (ResourceExhausted, HTTP 429): Third-party quota reached. Please switch to Gemini models or upgrade your subscription to increase your limits. Resets in 19m17s.: RESOURCE_EXHAUSTED (code 429): Third-party quota reached. Please switch to Gemini models or upgrade your subscription to increase your limits. Resets in 19m17s.
+E1203 23:15:49.034037   67291 errorreport.go:282] generating and executing: transport error (ResourceExhausted, HTTP 429): Third-party quota reached. Please switch to Gemini models or upgrade your subscription to increase your limits. Resets in 19m17s.: RESOURCE_EXHAUSTED (code 429): Third-party quota reached. Please switch to Gemini models or upgrade your subscription to increase your limits. Resets in 19m17s.
+I1203 23:15:49.034210     207 quota_manager.go:69] doRefreshQuota: starting reload (force=false)
+I1203 23:16:33.728500   67865 model_config_manager.go:375] Propagating selected model override to backend: label="Orchestrator (Neon)"
+I1203 23:16:33.729051   67809 manager.go:1706] Reloading system slash commands
+I1203 23:16:33.743887   67809 manager.go:1715] Slash commands unchanged, skipping update
+I1203 23:16:38.683603   67989 model_resolver.go:107] Resolving model Orchestrator (Neon)
+I1203 23:16:38.683845   67989 model_config_manager.go:375] Propagating selected model override to backend: label="Orchestrator (Neon)"
+I1203 23:16:38.684220   67990 manager.go:1706] Reloading system slash commands
+I1203 23:16:38.748844   67990 manager.go:1715] Slash commands unchanged, skipping update
+I1203 23:19:14.420958   68248 http_helpers.go:811] URL: https://daily-cloudcode-pa.googleapis.com/v1internal:fetchAvailableModels Trace: 0x44d4a793f271eab9
+I1203 23:19:14.626753   68249 http_helpers.go:811] URL: https://daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist Trace: 0x8e9a0222ee6a95d
+I1203 23:25:14.138035   68670 browser.go:268] token refreshed, new expiry=2026-12-04 00:25:13.137955 +0800 CST m=+6839.723682491
+I1203 23:25:15.182358   68671 http_helpers.go:811] URL: https://daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist Trace: 0xab112ebb0f85218b
+I1203 23:25:15.256790   68670 http_helpers.go:811] URL: https://daily-cloudcode-pa.googleapis.com/v1internal:fetchAvailableModels Trace: 0x5bc12835c84965b
+I1203 23:28:43.428651   68995 model_config_manager.go:375] Propagating selected model override to backend: label="Orchestrator (Neon)"
+I1203 23:28:43.436396   68996 manager.go:1706] Reloading system slash commands
+I1203 23:28:43.452142     207 quota_manager.go:69] doRefreshQuota: starting reload (force=true)
+I1203 23:28:43.476148   68996 manager.go:1715] Slash commands unchanged, skipping update
+I1203 23:31:14.552927   69967 http_helpers.go:811] URL: https://daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist Trace: 0x51d3d6d7df79e815
+I1203 23:31:14.575529   69966 http_helpers.go:811] URL: https://daily-cloudcode-pa.googleapis.com/v1internal:fetchAvailableModels Trace: 0x8c3ee8c9d14c593c
+I1203 23:37:14.470957   70389 http_helpers.go:811] URL: https://daily-cloudcode-pa.googleapis.com/v1internal:fetchAvailableModels Trace: 0xdd9f3fba7e0dddf7
+I1203 23:37:14.471008   70390 http_helpers.go:811] URL: https://daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist Trace: 0x1840c7d9c9b19f9e
+I1203 23:42:22.425230   70804 model_config_manager.go:375] Propagating selected model override to backend: label="Orchestrator (Neon)"
+I1203 23:42:22.438550   70820 manager.go:1706] Reloading system slash commands
+I1203 23:42:22.440624     207 quota_manager.go:69] doRefreshQuota: starting reload (force=true)
+I1203 23:42:22.462697   70820 manager.go:1715] Slash commands unchanged, skipping update
+I1203 23:42:23.071655   70819 http_helpers.go:811] URL: https://daily-cloudcode-pa.googleapis.com/v1internal:fetchAvailableModels Trace: 0xd6d2ec714a2aaa53
+I1203 23:42:23.370643   70081 http_helpers.go:811] URL: https://daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist Trace: 0x8ab8f371b482a5cb

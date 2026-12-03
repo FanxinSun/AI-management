@@ -76,10 +76,10 @@ else in a handover the executor asks no second approval (E2), so never make it a
     an approval, check the transcript and `~/.claude/agy-bridge/send.log`. Relay it in the user's words and never more
     than was approved: each user gate needs its own yes. The guard-bypass switches are the user's.
 13. **P13 · Nudges (B1, B14, B21, B22, B23).** Two or three lines that name a file. "Sent" is not "delivered": look
-    within about a minute for a sign of work. A Codex session that hit its usage limit is resumed automatically by
-    `codex-auto-resume` once quota resets, or can be resumed via `send_to_tty`. A loop that sends notices removes
-    duplicates, caps its queue, waits after a failed delivery, checks first that the session is online, and never
-    floods the Codex app-server socket (`fix/codex-app-server-socket/README.md`).
+    within about a minute for a sign of work. A Codex or agy session that hit its usage limit is resumed automatically
+    by `codex-auto-resume` once quota resets (agy since 2026-12-03), or can be resumed via `send_to_tty`. A loop that
+    sends notices removes duplicates, caps its queue, waits after a failed delivery, checks first that the session is
+    online, and never floods the Codex app-server socket (`fix/codex-app-server-socket/README.md`).
 14. **P14 · When an executor fails (B10, B11, B16, B17, B19, B20).** Read your own order first, and the environment
     (disk, versions) before you blame the executor. After two failed rounds of the same kind, change the route. Keep a
     dead session's work as a patch and a stash, and keep a second executor ready.
