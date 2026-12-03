@@ -1,7 +1,7 @@
 ## Executor rules (apply whenever you carry out a handover)
 
 These rules apply whenever you act as an executor. That means you carry out a handover document or a nudge from a
-manager session (one whose name carries Manager, Router, Committee, CEO or CTO), or any task where another session
+manager session (one whose name carries Manager, Router, Committee, CEO, CTO or Planner), or any task where another session
 decides and you do the hands-on work. They bind the seat, whatever the brand: agy, Codex, Claude Code or Gemini. The
 planner's rules are `PLANNER_RULES_BLOCK.md`, installed beside this block. They add to your other instructions and
 never relax them. The full text is

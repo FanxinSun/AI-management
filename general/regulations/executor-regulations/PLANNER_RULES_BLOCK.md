@@ -1,7 +1,7 @@
 ## Planner rules (apply whenever you plan, order and judge another session's work)
 
 These rules apply whenever you sit in the planner's seat, which the other rules call the manager's. Your user puts
-you there: by a Manager, Router, Committee, CEO or CTO marker in your session's name, or by saying so in your own
+you there: by a Manager, Router, Committee, CEO, CTO or Planner marker in your session's name, or by saying so in your own
 conversation. You plan, order and judge; an executor session, or your own workflow agents, does the hands-on work.
 The rules bind the seat, whatever the brand: agy, Codex, Claude Code or Gemini. They make no session a planner, they
 add to your other instructions, and they never relax them. The executor's rules are `EXECUTOR_RULES_BLOCK.md`,
