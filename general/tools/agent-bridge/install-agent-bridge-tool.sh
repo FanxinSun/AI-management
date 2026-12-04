@@ -29,7 +29,17 @@ ln -sfn "$SCRIPT_DIR/codex_auto_resume.py" "$LOCAL_BIN/codex-auto-resume"
 ln -sfn "$SCRIPT_DIR/codex_auto_resume.py" "$LOCAL_BIN/agy-auto-resume"
 ln -sfn "$SCRIPT_DIR/codex_auto_resume.py" "$LOCAL_BIN/codex_auto_resume.py"
 
-python3 -B "$SCRIPT_DIR/test_codex_auto_resume.py"
+# Pick a Python with a working sqlite3 module (e.g. macOS /usr/bin/python3 when conda's _sqlite3 is broken).
+PY=""
+for candidate in python3 /usr/bin/python3 python3.14 python3.13 python3.12 python3.11 python3.10 python3.9; do
+  if command -v "$candidate" >/dev/null 2>&1 && "$candidate" -c 'import sqlite3' 2>/dev/null; then
+    PY="$candidate"
+    break
+  fi
+done
+[ -n "$PY" ] || { echo "install-agent-bridge-tool: needs python3 with sqlite3" >&2; exit 1; }
+
+"$PY" -B "$SCRIPT_DIR/test_codex_auto_resume.py"
 
 bash -n "$SCRIPT_DIR/send_to_tty.sh"
 
