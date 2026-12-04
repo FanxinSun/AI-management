@@ -78,6 +78,8 @@ The repository is organized at the top level by **target AI brand** (`general/`,
   Pre-flight checker for handovers, sub-plans, review replies, and statistical scripts: catches placeholder `"contract is exact"` specs lacking CLI flags, retired paths, `(Recommended)` picker approval patterns, Addendum/header drift, `1 - cdf` float64 tail cancellation (any distribution), hardcoded `python3.<N>` site-packages paths, `.splitlines()`, and plan files outside the layout of the Project Planning Rule (`--plan-layout`).
 * **[Figure Side-Pane Viewer (`showfig`)](general/tools/showfig/README.md)**  
   Displays saved `.png`/`.jpg` figures in a Windows Terminal Sixel side pane (`--here`, `--inline`, `--sixel` fallbacks; `Pillow` + `NumPy`), installed via [`install-showfig.sh`](general/tools/showfig/install-showfig.sh) to `~/.local/bin/showfig` and all agent skill directories (Claude Code, Codex, `agy`, `~/.agents/skills`).
+* **[Colab → Drive Remote Fetcher (`colab-drive-fetch`)](general/tools/colab-drive-fetch/README.md)**  
+  Breaks multi-TB URL manifests into `<= 650 GiB` daily batches (`plan`) and executes resumable remote downloads inside a Colab CPU VM straight to `gdrive:` (`run` / `status`) with SHA-256 + `rclone lsjson` checks and rolling 24 h quota tracking, installed via [`install-colab-drive-fetch.sh`](general/tools/colab-drive-fetch/install-colab-drive-fetch.sh) to `~/.local/bin/colab-drive-fetch` and all agent skill directories.
 
 ### Guides (`general/guides/`)
 * **[Chunked Download–Process–Delete Pipeline Guide](general/guides/chunked-pipeline-workflow/CHUNKED_PIPELINE_GUIDE.md)**  
@@ -218,6 +220,7 @@ If Buy Me a Coffee is not convenient, [Alipay](assets/alipay.jpg) is also availa
 │   │   └── download-ui/               # README.md, fetch_dst.py, download_wrapper.sh
 │   ├── tools/
 │   │   ├── agent-bridge/              # send_to_tty.sh, conin_inject.ps1, install-agent-bridge-tool.sh
+│   │   ├── colab-drive-fetch/         # colab_drive_fetch.py, vm_worker.py, SKILL.md, README.md, installer, tests
 │   │   ├── handover-lint/             # check_spec.py, README.md
 │   │   └── showfig/                   # showfig, SKILL.md, README.md, install-showfig.sh
 │   └── guides/
