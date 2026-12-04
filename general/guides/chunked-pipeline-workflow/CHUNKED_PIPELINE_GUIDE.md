@@ -40,6 +40,7 @@ download file ──► verify ──► process / skim ──► tool checks �
 2. **AI-free execution:** downloading, processing, automated checks, deletion passes, analysis, and report generation run unattended under `caffeinate -i`.
 3. **Human-started, resumable:** every run is launched by the user with one command (no AI session starts splits/downloads unless explicitly approved). `Ctrl-C` exits `130` cleanly; rerunning the exact same command resumes.
 4. **Independent verification before removal:** per-file automated checks run inside the script, and the Manager/Committee re-derives/verifies each file using independent code before appending its ID to `accepted-files.tsv`.
+5. **Cloud-to-Drive alternative (`colab-drive-fetch`):** when bulk source URLs do not need local workstation processing yet and exceed local disk or ISP bandwidth, break manifests into `<= 650 GiB/day` batches with [`colab-drive-fetch`](../../tools/colab-drive-fetch/README.md) (`plan` / `run` / `status`) to transfer straight from Colab CPU runtimes into `gdrive:` under Google Drive's `750 GB / 24h` limit.
 
 ---
 
