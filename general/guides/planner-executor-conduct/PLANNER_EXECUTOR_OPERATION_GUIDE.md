@@ -85,9 +85,9 @@ Selecting model + reasoning effort per seat balances accuracy, throughput, and q
 | **`tree`** | **`agy` · `gemini-4-hydrogen-high`** | Modifying multi-file compiler frontends/backends (`sema.py`, `codegen.py`, C++ runtime headers) and resolving three-way merge conflicts safely requires high reasoning accuracy. |
 | **`prep`** | **`agy` · `gemini-4-hydrogen-high`** | Writing sound static-analysis blueprints (`P1-7`, `P1-18`, `P1-21`, `P1-22`), debugging subtle `KeyError` / `ParseError` edge cases, and diagnosing numeric residuals require high reasoning accuracy. |
 | **`runner`** | **`agy` · `gemini-4-hydrogen-medium`** | Executing established single-core test scripts, managing PCH caches, and collecting dual-comparator ledgers are procedural; `medium` effort cuts quota usage and latency without sacrificing accuracy. |
-| **`audit`** | **`codex` · `GPT-6.2-Sol medium`** | Cross-vendor diversity catches correlated blind spots from the Gemini executors/planner, reads raw JSONL/git logs rigorously, and uses **zero Gemini weekly quota** while auditing every single step. |
+| **`audit`** | **`codex` · `GPT-6.2-Sol medium`** *(or **`agy` · `gemini-4-neon-high`** / `medium` when Codex quota is exhausted)* | Cross-vendor diversity catches correlated blind spots when Codex is available; when `audit` runs on `agy`, `Neon (High)` catches subtle fail-closed verifier/schema edge cases without burning `Carbon`. |
 
-**Hard Model Cap Rule:** Keep `agy` executors strictly on compliant Hydrogen (`gemini-4-hydrogen-*`) or Sonnet (`claude-sonnet-*`) tiers; never silently upgrade bulk executors onto scarce high-cost tiers (e.g., Argon/Carbon/Neon/Opus).
+**Hard Model Cap & Single-Model Executor Rule (updated 2026-12-05; see [`The_Agy_Model_Tier_Rule.md`](../../../agy/rules/model-tier-setup/The_Agy_Model_Tier_Rule.md)):** Always launch `agy` executors with an explicit single `--model` (never bare `agy`, which inherits `settings.json` and can land on dual-pass `Orchestrator` or `Carbon`): **`gemini-4-hydrogen-high`** (`medium` for procedural runner loops) for normal executors, and **`gemini-4-neon-high`** (or `gemini-4-neon-medium`) for `audit` / fail-closed verification seats. Reserve **`Carbon` (`gemini-4-carbon-high`)** (`Carbon > Neon > Hydrogen`) strictly for the `committee` / planner seat.
 
 ---
 

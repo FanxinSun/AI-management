@@ -120,6 +120,8 @@ The repository is organized at the top level by **target AI brand** (`general/`,
 
 ## 3. Antigravity CLI (`agy`) Only — `agy/`
 
+* **Rules (`agy/rules/`)**:
+  * **[The `agy` Model Tier & Single-Model Executor Setup Rule](agy/rules/model-tier-setup/The_Agy_Model_Tier_Rule.md)**: Set by the user on 2026-12-05: always run `agy` executors on an explicit single model (never dual-pass `Orchestrator` or `Carbon`, which is reserved for the Committee/Planner; `Carbon > Neon > Hydrogen`) — `gemini-4-hydrogen-high` for normal executors and `gemini-4-neon-high` (or `medium`) for audit/verifier executors.
 * **Tools (`agy/tools/`)**:
   * **[Statusline & Tab Animation](agy/tools/statusline/README.md)**: `statusline.py`, `color.py`, and `/color` skill for Claude-style `[WORKING]` / `[STOPPED]` pills, colored session badges, and live terminal tab braille spinners.
   * **[agy `/resume` paths](agy/tools/agy-resume-paths/README.md)**: `patch_agy_resume_paths.py` makes agy's `/resume` group headers show folder paths (`/mnt/c/Users/ROG`, `~`, `~/Papers`) instead of the last folder name; one agy build only, refuses otherwise.
@@ -245,6 +247,8 @@ If Buy Me a Coffee is not convenient, [Alipay](assets/alipay.jpg) is also availa
 │   └── skills/
 │       └── agent-bridge/              # SKILL.md
 ├── agy/
+│   ├── rules/
+│   │   └── model-tier-setup/          # The_Agy_Model_Tier_Rule.md
 │   ├── tools/
 │   │   ├── agy-resume-paths/          # README.md, patch_agy_resume_paths.py
 │   │   └── statusline/                # README.md, statusline.py, color.py, skills/color/
