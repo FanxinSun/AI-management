@@ -180,6 +180,41 @@ Observed in E1, 5–14 November 2026, on WSL. agy is easier to drive. Codex has 
   only (review R1): v3 blend of GBDT + neural, trained on v3 synthetic mixtures. Not for final selection.") that the
   user had not seen. The user: "vessel reviewer uploaded drafted texts/docs without asking me to review the detailed contents". Prevention: A32 and B37.
 
+**2026-12-06, while building the seat locks** (The Team Seat Lock Rule). Two mistakes of the author's own, both
+found by its own checks within minutes:
+
+- **A patch dropped a script's executable bit.** A helper rewrote `send_to_tty.sh` through a new file and a
+  rename, and the new file had mode 0644. `~/.local/bin/send_to_tty` points at that script, so for about four and a
+  half minutes (14:16 to 14:21) every send through that path would have failed with "Permission denied"; the copy
+  in `~/.claude/agy-bridge/` kept working, and `send.log` shows no send in that window. Prevention: a rewrite
+  through a new file copies the old file's mode, and `git diff --summary` (it prints `mode change`) is read
+  before any tool is called "installed".
+- **An installer wrote into a folder that is the user's.** The first Codex installer put its hook script in
+  `~/.codex/hooks/`, beside the user's guarded policy files. No file of the user's was changed and the script was
+  wired nowhere; it was removed 22 seconds later (14:18:44 to 14:19:06), and the script now lives in
+  `~/.ai-management/seat-lock/hooks/`. Prevention: before an installer is run, each path it writes is checked
+  against the list of what only the user changes (`~/.codex/AGENTS.md`, `~/.codex/hooks.json`, `~/.codex/hooks/`,
+  `~/.claude/CLAUDE.md`, the rule hook).
+
+**2026-12-06, the seat locks: the agy tool hook refused every command of every agy session (a mistake of the Claude
+Code session "AI-management", which wrote it).** The hook's wrapper printed `{}` when it had no objection. agy 1.5.25
+reads `{}`, or an empty `decision`, from a `PreToolUse` hook as a refusal with no reason ("tool call denied by
+pre-tool hook: "). Nine tool calls were refused in three sessions between 14:19:31 and 14:39:29 (vessel-paper-exec,
+vessel executor, Env Set Up). The user had the tool part lifted in the Env Set Up session at 14:26 ("I approve to
+lift the hook"); a re-run of the installer at about 14:37 put it back, because it rewrote its entry without
+looking; it was taken out again at 14:41:33. Cause: the hook was called proved on its heartbeat and one reminder,
+and no ordinary command had been run through it in a real agy session. Fixes: the wrapper prints nothing for a tool
+call it has no objection to, and only a refusal with its reason is ever printed; the installers leave an entry that
+was taken out or changed as it is (`--rewire` is the user's) and back a file up only when they change it. Proof of
+the fix, with the real agy 1.5.25 and a temporary workspace hook: an unseated session's `echo` and `whoami` ran, and
+agy's own deny rule still refused `hostname`; a session seated as a manager by test name ran `echo` and
+`git --version`, and was refused `sleep 90` and `make` with the lock's reason. Preventions: a hook is proved by a
+real tool call passing in a real session of its brand before it is wired for every session; an installer never puts
+back an entry someone took out. The same day the reminder before a stop kept the Env Set Up session going, at
+14:23:42, over an order of the day before while it was answering its own user: an executor is now reminded only at
+the end of a turn that a bridge message started, and a reminder names the date of an order that is not from today.
+agy's tool lock stays off until the user runs `agy/hooks/seat-lock/install-agy-seat-lock-hook.sh --rewire`.
+
 ## The incidents behind the rules
 
 | Date | Who | What happened | Rule |

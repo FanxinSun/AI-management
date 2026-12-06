@@ -76,4 +76,17 @@ text_scr="$(printf "Header\n─────────────────�
 [ "$(printf "%s" "$text_scr" | claude_prompt_state)" = "text" ] || exit 15
 '
 
+# The seat gate (general/tools/seat-lock/): the function finds its engine, and lets through a script sender, a
+# --raw send, the user's switch and two processes that are no agent sessions.
+bash -c '
+set -e
+die2() { echo "refused: $*" >&2; exit 2; }
+eval "$(sed -n "/^seat_engine()/,/^# ---- delivery ----/p" "$0" | sed '\''$d'\'')"
+[ -f "$(seat_engine)" ] || exit 21
+RAW="" BRIDGE_FORCE_DISPATCH=""; enforce_seat_gate "" 1 || exit 22
+RAW=1; enforce_seat_gate 1 1 || exit 23
+RAW="" BRIDGE_FORCE_DISPATCH=1; enforce_seat_gate 1 1 || exit 24
+BRIDGE_FORCE_DISPATCH=""; enforce_seat_gate 1 1 || exit 25
+' "$SCRIPT_DIR/send_to_tty.sh"
+
 echo "installed bridge tools to $BRIDGE_DEST and linked $LOCAL_BIN/send_to_tty{,.sh}; self-tests passed"

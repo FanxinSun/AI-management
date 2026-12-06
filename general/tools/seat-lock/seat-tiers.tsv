@@ -1,0 +1,50 @@
+# seat-tiers.tsv: what seat_lock.py knows about each brand's models and efforts.
+# Four cells per line, separated by blanks: brand, kind, name, value. Text after "#" is a comment.
+#
+#   model     <family>  <rank>     a higher rank is a more capable model; a family is one word of the model's id
+#   effort    <level>   <rank>     a higher rank is more reasoning effort
+#   normal    <family>  <effort>   the normal executor's tier: an audit runs strictly above it, a runner strictly below
+#   reserved  <family>  -          a model kept for the manager's seat (reported by "seat-lock check", not refused)
+#
+# A tier is compared within one brand only: the model decides first; on the same model, the effort.
+# Only what the user has set, or what the brand's own files state, is written here. A brand with no "normal"
+# line is measured against the normal executors of its own team (the sessions its manager has sent orders to);
+# where there are none, its tier lock reports "not checked". Add the line when the user has named the tier.
+
+# agy: the order of models and the normal executor's tier are the user's (2026-12-05,
+# agy/rules/model-tier-setup/The_Agy_Model_Tier_Rule.md: "Carbon > Neon > Hydrogen"; normal executor
+# gemini-4-hydrogen-high). The effort levels are those of the model ids that `agy models` lists.
+agy     model     hydrogen      1
+agy     model     neon          2
+agy     model     carbon        3
+agy     effort    low           1
+agy     effort    medium        2
+agy     effort    high          3
+agy     effort    xhigh         4
+agy     effort    max           5
+agy     normal    hydrogen      high
+agy     reserved  carbon        -
+agy     reserved  orchestrator  -
+
+# Claude Code: the order of models is the user's (2026-11-10, ~/.claude/CLAUDE.md section 5:
+# "Fable > Opus > Sonnet > Haiku"), and so is the order of efforts (same section: "low < medium < high < xhigh < max").
+# The user has named no normal executor's tier for Claude Code: no "normal" line.
+claude  model     haiku         1
+claude  model     sonnet        2
+claude  model     opus          3
+claude  model     fable         4
+claude  effort    low           1
+claude  effort    medium        2
+claude  effort    high          3
+claude  effort    xhigh         4
+claude  effort    max           5
+
+# Codex: the effort levels are listed in this order in ~/.codex/models_cache.json (supported_reasoning_levels).
+# No order of Codex models has been set by the user and none is guessed here: two Codex sessions are compared
+# only when they run the same model. No "normal" line.
+codex   effort    low           1
+codex   effort    medium        2
+codex   effort    high          3
+codex   effort    xhigh         4
+codex   effort    max           5
+codex   effort    ultra         6

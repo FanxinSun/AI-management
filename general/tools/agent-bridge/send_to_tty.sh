@@ -102,10 +102,14 @@ cwd_of() {
 AGY_HOME="${AGY_HOME:-$HOME/.gemini/antigravity-cli}"
 BRIDGE_CODEX_ROOT="${CODEX_HOME:-$HOME/.codex}"
 agy_conv_of() {
+  # agy holds presence/<id>.lock open for its conversation the whole time; conversations/<id>.db only while it
+  # writes. Looking for the .db alone left most agy sessions without a title (2026-12-06).
+  local pat='\(conversations/[0-9a-f-]*\.db\|presence/[0-9a-f-]*\.lock\)$'
+  local strip='s#^conversations/##;s#^presence/##;s#\.db$##;s#\.lock$##'
   if [ "$OS" = Linux ]; then
-    ls -l "/proc/$1/fd" 2>/dev/null | grep -o 'conversations/[0-9a-f-]*\.db$' | head -n1 | sed 's#conversations/##;s#\.db$##'
+    ls -l "/proc/$1/fd" 2>/dev/null | grep -o "$pat" | head -n1 | sed "$strip"
   else
-    lsof -p "$1" -Fn 2>/dev/null | grep -o 'conversations/[0-9a-f-]*\.db$' | head -n1 | sed 's#conversations/##;s#\.db$##'
+    lsof -p "$1" -Fn 2>/dev/null | grep -o "$pat" | head -n1 | sed "$strip"
   fi
 }
 codex_thread_from_path() {
@@ -467,6 +471,31 @@ enforce_agy_dispatch_gate() {  # me target_pid
   fi
 }
 
+# ---- seat gate (the user, 2026-12-06): an audit runs above the normal executor's tier, a runner below it ----
+# A manager-seated sender's order to an audit or a runner on the wrong tier is refused (exit 2). The decision is
+# seat_lock.py's (general/tools/seat-lock/); a --raw send passes, so that "/model <id>" can put the tier right.
+# Any doubt lets the send through. BRIDGE_FORCE_DISPATCH=1 is the user's switch.
+seat_engine() {
+  local d e
+  d=$(dirname "$(readlink -f "$0" 2>/dev/null || echo "$0")")
+  for e in "$d/../seat-lock/seat_lock.py" "$(readlink -f "$HOME/.local/bin/seat-lock" 2>/dev/null)" \
+           "$HOME/AI-management/general/tools/seat-lock/seat_lock.py"; do
+    [ -n "$e" ] && [ -f "$e" ] && { echo "$e"; return; }
+  done
+}
+enforce_seat_gate() {  # me target_pid
+  local me=$1 tgt=$2 eng py out rc
+  [ "$BRIDGE_FORCE_DISPATCH" = 1 ] && return 0
+  [ -n "$me" ] && [ -n "$tgt" ] && [ -z "$RAW" ] || return 0
+  eng=$(seat_engine); [ -n "$eng" ] || return 0
+  py=/usr/bin/python3; [ -x "$py" ] || py=$(command -v python3 2>/dev/null)
+  [ -n "$py" ] || return 0
+  out=$("$py" -I -B "$eng" gate "$me" "$tgt" 2>&1 >/dev/null); rc=$?
+  [ "$rc" = 2 ] && die2 "${out#seat lock: }"
+  [ -n "$out" ] && [ "$rc" = 0 ] && echo "send_to_tty: $out" >&2
+  return 0
+}
+
 # ---- delivery ----
 # tmux pane id whose tty is /dev/$1 (searches the default server and $BRIDGE_TMUX_SOCKETS)
 tmux_pane_of() {
@@ -775,6 +804,7 @@ me=$(caller_pid)
 if [ -n "$DRY" ]; then
   resolve "$me"
   enforce_agy_dispatch_gate "$me" "$T_PID"
+  enforce_seat_gate "$me" "$T_PID"
   echo "would send to $( [ -n "$T_PID" ] && label_of "$T_PID" || echo "?") (pid ${T_PID:--}, $T_TTY, via $(transport_of "$T_TTY"))"
   exit 0
 fi
@@ -798,6 +828,7 @@ fi
 
 [ -n "$*" ] || die "empty message"
 enforce_agy_dispatch_gate "$me" "$T_PID"
+enforce_seat_gate "$me" "$T_PID"
 
 sender=$( [ -n "$me" ] && label_of "$me" || echo "user@$(tty 2>/dev/null | sed 's#/dev/##')" )
 if [ -n "$RAW" ]; then msg="$*"; else msg="[from $sender] $*"; fi

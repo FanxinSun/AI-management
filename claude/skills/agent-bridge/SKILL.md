@@ -88,6 +88,8 @@ Since 2026-11-22 (`send_to_tty.sh` + `conin_inject.ps1`), `submit=1` is enabled 
 
 Never open `AskUserQuestion` or other TUI dialogs when awaiting bridge replies — an incoming Enter can select `"Recommended"` without user action. Before typing, `send_to_tty.sh` inspects Claude JSONL transcripts and console screen buffers (`CONOUT$` on WSL, `history of t` on macOS, `capture-pane` in `tmux`), refusing with `exit 1` (`not sent: target has open interactive dialog` / `not at its prompt`) if a picker stays open past the wait window.
 
+**Seat gate (2026-12-06):** a manager's order to a session seated as `audit` or `runner` is refused with `exit 2` while that session's model and effort are not on its seat's tier (an audit strictly above the normal executor's, a runner strictly below it). A `--raw` send passes, so the tier can be switched. `seat-lock check` shows every session's seat and tier; the rule is `~/AI-management/general/rules/team-seat-locks/The_Team_Seat_Lock_Rule.md`.
+
 `BRIDGE_FORCE_SEND=1` and `BRIDGE_FORCE_DISPATCH=1` skip these checks. They are the user's switches (2026-11-25): never set one without the user's word in your own session. When a send is refused, do not force it and do not retry in a loop: write your report where the handover says, tell your own user, and say that the nudge did not go out.
 
 ## When the nudger cannot be told (2026-11-25)
