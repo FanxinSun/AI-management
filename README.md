@@ -64,6 +64,8 @@ The repository is organized at the top level by **target AI brand** (`general/`,
   Set by the user on 2026-11-26: an agent treats every AI brand's content (transcripts, histories, caches, handovers, and what is written about an agent) by one standard, its own brand included. Each brand's store is read the way it is keyed, with [`ai_content_inventory.py`](general/rules/brand-neutrality/ai_content_inventory.py); a report has a line for every brand.
 * **[Script Delivery Rule](general/rules/script-delivery/The_Script_Delivery_Rule.md)**  
   Set by the user on 2026-11-27: a script the user will run is built by copying the templates; a claim about its format needs [`check_frame.py`](general/rules/script-delivery/check_frame.py) run on captures of its screen taken on the path the user's run takes; only a script sends a script's lines; a run counts only when the user started it on a script the user has not objected to; and while the user is correcting a script, the project waits.
+* **[Team Seat Lock Rule](general/rules/team-seat-locks/The_Team_Seat_Lock_Rule.md)**  
+  Set by the user on 2026-12-06: hard locks for the manager/executor team, for every brand. A session's seat is read from its name (Manager, Router, Committee, CEO, CTO or Planner; Audit; Runner; Executor). An audit runs above the normal executor's tier and a runner below it (the bridge refuses a manager's order to one on the wrong tier); a manager-seated session is refused runs, builds, installs and background jobs, and every timer or repeated check on itself; an executor is kept from stopping silently on an unanswered order. Engine, table and report: [`seat_lock.py`](general/tools/seat-lock/seat_lock.py), [`seat-tiers.tsv`](general/tools/seat-lock/seat-tiers.tsv), `seat-lock check`.
 
 ### Templates (`general/templates/`)
 * **[Download UI Template](general/templates/download-ui/README.md)**  
@@ -74,6 +76,8 @@ The repository is organized at the top level by **target AI brand** (`general/`,
 ### Tools (`general/tools/`)
 * **[Agent Bridge (`send_to_tty.sh`)](general/tools/agent-bridge/send_to_tty.sh)**  
   Cross-session terminal relay (`send_to_tty.sh` + [`conin_inject.ps1`](general/tools/agent-bridge/conin_inject.ps1) + [`install-agent-bridge-tool.sh`](general/tools/agent-bridge/install-agent-bridge-tool.sh)) for sending prompts, `--raw` slash commands, and replies across `agy`, Claude Code, Codex, and Gemini tabs on macOS, WSL2/Windows Terminal, and Linux/tmux, with pre-send Claude JSONL + console (`CONOUT$`/`history`/`tmux`) dialog guards.
+* **[Seat Locks (`seat-lock`)](general/tools/seat-lock/seat_lock.py)**  
+  The engine behind [The Team Seat Lock Rule](general/rules/team-seat-locks/The_Team_Seat_Lock_Rule.md): one standard-library script that decides for the Claude Code, agy and Codex hooks and for the bridge's dispatch gate (`hook`, `gate`, `check`, `seat`, `classify`, `--selftest`), with the per-brand order of models and efforts in [`seat-tiers.tsv`](general/tools/seat-lock/seat-tiers.tsv). Installed to `~/.local/bin/seat-lock` by [`install-seat-lock.sh`](general/tools/seat-lock/install-seat-lock.sh); [`verify_doc_claims.py`](general/tools/seat-lock/verify_doc_claims.py) checks the rule document's claims against the code.
 * **[Handover & Statistical Spec Linter (`check_spec.py`)](general/tools/handover-lint/README.md)**  
   Pre-flight checker for handovers, sub-plans, review replies, and statistical scripts: catches placeholder `"contract is exact"` specs lacking CLI flags, retired paths, `(Recommended)` picker approval patterns, Addendum/header drift, `1 - cdf` float64 tail cancellation (any distribution), hardcoded `python3.<N>` site-packages paths, `.splitlines()`, and plan files outside the layout of the Project Planning Rule (`--plan-layout`).
 * **[Figure Side-Pane Viewer (`showfig`)](general/tools/showfig/README.md)**  
@@ -113,6 +117,7 @@ The repository is organized at the top level by **target AI brand** (`general/`,
   * [`agent-bridge/`](claude/hooks/agent-bridge/install-claude-bridge-hook.sh): Injects agent-bridge instructions into Claude Code sessions/subagents (`CLAUDE_md_section4.md`).
   * [`rules-gate/`](claude/hooks/rules-gate/install-claude-rules-gate-hook.sh): Enforces the mandatory `~/AI-management` repo read (rewritten 2026-11-25): `PostToolUse` records which files of [`reading-list.txt`](general/rules/mandatory-repo-read/reading-list.txt) a session read whole, by content; `PreToolUse` refuses its other tools until all are read; after a commit only the changed files are asked for.
   * [`claude-guardrails/`](claude/hooks/claude-guardrails/install-claude-guardrails-hook.sh): Blocks `AskUserQuestion` pickers, refuses an edit of a `.py` file that adds a `1 - cdf` upper tail or a hardcoded `python3.X` path (comments, docstrings, `1 - cdf` strings, and hunks/lines that already had it are left alone), and injects the T1–T5 thought-chain summary.
+  * [`seat-lock/`](claude/hooks/seat-lock/install-claude-seat-lock-hook.sh): The Team Seat Lock Rule's hook (2026-12-06): `PreToolUse` refuses a manager-seated session's timers (`ScheduleWakeup`, `CronCreate`, the `loop` and `schedule` skills, `Monitor`, sleep loops) and its runs, builds, installs and background jobs; `Stop` keeps a session from stopping silently on an unanswered order. Subagents are left alone. The installer leaves entries the user took out as they are (`--rewire` is the user's).
 * **Skills (`claude/skills/`)**:
   * [`agent-bridge/SKILL.md`](claude/skills/agent-bridge/SKILL.md): Claude Code skill for cross-agent terminal messaging.
 
@@ -127,6 +132,7 @@ The repository is organized at the top level by **target AI brand** (`general/`,
   * **[agy `/resume` paths](agy/tools/agy-resume-paths/README.md)**: `patch_agy_resume_paths.py` makes agy's `/resume` group headers show folder paths (`/mnt/c/Users/ROG`, `~`, `~/Papers`) instead of the last folder name; one agy build only, refuses otherwise.
 * **Hooks (`agy/hooks/`)**:
   * [`rules-gate/`](agy/hooks/rules-gate/install-agy-rules-gate-hook.sh): Enforces the mandatory `~/AI-management` repo-read gate in `~/.gemini/config/hooks.json` (`SessionStart` + `PreInvocation`). Since 2026-11-27 it lists the files a session has still to read and records the acknowledgment by itself when the session's own log holds them all.
+  * [`seat-lock/`](agy/hooks/seat-lock/install-agy-seat-lock-hook.sh): The Team Seat Lock Rule's hook (2026-12-06) in `~/.gemini/config/hooks.json`: `PreToolUse` on `run_command|schedule` and `Stop`. The installer proves the hook in the real agy before it wires it or replaces a live one ([`prove-agy-seat-lock-hook.sh`](agy/hooks/seat-lock/prove-agy-seat-lock-hook.sh): two print-mode sessions in a temporary folder), leaves an entry the user took out as it is (`--rewire` is the user's), and updates an installed status line, which records each session's live title, state and model for the locks.
 * **Skills (`agy/skills/`)**:
   * [`cross-agent-bridge/`](agy/skills/cross-agent-bridge/SKILL.md): `agy` skill + [`install-cross-agent-bridge.sh`](agy/skills/cross-agent-bridge/install-cross-agent-bridge.sh).
 
@@ -138,6 +144,8 @@ The repository is organized at the top level by **target AI brand** (`general/`,
   * **[Codex Focus Style Bundle](codex/style/codex-focus/README.md)**: Portable `[tui]` appearance (`tui-settings.toml`, `themes/codex-focus.tmTheme`, `install-codex-style.sh`).
 * **Custom Build (`codex/custom-build/`)**:
   * **[Full Codex Custom Build](codex/custom-build/README.md)**: Pinned 0.154.0 source patch (`source/`), reproducible build/package/rollback scripts (`tooling/`), portable launcher (`launcher/`), session helpers (`session-helpers/`), and [`PLAN.md`](codex/custom-build/PLAN.md).
+* **Hooks (`codex/hooks/`)**:
+  * [`seat-lock/`](codex/hooks/seat-lock/install-codex-seat-lock-hook.sh): The Team Seat Lock Rule's hook (2026-12-06). The installer writes the hook script outside `~/.codex`; `--wire` adds it to the guarded `~/.codex/hooks.json` and is run by the user, who then trusts it in Codex's `/hooks`.
 * **Skills (`codex/skills/`)**:
   * [`agent-bridge/`](codex/skills/agent-bridge/SKILL.md): Codex skill + [`install-agent-bridge.sh`](codex/skills/agent-bridge/install-agent-bridge.sh).
 
@@ -216,7 +224,8 @@ If Buy Me a Coffee is not convenient, [Alipay](assets/alipay.jpg) is also availa
 │   │   ├── multi-agent-dispatch/      # MULTI_AGENT_DISPATCH_RULES.md
 │   │   ├── project-planning/          # The_Project_Planning_Rule.md
 │   │   ├── regular-remote-push/       # The_Regular_Remote_Push_Rule.md
-│   │   └── script-delivery/           # The_Script_Delivery_Rule.md, check_frame.py, frame_test_server.py, fixtures/, CLAUDE_md_section11.md
+│   │   ├── script-delivery/           # The_Script_Delivery_Rule.md, check_frame.py, frame_test_server.py, fixtures/, CLAUDE_md_section11.md
+│   │   └── team-seat-locks/           # The_Team_Seat_Lock_Rule.md, CLAUDE_md_section13.md
 │   ├── templates/
 │   │   ├── chunked-pipeline/          # README.md, all_in_one.sh, pipe.py, download_one.sh, run_logged.py, verify_download.py
 │   │   └── download-ui/               # README.md, fetch_dst.py, download_wrapper.sh
@@ -224,6 +233,7 @@ If Buy Me a Coffee is not convenient, [Alipay](assets/alipay.jpg) is also availa
 │   │   ├── agent-bridge/              # send_to_tty.sh, conin_inject.ps1, install-agent-bridge-tool.sh
 │   │   ├── colab-drive-fetch/         # colab_drive_fetch.py, vm_worker.py, SKILL.md, README.md, installer, tests
 │   │   ├── handover-lint/             # check_spec.py, README.md
+│   │   ├── seat-lock/                 # seat_lock.py, seat-tiers.tsv, install-seat-lock.sh, verify_doc_claims.py
 │   │   └── showfig/                   # showfig, SKILL.md, README.md, install-showfig.sh
 │   └── guides/
 │       ├── agent-control-macos/       # How_to_Control_Agent_Sessions_macOS.md
@@ -243,7 +253,8 @@ If Buy Me a Coffee is not convenient, [Alipay](assets/alipay.jpg) is also availa
 │   ├── hooks/
 │   │   ├── agent-bridge/              # install-claude-bridge-hook.sh, CLAUDE_md_section4.md
 │   │   ├── claude-guardrails/         # install-claude-guardrails-hook.sh
-│   │   └── rules-gate/                # install-claude-rules-gate-hook.sh
+│   │   ├── rules-gate/                # install-claude-rules-gate-hook.sh
+│   │   └── seat-lock/                 # install-claude-seat-lock-hook.sh
 │   └── skills/
 │       └── agent-bridge/              # SKILL.md
 ├── agy/
@@ -253,13 +264,16 @@ If Buy Me a Coffee is not convenient, [Alipay](assets/alipay.jpg) is also availa
 │   │   ├── agy-resume-paths/          # README.md, patch_agy_resume_paths.py
 │   │   └── statusline/                # README.md, statusline.py, color.py, skills/color/
 │   ├── hooks/
-│   │   └── rules-gate/                # install-agy-rules-gate-hook.sh
+│   │   ├── rules-gate/                # install-agy-rules-gate-hook.sh
+│   │   └── seat-lock/                 # install-agy-seat-lock-hook.sh, prove-agy-seat-lock-hook.sh
 │   └── skills/
 │       └── cross-agent-bridge/        # SKILL.md, install-cross-agent-bridge.sh
 ├── codex/
 │   ├── style/
 │   │   └── codex-focus/               # README.md, install-codex-style.sh, style-manifest.toml, tui-settings.toml, themes/
 │   ├── custom-build/                  # README.md, PLAN.md, launcher/, session-helpers/, source/, tooling/
+│   ├── hooks/
+│   │   └── seat-lock/                 # install-codex-seat-lock-hook.sh
 │   └── skills/
 │       └── agent-bridge/              # SKILL.md, install-agent-bridge.sh
 ├── fix/

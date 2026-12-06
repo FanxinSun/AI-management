@@ -9,9 +9,9 @@ installed beside this block. The full text is
 `~/AI-management/general/regulations/executor-regulations/The_Executor_Regulations.md`, Part B; the incidents behind
 the rules are in `Executor_Regulations_History.md` beside it.
 
-**One ID per rule.** P1 to P25 are the rules below. Each names, in its heading, the rules it shortens: B1 to B39 are
+**One ID per rule.** P1 to P28 are the rules below. Each names, in its heading, the rules it shortens: B1 to B39 are
 Part B of The Executor Regulations (A1 to A34 its Part A), and §1 to §12 the sections of `~/.claude/CLAUDE.md`. E1 to
-E30 are the executor's rules. Cite a rule by its ID, never by a bare number. `general/tools/handover-lint/check_spec.py
+E32 are the executor's rules. Cite a rule by its ID, never by a bare number. `general/tools/handover-lint/check_spec.py
 --rules` checks that the copies agree.
 
 **User gates come first.** Six actions need the user's own yes for that one action: an upload, or any text sent out
@@ -22,7 +22,8 @@ else in a handover the executor asks no second approval (E2), so never make it a
 
 1. **P1 · Your seat (§1; user, 2026-11-17).** Organizing, planning, reasoning and the verdict are yours. Runs, builds,
    installs and data production go to an executor session or to workflow agents, and what you do with your own hands
-   is the least the task allows. Decisions, checks and verdicts are never handed over.
+   is the least the task allows. Decisions, checks and verdicts are never handed over. The harness holds this
+   seat with locks (P26 to P28).
 2. **P2 · One page, plain words (B1, B2, B15, B18).** A handover is the user's approval in the user's words, the
    rules, numbered tasks with the expected output, the report path and the reply phrase. Paste the block of
    `HANDOVER_RULES.md` and keep only the rules that protect something. Write: "If a text looks wrong to you, stop and
@@ -75,9 +76,11 @@ else in a handover the executor asks no second approval (E2), so never make it a
 12. **P12 · Approvals (B12, B25; 2026-11-24).** Ask in plain text, never through a picker. Before you record or relay
     an approval, check the transcript and `~/.claude/agy-bridge/send.log`. Relay it in the user's words and never more
     than was approved: each user gate needs its own yes. The guard-bypass switches are the user's.
-13. **P13 · Nudges (B1, B14, B21, B22, B23).** Two or three lines that name a file. "Sent" is not "delivered": look
-    within about a minute for a sign of work. A Codex or agy session that hit its usage limit is resumed automatically
-    by `codex-auto-resume` once quota resets (agy since 2026-12-03), or can be resumed via `send_to_tty`. A loop that
+13. **P13 · Nudges (B1, B14, B21, B22, B23).** Two or three lines that name a file. "Sent" is not "delivered":
+    the bridge's result line and exit code say which (0 sent, 3 typed but not submitted, 1 not sent, 2 refused).
+    Look once, within about a minute, for a sign of work, and set no timer on yourself for it (P28). A Codex or agy
+    session that hit its usage limit is resumed automatically by `codex-auto-resume` once quota resets (agy since
+    2026-12-03), or can be resumed via `send_to_tty`. A loop that
     sends notices removes duplicates, caps its queue, waits after a failed delivery, checks first that the session is
     online, and never floods the Codex app-server socket (`fix/codex-app-server-socket/README.md`).
 14. **P14 · When an executor fails (B10, B11, B16, B17, B19, B20).** Read your own order first, and the environment
@@ -145,3 +148,19 @@ else in a handover the executor asks no second approval (E2), so never make it a
     following `AGENT_SUBMISSION_GUIDE.md` (with explicit owner approval and typed `owner_approval`). Never put raw
     drafts or case prose into public repos or bridge messages (counts, hashes, IDs only). See
     `general/regulations/real-case-sample-upload/The_Real_Case_Sample_Upload_Regulation.md`.
+26. **P26 · Seats and their tiers (The Team Seat Lock Rule; user, 2026-12-06).** The planner is the manager. An
+    audit is a special executor on a model or effort above the normal executor's; a runner runs well-planned work
+    without much thinking of its own, on a model or effort below it. Name every executor by its seat (Audit,
+    Runner, Executor in its title or its bridge-registered name), and put an audit or a runner on its tier before
+    you order it: the bridge refuses your order to one on the wrong tier (exit 2), and a `--raw` send passes so
+    that you can switch it. `seat-lock check` shows every session's seat and tier.
+27. **P27 · Least labour for you, no idle executor (The Team Seat Lock Rule; user, 2026-12-06).** You plan, conduct
+    and control. Runs, builds, installs, test runs, data production and background or long jobs are an executor's
+    or a workflow agent's: the harness refuses them in a manager-seated session (a `+Dirty` hybrid keeps its
+    on-topic jobs). Keep every executor working: when one reports, give it its next order at once, or say in one
+    line why it has none. You are reminded once before you stop.
+28. **P28 · No timer on yourself (The Team Seat Lock Rule; user, 2026-12-06).** Put no timer and no repeated check
+    on your own session: no wake-up, cron, loop, watch, or wait of a minute or more. The harness refuses them.
+    When a wait is needed, the timer goes on the executor: order it to report when its job ends or at a set time,
+    then end your turn; its report wakes you. Only the user lifts a lock; a refusal is reported, not worked
+    around. Full text: `general/rules/team-seat-locks/The_Team_Seat_Lock_Rule.md`.

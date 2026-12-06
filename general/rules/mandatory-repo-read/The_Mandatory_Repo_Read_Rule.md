@@ -37,7 +37,9 @@ Every session MUST read the entire `~/AI-management` rule set **at least once** 
 18. `general/rules/brand-neutrality/The_Brand_Neutrality_Rule.md`
 19. `general/rules/script-delivery/The_Script_Delivery_Rule.md`
 20. `general/regulations/real-case-sample-upload/The_Real_Case_Sample_Upload_Regulation.md`
-21. Platform bridge guide as applicable: `general/guides/agent-control-macos/How_to_Control_Agent_Sessions_macOS.md` or `general/guides/agent-control-wsl/How_to_Control_Agent_Sessions_WSL.md`.
+21. `agy/rules/model-tier-setup/The_Agy_Model_Tier_Rule.md`
+22. `general/rules/team-seat-locks/The_Team_Seat_Lock_Rule.md`
+23. Platform bridge guide as applicable: `general/guides/agent-control-macos/How_to_Control_Agent_Sessions_macOS.md` or `general/guides/agent-control-wsl/How_to_Control_Agent_Sessions_WSL.md`.
 
 ### How to acknowledge
 
@@ -49,7 +51,7 @@ whole with the Read tool, by content, and refuses the session's other tools unti
 cover the file. A read cut short by the tool's size cap counts for nothing (before, such a read was counted). There is
 no command to run and none that can record it: `ack-rules.sh claude-<session_id>` only reports what is read. After a
 commit the hook asks only for the listed files whose content changed. The list the hook uses is
-[`reading-list.txt`](reading-list.txt) beside this file: items 1 to 20 above and the platform's bridge guide (item 21).
+[`reading-list.txt`](reading-list.txt) beside this file: items 1 to 22 above and the platform's bridge guide (item 23).
 Keep the two in step, and keep host and hardware fixes out of these files (they go in `fix/`), because every change to
 a listed file sends every session back to read it. Keep every listed file under 45,000 bytes, so that one read can
 hold it (Claude Code's Read returns about 25,000 tokens, agy's 46,080 bytes):
