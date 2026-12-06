@@ -50,6 +50,7 @@ Structure waves so **implementation**, **fast verification**, **heavy regression
 ### Reactive Wakeup & Non-Invasive Progress Inspection
 
 - **Do not poll executors over the bridge.** Every bridge ping interrupts or wakes an active/idle session and consumes turns/quota.
+- **No timer on the committee (the user, 2026-12-06).** The planner sets no `schedule` timer, wake-up, loop or long wait on itself: the harness refuses them in a manager-seated session. When a wait is needed, the order tells the executor to report when its job ends or at a set time, the executor sets the timer on itself, and its report wakes the planner ([The Team Seat Lock Rule](../../rules/team-seat-locks/The_Team_Seat_Lock_Rule.md)).
 - Use `GIT_OPTIONAL_LOCKS=0 git -C <repo> log --oneline`, `ls -lt <results>/`, and output-file sizes/tails on disk first.
 - When an `agy` tab appears stalled for an unusually long time (e.g., >15–20 minutes with no commit or transcript growth), inspect its Terminal.app tab passively via AppleScript using `history of t` (never `contents of t`, which dereferences the tab reference instead of reading text). Only nudge the executor if a subprocess is genuinely stuck (e.g., waiting on stdin or masked exit failure).
 
@@ -85,9 +86,11 @@ Selecting model + reasoning effort per seat balances accuracy, throughput, and q
 | **`tree`** | **`agy` · `gemini-4-hydrogen-high`** | Modifying multi-file compiler frontends/backends (`sema.py`, `codegen.py`, C++ runtime headers) and resolving three-way merge conflicts safely requires high reasoning accuracy. |
 | **`prep`** | **`agy` · `gemini-4-hydrogen-high`** | Writing sound static-analysis blueprints (`P1-7`, `P1-18`, `P1-21`, `P1-22`), debugging subtle `KeyError` / `ParseError` edge cases, and diagnosing numeric residuals require high reasoning accuracy. |
 | **`runner`** | **`agy` · `gemini-4-hydrogen-medium`** | Executing established single-core test scripts, managing PCH caches, and collecting dual-comparator ledgers are procedural; `medium` effort cuts quota usage and latency without sacrificing accuracy. |
-| **`audit`** | **`codex` · `GPT-6.2-Sol medium`** | Cross-vendor diversity catches correlated blind spots from the Gemini executors/planner, reads raw JSONL/git logs rigorously, and uses **zero Gemini weekly quota** while auditing every single step. |
+| **`audit`** | **`codex` · `GPT-6.2-Sol medium`** *(or **`agy` · `gemini-4-neon-high`** / `medium` when Codex quota is exhausted)* | Cross-vendor diversity catches correlated blind spots when Codex is available; when `audit` runs on `agy`, `Neon (High)` catches subtle fail-closed verifier/schema edge cases without burning `Carbon`. |
 
-**Hard Model Cap Rule:** Keep `agy` executors strictly on compliant Hydrogen (`gemini-4-hydrogen-*`) or Sonnet (`claude-sonnet-*`) tiers; never silently upgrade bulk executors onto scarce high-cost tiers (e.g., Argon/Carbon/Neon/Opus).
+**Seats are locked to tiers (the user, 2026-12-06).** The locks read each session's seat from its name, so name the tabs by seat (`<project> Committee`, `<project>-prep`, `<project>-runner`, `<project> audit`). An `audit` runs strictly above the normal executor's tier and a `runner` strictly below it; the bridge refuses the planner's order to one on the wrong tier, and `seat-lock check` shows what it reads. Tiers are compared within one brand: a Codex `audit` beside `agy` executors is not compared until the user sets an order across the two ([The Team Seat Lock Rule](../../rules/team-seat-locks/The_Team_Seat_Lock_Rule.md)).
+
+**Hard Model Cap & Single-Model Executor Rule (updated 2026-12-05; see [`The_Agy_Model_Tier_Rule.md`](../../../agy/rules/model-tier-setup/The_Agy_Model_Tier_Rule.md)):** Always launch `agy` executors with an explicit single `--model` (never bare `agy`, which inherits `settings.json` and can land on dual-pass `Orchestrator` or `Carbon`): **`gemini-4-hydrogen-high`** for normal executors, **`gemini-4-hydrogen-medium`** for the `runner` (below the normal tier; the user, 2026-12-06), and **`gemini-4-neon-high`** (or `gemini-4-neon-medium`) for `audit` / fail-closed verification seats. Reserve **`Carbon` (`gemini-4-carbon-high`)** (`Carbon > Neon > Hydrogen`) strictly for the `committee` / planner seat.
 
 ---
 

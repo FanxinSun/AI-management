@@ -71,7 +71,7 @@ case "$mode" in
     sid="$(printf '%s' "$input" | jq -r '.session_id // empty' 2>/dev/null)"
     st_dir="${CLAUDE_HOME:-$HOME/.claude}/hooks/state/claude-guardrails-seen"
     mkdir -p "$st_dir"
-    cur="$(stat -c %Y "$THOUGHT_DOC" "$0" 2>/dev/null | sort -n | tail -1)"; cur="${cur:-0}"
+    cur="$({ stat -c %Y "$THOUGHT_DOC" "$0" 2>/dev/null || stat -f %m "$THOUGHT_DOC" "$0" 2>/dev/null; } | sort -n | tail -1)"; cur="${cur:-0}"
     if [ "$mode" = "UserPromptSubmit" ] && [ -n "$sid" ]; then
       seen="$(cat "$st_dir/$sid" 2>/dev/null || echo 0)"
       [ "$cur" -gt "$seen" ] 2>/dev/null || exit 0

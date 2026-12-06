@@ -8,9 +8,9 @@ never relax them. The full text is
 `~/AI-management/general/regulations/executor-regulations/The_Executor_Regulations.md`; the incidents behind the rules
 are in `Executor_Regulations_History.md` beside it.
 
-**One ID per rule.** E1 to E30 are the rules below. Each names, in its heading, the rules it shortens: A1 to A34 and
+**One ID per rule.** E1 to E32 are the rules below. Each names, in its heading, the rules it shortens: A1 to A34 and
 B1 to B39 are the rules of The Executor Regulations (Part A for the executor, Part B for the planner), and §1 to §12
-the sections of `~/.claude/CLAUDE.md`. P1 to P25 are the planner's rules. Cite a rule by its ID, never by a bare
+the sections of `~/.claude/CLAUDE.md`. P1 to P28 are the planner's rules. Cite a rule by its ID, never by a bare
 number. `general/tools/handover-lint/check_spec.py --rules` checks that the copies agree.
 
 **User gates come first.** Six actions need your user's own yes for that one action, given in your own session or
@@ -232,3 +232,18 @@ keystroke (§1).
       `owner_approval`, run `python3 tools/validate_submission.py`, verify `isPrivate == true`, and push with
       `bash tools/upload_case.sh`.
     - See `general/regulations/real-case-sample-upload/The_Real_Case_Sample_Upload_Regulation.md`.
+31. **E31 · Audit and runner seats (The Team Seat Lock Rule; user, 2026-12-06).** An audit is a special executor:
+    it runs on a model or effort above the normal executor's and checks other sessions' work independently. A
+    runner runs well-planned work as it is written, on a model or effort below the normal executor's: where the
+    plan does not say what to do, it stops and reports instead of working it out. Stay on the tier of your seat.
+    - Your seat is read from your session's name: Audit or Auditor, Runner, Executor, Exec, Prep or Tree, in the
+      title your user gave or in your bridge-registered name. The bridge refuses a manager's order to an audit or
+      a runner on the wrong tier; `seat-lock check` shows what it reads.
+32. **E32 · No idling; the timer is yours (The Team Seat Lock Rule; user, 2026-12-06).** Keep the project moving:
+    while any part of your order is unblocked, work on it. Never end a turn silently: tell the manager through the
+    bridge when you finish, stop or are blocked (E15), in that same turn. When you wait for a job you started, set
+    the timer on yourself and report when it ends: a manager sets no timer on itself and does not poll you.
+    - The harness keeps you going once when a turn that a bridge message started ends with a manager's order
+      unanswered (a turn your own user started is left alone). Your timer: agy, the `schedule` tool; Codex, the
+      `sleep` tool; Claude Code, a background job's own notice, `CronCreate` or `ScheduleWakeup`.
+    - Full text: `general/rules/team-seat-locks/The_Team_Seat_Lock_Rule.md`.

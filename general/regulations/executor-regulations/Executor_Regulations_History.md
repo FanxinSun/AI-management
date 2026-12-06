@@ -180,6 +180,51 @@ Observed in E1, 5–14 November 2026, on WSL. agy is easier to drive. Codex has 
   only (review R1): v3 blend of GBDT + neural, trained on v3 synthetic mixtures. Not for final selection.") that the
   user had not seen. The user: "vessel reviewer uploaded drafted texts/docs without asking me to review the detailed contents". Prevention: A32 and B37.
 
+**2026-12-06, while building the seat locks** (The Team Seat Lock Rule). Three mistakes of the author's own, the
+Claude Code session "AI-management". The first two, below, were found by its own checks within minutes: a dry run
+through the bridge (exit 126, "Permission denied") and the installer's own output. The third, in the next paragraph,
+was not: the author learnt of it at 14:40 from a bridge message of the Zindi vessel Committee (14:32, "[R59A
+UNBLOCKED] ... PreToolUse removed; run_command & schedule work normally again!"), after nine refused tool calls and
+after the user had had the hook lifted.
+
+- **A patch dropped a script's executable bit.** A helper rewrote `send_to_tty.sh` through a new file and a
+  rename, and the new file had mode 0644. `~/.local/bin/send_to_tty` points at that script, so for about four and a
+  half minutes (14:16 to 14:21) every send through that path would have failed with "Permission denied"; the copy
+  in `~/.claude/agy-bridge/` kept working, and `send.log` shows no send in that window. Prevention: a rewrite
+  through a new file copies the old file's mode, and `git diff --summary` (it prints `mode change`) is read
+  before any tool is called "installed".
+- **An installer wrote into a folder that is the user's.** The first Codex installer put its hook script in
+  `~/.codex/hooks/`, beside the user's guarded policy files. No file of the user's was changed and the script was
+  wired nowhere; it was removed 22 seconds later (14:18:44 to 14:19:06), and the script now lives in
+  `~/.ai-management/seat-lock/hooks/`. Prevention: before an installer is run, each path it writes is checked
+  against the list of what only the user changes (`~/.codex/AGENTS.md`, `~/.codex/hooks.json`, `~/.codex/hooks/`,
+  `~/.claude/CLAUDE.md`, the rule hook).
+
+**2026-12-06, the seat locks: the agy tool hook refused every command of every agy session (a mistake of the Claude
+Code session "AI-management", which wrote it).** The hook's wrapper printed `{}` when it had no objection. agy 1.5.25
+reads `{}`, or an empty `decision`, from a `PreToolUse` hook as a refusal with no reason ("tool call denied by
+pre-tool hook: "). Nine tool calls were refused in three sessions between 14:19:31 and 14:39:29 (vessel-paper-exec,
+vessel executor, Env Set Up). The user had the tool part lifted in the Env Set Up session at 14:26 ("I approve to
+lift the hook"); a re-run of the installer at about 14:37 put it back, because it rewrote its entry without
+looking; it was taken out again at 14:41:33. Cause: the hook was called proved on its heartbeat and one reminder,
+and no ordinary command had been run through it in a real agy session; and the installer rewrote its entry without
+looking (the refusal at 14:39:29 came from that re-run). Fixes: the wrapper prints nothing for a tool call it has no
+objection to, and only a refusal or a reminder with its reason is ever printed; the installers leave an entry that
+was taken out or changed as it is (`--rewire` is the user's) and back a file up only when they change it; the agy
+installer wires nothing, and replaces no live hook script, before `prove-agy-seat-lock-hook.sh` has passed (two
+print-mode sessions in the real agy, in a temporary folder, the verdict read from their transcripts), and
+`seat-lock check` reports a wired agy tool hook that no proof covers. That proof passed on the fixed hook at 16:10
+(an unseated session's `echo` and `whoami` ran and agy's own deny rule still refused `hostname`; a session seated
+as a manager by test name ran `echo` and `git --version`, and was refused `sleep 90` and `make` with the lock's
+reason), and it failed on a copy of the faulty version (every command refused with no reason). Preventions: a hook
+is proved by real tool calls in a real session of its brand before it is wired for every session; an installer
+never puts back an entry someone took out. The same day the reminder before a stop kept the Env Set Up session
+going, at 14:23:42, over an order of the day before while it was answering its own user: an executor is now reminded
+only at the end of a turn that a bridge message started, and a reminder names the date of an order that is not from
+today.
+agy's tool lock stays off until the user runs `agy/hooks/seat-lock/install-agy-seat-lock-hook.sh --rewire`,
+which proves the hook first.
+
 ## The incidents behind the rules
 
 | Date | Who | What happened | Rule |
@@ -250,6 +295,7 @@ Observed in E1, 5–14 November 2026, on WSL. agy is easier to drive. Codex has 
 | 2 Dec | agy "Zindi vessel Committee" (`agy:2234`) | Listed a wrong SHA-256 pin (`14461d945f2c...` instead of on-disk `a28fbb7a3e98...`) for `/mnt/d/zindi-vessel-noise/data/vtuad/vtuad_tol_v1.parquet` in `review/R18A_AGY_HANDOVER.md`, caught by `agy:2327` Task 1 pin check (`[R18A-AGY BLOCKED]`, corrected in `1512177`); also recorded user standing upload rule (`23:37:50 CST`: `"no upload without my permission"`): never upload/submit externally without explicit user yes for that upload, even under `/goal` | A1, A32, B26, B37 |
 | 2 Dec | Claude Code `e7 Committee` (`claude:90804`, `~/e7-upsilon-omega`) | On 23 Nov (`07:33Z`), directly edited `tools/s2_download.sh` and `tools/s2_fetch.py` itself instead of delegating to `e7 executor` (and edited `runs/S6/COMMANDS.md` on 27 Nov). Coupled step 6 (`tools/s6_all_in_one.sh` / `tools/s6_pipe.py` `027c887a`) as a 1-file-at-a-time download+process loop under per-file Committee acceptance (`handover-file.md`). On 28 Nov (`06:41Z`), read the updated 27 Nov `chunked-pipeline/README.md` (which changed to concurrent workers + `--status-file` unified frame and noted that `e7`'s old driver failed `check_frame.py`) and `The_Script_Delivery_Rule.md`, yet failed to flag the drift before the user restarted `g1` on 29 Nov (`05:10:31Z`, `PID 69899`, `ttys003`), leaving `g1` running 3+ days on the stale serial driver (53 of 62 files, file 54 `3A756853` stuck `08:35:50` at `57 KB/s`, 1 worker). When the user wrote `DEFECT: the download should be separated and let executor give me a script with correct format` (`06:28:38Z`), paused acceptances cleanly (`20677f1`) but in `runs/S6/handover-claude-14.md` (`06:35:15Z`) still prescribed rebuilding `s6_all_in_one2.sh` / `s6_pipe2.py` (monolithic combined pipeline) without separating standalone downloading from processing | A25, B1, B29, E22, P9, [The Script Delivery Rule](../../rules/script-delivery/The_Script_Delivery_Rule.md) |
 | 3 Dec | agy "AI management" | A quota error (`RESOURCE_EXHAUSTED`, "Resets in 19m17s") stopped the model call that was to answer the user at 23:15:49; the quota reset at 23:35:06 and the session stayed idle until the user wrote at 23:42:48, because the only auto-resume watcher handled Codex on Linux and did not look at agy. The watcher now reads each agy session's own log and resumes it once after the reset (LaunchAgent on macOS) | B22, P13 |
+| 5 Dec | agy "AI management" (`agy:58590`, `~/AI-management`) | Two-part defect on `showfig`: (1) On 4 Dec (`0fa52f3`), intaked `general/tools/showfig/showfig` checking only `py_compile` and `install-showfig.sh` without testing live from an agent tool shell across multiple Windows Terminal windows, shipping both a non-blocking `subprocess.Popen(wt.exe ...)` teardown bug and blind `wt.exe -w 0 sp` targeting (which splits the MRU window/tab instead of the caller's tab); on 5 Dec this caused `e2 viz executor` (`agy:3772`) to open two stray sidebars on unrelated tabs (`TestFig` on `WIN[0] TAB[0]` and `E2 Brief 14 Figs` on `WIN[2] TAB[2]`) while its own tab (`WIN[1] TAB[3]`) still got no sidebar. (2) When the user ordered `"Fix it, and add guide for agy or any other ai agents"`, fixed `showfig` (`9a7b0a3`) and opened the 14-figure sidebar on `e2 viz executor`'s tab (`pane_pid=72029`), but left the two wrong sidebars (`pid 53234`, `pid 57460`) open on the unrelated tabs and told the user to press `q` to close them — caught immediately by the user (`"huh? but the two wrong sidebars are still there???"`). Follow-up cleanup also showed that `kill -TERM` on pre-fix `showfig` processes (lacking `SIGTERM -> SystemExit(0)`) exited `143`, leaving Windows Terminal panes stuck at `[process exited with code 143]` until verified via UIA `TextPattern` and dismissed with `Ctrl+D` | A28, A31, E23, E25, [showfig README](../../tools/showfig/README.md) |
 
 ## The main session's seat: its paste-in form of 2026-11-17
 

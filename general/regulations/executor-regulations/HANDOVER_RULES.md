@@ -163,6 +163,14 @@ keystroke (§1).
     the private repository `FanxinSun/ownvoice-real-cases`: on user request, or offered once after a multi-round prose
     revision is approved or sent, and uploaded ONLY with the user's explicit yes. Never put raw drafts or case prose
     into public repos or bridge messages (counts, hashes, IDs only).
+31. **E31 · Audit and runner seats (The Team Seat Lock Rule; user, 2026-12-06).** An audit is a special executor:
+    it runs on a model or effort above the normal executor's and checks other sessions' work independently. A
+    runner runs well-planned work as it is written, on a model or effort below the normal executor's: where the
+    plan does not say what to do, it stops and reports instead of working it out. Stay on the tier of your seat.
+32. **E32 · No idling; the timer is yours (The Team Seat Lock Rule; user, 2026-12-06).** Keep the project moving:
+    while any part of your order is unblocked, work on it. Never end a turn silently: tell the manager through the
+    bridge when you finish, stop or are blocked (E15), in that same turn. When you wait for a job you started, set
+    the timer on yourself and report when it ends: a manager sets no timer on itself and does not poll you.
 ```
 <!-- END GENERATED -->
 

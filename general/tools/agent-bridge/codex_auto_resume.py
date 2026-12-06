@@ -29,7 +29,10 @@ import json
 import os
 import re
 import shutil
-import sqlite3
+try:
+    import sqlite3
+except ImportError:
+    sqlite3 = None
 import subprocess
 import sys
 import time
@@ -288,7 +291,7 @@ def get_thread_info_for_proc(proc: dict) -> dict:
     thread_id = resume_match.group(1) if resume_match else ""
 
     # 2. Query state_5.sqlite
-    if db_path.exists():
+    if db_path.exists() and sqlite3 is not None:
         try:
             con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
             cur = con.cursor()

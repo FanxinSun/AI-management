@@ -199,6 +199,20 @@ How rule B36 of the Executor Regulations (E27, P22) is carried out on WSL; the d
   one that is not allowed stops the session at a permission dialog. Read the screen before looking for a gate in the
   plan.
 
+## Opening a side pane on the caller's own tab (2026-12-05)
+
+When an `agy`, Claude Code, Codex, or Gemini session opens a Windows Terminal split pane (for example to show plots or figures):
+
+- **Never call raw `wt.exe -w 0 sp` / `split-pane` directly, and never fire `wt.exe` via non-blocking `Popen` / `&` inside a tool shell.**
+  - **Incident (`2026-12-05`, `e2 viz executor`):** non-blocking `Popen` in `showfig` was killed by short-lived tool-shell teardown before `wt.exe` finished its IPC handoff, and bare `wt.exe -w 0 sp` split whichever Windows Terminal window/tab was most recently focused — opening `TestFig` on the `AI management` window (`WIN[0]`) and `E2 Brief 14 Figs` on the ODL window (`WIN[2]`), while `e2 viz executor`'s own tab (`WIN[1] TAB[3]`) still got no sidebar.
+- **Always use `~/.local/bin/showfig` (`general/tools/showfig/`) synchronously** for figures (`showfig /abs/path/fig.png ...`; `--locate` to inspect the caller's exact `(HWND, tab_index)` read-only; `--target-pid <pid>` to target another live agent tab explicitly).
+- **Exact tab-targeting pattern for any WSL tool that must run `wt.exe` on its own tab:**
+  1. Resolve the caller's `WSL_INTEROP` socket from `/proc/<pid>`'s `Relay(<N>)` ancestor (and for Codex `0.171+` `app-server`, match the live `codex` TUI process first).
+  2. Launch `powershell.exe -NoProfile </dev/null` through that `WSL_INTEROP` (listing any custom env vars in `WSLENV`, otherwise WSL strips them before `powershell.exe` starts!).
+  3. Attach to the parent `wsl.exe` console (`FreeConsole` + `AttachConsole`), set a temporary unique `SetConsoleTitleW` marker (always restored in `finally:`), and scan `CASCADIA_HOSTING_WINDOW_CLASS` `TabItem`s via UI Automation to obtain the exact `(HWND, tab_index)` — works even on background windows, unselected tabs, and animated spinner titles.
+  4. Select the `TabItem` via UIA `SelectionItemPattern`, focus `HWND`, and **fail closed** if `GetForegroundWindow() != HWND` or `IsSelected != true` (never execute `wt.exe -w 0` on an unverified window).
+  5. Run `wt.exe -w 0 focus-tab -t <tab_index> ; split-pane ...` **synchronously** (`WaitForExit`), wait for a viewer ready-file handshake, and restore the previous foreground `HWND` if another window had focus.
+
 ## Caveats
 
 - Long text arrives in chunks of about 16 bytes, like fast typing, not as one paste.
