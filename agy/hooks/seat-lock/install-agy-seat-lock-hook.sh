@@ -258,9 +258,42 @@ if [ -f "$SL_DST" ]; then
   else
     echo "status line already current: $SL_DST"
   fi
-  # The status line's record: written for an agy ancestor only, so here it must write nothing and print its line.
+  # The status line's record: written for an agy ancestor only; when this installer itself runs under agy,
+  # verify the written record matches the probe input, otherwise verify nothing was written.
   line="$(echo '{"conversation_title":"t","agent_state":"idle","model":{"id":"gemini-4-neon-high","effort":"high"},"terminal_width":80}' | AI_MGMT_SEAT_LOCK_DIR="$T/sl" "$PY" -I -B "$SL_DST" statusline)"
-  [ -n "$line" ] && [ ! -d "$T/sl/agy" ]
+  [ -n "$line" ]
+  "$PY" -I -B - "$T/sl/agy" <<'PY'
+import glob, json, os, subprocess, sys
+sl_dir = sys.argv[1]
+def find_agy_ancestor():
+    pid = os.getppid()
+    for _ in range(6):
+        if pid <= 1:
+            break
+        try:
+            if os.path.isdir("/proc/self"):
+                head, rest = open(f"/proc/{pid}/stat").read().rsplit(") ", 1)
+                if head.split("(", 1)[1] == "agy":
+                    return pid
+                pid = int(rest.split()[1])
+            else:
+                out = subprocess.check_output(
+                    ["ps", "-o", "ppid=,comm=", "-p", str(pid)], stderr=subprocess.DEVNULL
+                ).decode().split(None, 1)
+                if os.path.basename(out[1].strip()) == "agy":
+                    return pid
+                pid = int(out[0])
+        except Exception:
+            break
+    return 0
+agy_pid = find_agy_ancestor()
+if agy_pid:
+    rec = json.load(open(os.path.join(sl_dir, f"{agy_pid}.json"), encoding="utf-8"))
+    assert rec.get("title") == "t" and rec.get("state") == "idle"
+    assert rec.get("model") == "gemini-4-neon-high" and rec.get("effort") == "high"
+else:
+    assert not os.path.exists(sl_dir), f"unexpected seat-lock dir without agy ancestor: {glob.glob(sl_dir + '/*')}"
+PY
 else
   echo "note: no status line installed at $SL_DST: an agy session's live title and model are then read from its /rename history and its transcript (see agy/tools/statusline/README.md)"
 fi
