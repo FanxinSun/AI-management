@@ -132,7 +132,7 @@ reminder with its reason is ever printed.
 | A refusal | `permissionDecision: "deny"` | `decision: "deny"` | `permissionDecision: "deny"` |
 | A reminder before a stop | `decision: "block"` | `decision: "continue"` | `decision: "block"` |
 | Subagents | left alone (`agent_id` in the event) | left alone (another conversation id) | not told apart: held to the same lock |
-| Installer | `claude/hooks/seat-lock/install-claude-seat-lock-hook.sh` | `agy/hooks/seat-lock/install-agy-seat-lock-hook.sh` | `codex/hooks/seat-lock/install-codex-seat-lock-hook.sh`, then `--wire` by the user and trust in `/hooks` |
+| Installer | `claude/hooks/seat-lock/install-claude-seat-lock-hook.sh` | `agy/hooks/seat-lock/install-agy-seat-lock-hook.sh` (proves the hook in the real agy before it wires it) | `codex/hooks/seat-lock/install-codex-seat-lock-hook.sh`, then `--wire` by the user and trust in `/hooks` |
 
 - The bridge (`general/tools/agent-bridge/send_to_tty.sh`) calls `seat_lock.py gate <sender pid> <target pid>`
   before every send that is not `--raw`: exit 0 lets it through, exit 2 refuses it with the reason.
@@ -145,8 +145,14 @@ reminder with its reason is ever printed.
   `~/.ai-management/seat-lock/installed-<brand>.sha256`). An entry that the user, or a session on the user's word,
   took out or changed is left as it is; `--rewire` puts it back, and is the user's. `seat-lock check` prints which
   hooks each brand's settings name (`hooks: ... tools wired | NOT WIRED, stop wired | NOT WIRED`).
-- A hook is proved by a real tool call in a real session of its brand before it is wired for every session: an
-  ordinary command of an unseated session must run, and a manager's refused one must show its reason.
+- A hook is proved by real tool calls in a real session of its brand before it is wired for every session: an
+  ordinary command of an unseated session must run, and a manager's refused one must show its reason. For agy,
+  [`prove-agy-seat-lock-hook.sh`](../../../agy/hooks/seat-lock/prove-agy-seat-lock-hook.sh) does it: two print-mode
+  sessions in a temporary folder with the hook wired there as a workspace hook, the verdict read from their
+  transcripts (exit 0 proved, 1 failed, 3 inconclusive). The agy installer wires nothing, and replaces no live hook
+  script, without a passed proof on record for that hook script, engine and agy version
+  (`~/.ai-management/seat-lock/proved-agy.json`). `seat-lock check` reports a wired agy tool hook that no proof
+  covers, as after an agy update. A copy of the faulty first version fails the proof (2026-12-06).
 
 ## 6. Only the user lifts a lock
 
@@ -156,6 +162,7 @@ reminder with its reason is ever printed.
 | One command | the user runs it: in a terminal tab, or with `! <command>` in a Claude Code session | a command the user runs is no tool call of the agent's, and passes no hook |
 | Every lock in a session | start it with `AI_MGMT_SEAT_LOCK_OFF=1` | hooks and gate let everything through |
 | One dispatch | `BRIDGE_FORCE_DISPATCH=1` on the bridge command | the tier gate lets that send through |
+| A hook | the user takes its entry out of the brand's settings, or has a session do it on the user's word | the installers leave it out; the user's `--rewire` puts it back |
 
 These switches are the user's, like `AI_MGMT_RULES_GATE_OFF`: no agent sets one without the user's word in its own
 session, and a refusal is reported, not worked around. `AI_MGMT_SEAT_LOCK_TEST_NAME` is the installers' self-test
@@ -169,6 +176,7 @@ seat-lock check                              # every live session: seat, tier, t
 seat-lock seat <pid>                         # one session: name, seat, tier and where each was read
 seat-lock classify manager 'cd b && make'    # what the locks say about a command for a seat (manager, manager+dirty, executor)
 /usr/bin/python3 -I -B ~/AI-management/general/tools/seat-lock/seat_lock.py --selftest
+/usr/bin/python3 -I -B ~/AI-management/general/tools/seat-lock/verify_doc_claims.py   # this document's claims, checked against the code
 ```
 
 Install, on any machine (each installer tests itself and exits non-zero on a failure):
@@ -181,6 +189,14 @@ Install, on any machine (each installer tests itself and exits non-zero on a fai
 ~/AI-management/codex/hooks/seat-lock/install-codex-seat-lock-hook.sh --wire   # the user, in a terminal tab; then /hooks in Codex
 ```
 
+Prove the agy hook, and put a lifted hook back (the user's):
+
+```bash
+~/AI-management/agy/hooks/seat-lock/prove-agy-seat-lock-hook.sh                  # in the real agy: exit 0 proved, 1 failed, 3 inconclusive
+~/AI-management/agy/hooks/seat-lock/install-agy-seat-lock-hook.sh --rewire        # a lifted agy hook back, proved first
+~/AI-management/claude/hooks/seat-lock/install-claude-seat-lock-hook.sh --rewire  # lifted Claude Code entries back
+```
+
 ## 8. What the locks do not see
 
 - **Codex is not wired until the user wires it**, and Codex has no record of who gave a thread its name: a thread
@@ -191,6 +207,10 @@ Install, on any machine (each installer tests itself and exits non-zero on a fai
   order across them. Claude Code and Codex have no normal tier until the user names one.
 - **The labour lock reads commands, not intentions.** `python3 analysis.py` passes (in Claude Code, unless it runs
   in the background or with a timeout above the default), and no file edit is refused. The rule holds all the same.
+- **Proved in a live session: agy's hook only.** Claude Code's hook has run under every Bash call of the unseated
+  session that wrote it since 2026-12-06 14:18, so an ordinary call passes; its refusals are tested by its self-test,
+  not yet in a live manager-seated session. Codex's hook says "no objection" by printing nothing, as the user's own
+  Codex hook does; it has not run in Codex, which waits for the user's `--wire`.
 - **macOS:** written for it (`ps` in place of `/proc`), tested on WSL only as of 2026-12-06.
 
 ## 9. Paste-in form
@@ -205,7 +225,8 @@ For a `CLAUDE.md`, `AGENTS.md`, or the "Rules" of a handover: [`CLAUDE_md_sectio
   [The Mandatory Repo-Read Rule](../mandatory-repo-read/The_Mandatory_Repo_Read_Rule.md).
 - The hooks and the bridge gate of section 5, on the WSL machine since 2026-12-06 (Claude Code 2.1.337, agy 1.5.25;
   Codex 0.174.0 after the user's `--wire`). agy's tool lock (`PreToolUse`) is in force after the user's `--rewire`:
-  the user had it lifted on 2026-12-06, when its first version refused every command of every agy session.
+  the user had it lifted on 2026-12-06, when its first version refused every command of every agy session, and the
+  installer proves the hook in the real agy before it puts it back.
 - Claude Code's machine rules file `~/.claude/CLAUDE.md` is guarded: the user adds section 13 from the paste-in form.
 
 Check what is installed:

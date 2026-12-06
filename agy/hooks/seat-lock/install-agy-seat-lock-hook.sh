@@ -10,11 +10,19 @@
 # An entry that the user, or a session on the user's word, took out or changed is LEFT AS IT IS: only the user puts a
 # lifted lock back (--rewire). On 2026-12-06 a re-run of this installer put back, eleven minutes later, a hook the
 # user had just had removed.
+# PROOF FIRST: the new hook script is tested by itself, and then, before the tool hook goes live for every session
+# (wiring, --rewire) and before a live hook script is replaced by a different one, it is proved in the real agy by
+# prove-agy-seat-lock-hook.sh (two short print-mode sessions in a temporary folder). A proof on record for the same
+# hook script, engine and agy version counts (~/.ai-management/seat-lock/proved-agy.json). Without a passed proof
+# nothing is replaced and nothing is wired. On 2026-12-06 the first version of this hook, never run in a real agy
+# session, refused every command of every agy session.
 # Backup: ~/.gemini/config/hooks.json.bak-seat-lock, the file as it was before the last change made here.
 # It also updates the installed status line (~/.gemini/antigravity-cli/statusline.py), when one is installed, to
 # this repository's version, which records each session's title, state and model for the locks.
 # Backup: statusline.py.bak-seat-lock
-# Exit 0 installed and tested (wired or left as it is: the last lines say which), 2 usage, non-zero otherwise.
+# Exit 0 installed and tested (wired, or left as it is, or agy absent: the last lines say which); 1 a self-test or
+# the proof failed (nothing replaced, nothing wired); 3 the proof was inconclusive (nothing replaced, nothing wired:
+# run it again); 2 usage.
 set -euo pipefail
 
 REWIRE=0
@@ -27,16 +35,23 @@ esac
 SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
 REPO="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 ENGINE="$REPO/general/tools/seat-lock/seat_lock.py"
+PROVE="$SCRIPT_DIR/prove-agy-seat-lock-hook.sh"
 AGY_CFG="${AGY_CONFIG_HOME:-$HOME/.gemini/config}"
 AGY_CLI="${AGY_HOME:-$HOME/.gemini/antigravity-cli}"
 STATE_DIR="${AI_MGMT_SEAT_LOCK_DIR:-$HOME/.ai-management/seat-lock}"
 [ -f "$ENGINE" ] || { echo "missing $ENGINE" >&2; exit 1; }
+[ -x "$PROVE" ] || { echo "missing $PROVE" >&2; exit 1; }
 mkdir -p "$AGY_CFG/hooks" "$STATE_DIR"
 H="$AGY_CFG/hooks/ai-management-seat-lock.sh"
+C="$H.partial"                                  # the new hook script, until it has passed its tests
+HOOKS_JSON="$AGY_CFG/hooks.json"
+STAMP="$STATE_DIR/installed-agy.sha256"
 PY=/usr/bin/python3
 [ -x "$PY" ] || PY="$(command -v python3)"
+T="$(mktemp -d)"
+trap 'rm -rf "$T"; rm -f "$C"' EXIT             # a candidate that did not pass never stays behind
 
-cat > "$H.partial" <<'EOF'
+cat > "$C" <<'EOF'
 #!/bin/bash
 # Seat locks of the manager/executor team setup (the user, 2026-12-06). Rule text:
 #   @REPO@/general/rules/team-seat-locks/The_Team_Seat_Lock_Rule.md
@@ -71,21 +86,18 @@ case "$out" in
 esac
 exit 0
 EOF
-sed -i.sedbak -e "s|@REPO@|$REPO|g" -e "s|@ENGINE@|$ENGINE|g" "$H.partial" && rm -f "$H.partial.sedbak"
-chmod +x "$H.partial"
-bash -n "$H.partial"
-mv "$H.partial" "$H"
-echo "installed: $H"
+sed -i.sedbak -e "s|@REPO@|$REPO|g" -e "s|@ENGINE@|$ENGINE|g" "$C" && rm -f "$C.sedbak"
+chmod +x "$C"
+bash -n "$C"
 
-# ---- self-test of the hook script, BEFORE anything is wired: a seat given by name, a state folder of its own ----
+# ---- 1. the new hook script by itself, before it replaces anything: a seat given by name, a state folder of its own ----
 "$PY" -I -B "$ENGINE" --selftest
-T="$(mktemp -d)"
-trap 'rm -rf "$T"' EXIT
-as() { AI_MGMT_SEAT_LOCK_DIR="$T" AI_MGMT_SEAT_LOCK_TEST_NAME="$1" "$H" "$2"; }
+as() { AI_MGMT_SEAT_LOCK_DIR="$T" AI_MGMT_SEAT_LOCK_TEST_NAME="$1" "$C" "$2"; }
 refuses() { "$PY" -I -B -c 'import json,sys; d=json.load(sys.stdin); sys.exit(0 if d.get("decision") == "deny" and len(d.get("reason", "")) > 40 else 1)'; }
 silent() { local out; out="$(cat; printf x)"; [ "$out" = x ]; }          # not one byte: agy reads {} as a refusal
 braces() { [ "$(cat)" = "{}" ]; }
 call() { "$PY" -I -B -c 'import json,sys; print(json.dumps({"hookEventName":"PreToolUse","toolCall":{"name":sys.argv[1],"args":json.loads(sys.argv[2])}}))' "$1" "$2"; }
+variant() { sed "s|^ENGINE=.*|ENGINE=\"$T/$1\"|" "$C" > "$T/h-$1.sh"; chmod +x "$T/h-$1.sh"; echo "$T/h-$1.sh"; }
 
 call schedule '{"DurationSeconds":"240","Prompt":"check the executor","TimerCondition":"any"}' | as "odl Committee" pretool | refuses
 call run_command '{"CommandLine":"cd build && make -j8","WaitMsBeforeAsync":500}'             | as "odl Committee" pretool | refuses
@@ -97,37 +109,32 @@ call schedule '{"DurationSeconds":"240"}'                                       
 call run_command '{"CommandLine":"cd build && make -j8"}'                                     | as "vessel executor" pretool | silent
 call run_command '{"CommandLine":"nvidia-smi -q -d TEMPERATURE,FAN"}'                         | as "Env Set Up" pretool | silent
 call schedule '{"DurationSeconds":"30"}'                                                      | as "odl Committee" pretool | silent
-call schedule '{"DurationSeconds":"240"}' | AI_MGMT_SEAT_LOCK_OFF=1 AI_MGMT_SEAT_LOCK_TEST_NAME="odl Committee" "$H" pretool | silent
+call schedule '{"DurationSeconds":"240"}' | AI_MGMT_SEAT_LOCK_OFF=1 AI_MGMT_SEAT_LOCK_TEST_NAME="odl Committee" "$C" pretool | silent
 echo 'not json'                                                                               | as "odl Committee" pretool | silent
 printf ''                                                                                     | as "odl Committee" pretool | silent
 echo '{"hookEventName":"Stop","terminationReason":"NO_TOOL_CALL","continuationActive":false}' | as "e1 executor" stop | braces
 echo 'not json'                                                                               | as "e1 executor" stop | braces
-# A missing engine, and an engine that fails: still "no objection", said the way agy reads it.
-sed "s|^ENGINE=.*|ENGINE=\"$T/none.py\"|" "$H" > "$T/h1.sh"; chmod +x "$T/h1.sh"
-call run_command '{"CommandLine":"make"}' | AI_MGMT_SEAT_LOCK_TEST_NAME="odl Committee" "$T/h1.sh" pretool | silent
-echo '{}' | "$T/h1.sh" stop | braces
+# A missing engine, an engine that fails or says {}, and a decision without a reason: "no objection", said the way agy
+# reads it. A refusal and a reminder with their reasons are printed whole.
+h="$(variant none.py)"
+call run_command '{"CommandLine":"make"}' | AI_MGMT_SEAT_LOCK_TEST_NAME="odl Committee" "$h" pretool | silent
+echo '{}' | "$h" stop | braces
 printf 'import sys\nsys.stdout.write("{}")\nsys.exit(0)\n' > "$T/empty.py"
-sed "s|^ENGINE=.*|ENGINE=\"$T/empty.py\"|" "$H" > "$T/h2.sh"; chmod +x "$T/h2.sh"
-call run_command '{"CommandLine":"make"}' | "$T/h2.sh" pretool | silent        # an engine that says {} is not passed on
+call run_command '{"CommandLine":"make"}' | "$(variant empty.py)" pretool | silent
 printf 'import sys\nsys.stdout.write(%s)\n' "'{\"decision\": \"deny\", \"reason\": \"\"}'" > "$T/noreason.py"
-sed "s|^ENGINE=.*|ENGINE=\"$T/noreason.py\"|" "$H" > "$T/h4.sh"; chmod +x "$T/h4.sh"
-call run_command '{"CommandLine":"make"}' | "$T/h4.sh" pretool | silent        # nor a refusal without a reason
+call run_command '{"CommandLine":"make"}' | "$(variant noreason.py)" pretool | silent
 printf 'import sys\nsys.stdout.write(%s)\n' "'{\"decision\": \"deny\", \"reason\": \"a reason\"}'" > "$T/deny.py"
-sed "s|^ENGINE=.*|ENGINE=\"$T/deny.py\"|" "$H" > "$T/h5.sh"; chmod +x "$T/h5.sh"
-[ "$(call run_command '{"CommandLine":"make"}' | "$T/h5.sh" pretool)" = '{"decision": "deny", "reason": "a reason"}' ]
+[ "$(call run_command '{"CommandLine":"make"}' | "$(variant deny.py)" pretool)" = '{"decision": "deny", "reason": "a reason"}' ]
 printf 'import sys\nsys.stdout.write(%s)\n' "'{\"decision\": \"continue\", \"reason\": \"go on\"}'" > "$T/cont.py"
-sed "s|^ENGINE=.*|ENGINE=\"$T/cont.py\"|" "$H" > "$T/h6.sh"; chmod +x "$T/h6.sh"
-[ "$(echo '{}' | "$T/h6.sh" stop)" = '{"decision": "continue", "reason": "go on"}' ]      # a reminder is printed whole
+[ "$(echo '{}' | "$(variant cont.py)" stop)" = '{"decision": "continue", "reason": "go on"}' ]
 printf 'raise SystemExit(3)\n' > "$T/fail.py"
-sed "s|^ENGINE=.*|ENGINE=\"$T/fail.py\"|" "$H" > "$T/h3.sh"; chmod +x "$T/h3.sh"
-call run_command '{"CommandLine":"make"}' | "$T/h3.sh" pretool | silent
-echo "self-test passed: $H"
+call run_command '{"CommandLine":"make"}' | "$(variant fail.py)" pretool | silent
+echo "self-test passed: the new hook script"
 
-# ---- wiring ----
-HOOKS_JSON="$AGY_CFG/hooks.json"
-"$PY" -I -B - "$HOOKS_JSON" "$H" "$STATE_DIR/installed-agy.sha256" "$REWIRE" "$SCRIPT_DIR/$(basename "$0")" <<'PY'
+# ---- 2. what the wiring would do ----
+cat > "$T/wire.py" <<'PY'
 import hashlib, json, os, shutil, stat, sys
-path, cmd, stamp, rewire, script = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4] == "1", sys.argv[5]
+op, path, cmd, stamp = sys.argv[1:5]
 NAME = "ai-management-seat-lock"
 data, mode = {}, 0o644
 if os.path.exists(path):
@@ -154,30 +161,91 @@ def record():
 
 cur = data.get(NAME)
 last = open(stamp, encoding="utf-8").read().strip() if os.path.exists(stamp) else ""
-if cur == mine:
+if op == "decide":                              # same | wire | lifted, and whether agy runs the hook now
+    if cur == mine:
+        action = "same"
+    elif (cur is not None and sha(cur) != last) or (cur is None and last):
+        action = "lifted"                       # taken out or changed since this installer wrote it
+    else:
+        action = "wire"
+    live = isinstance(cur, dict) and cur.get("enabled", True) is not False and bool(cur.get("PreToolUse") or cur.get("Stop"))
+    print(action, "live" if live else "idle")
+elif op == "holds":
+    print(", ".join(sorted(k for k in cur if k != "enabled")) if isinstance(cur, dict) and cur else "nothing")
+elif op == "stamp":
     record()
-    print("wired: %s names the hook (PreToolUse on run_command|schedule, and Stop); nothing changed" % path)
-    sys.exit(0)
-foreign = (cur is not None and sha(cur) != last) or (cur is None and last)
-if foreign and not rewire:
-    has = ", ".join(sorted(k for k in cur if k != "enabled")) if isinstance(cur, dict) and cur else "nothing"
-    print("NOT WIRED, left as it is: the \"%s\" entry of %s is not the one this installer wrote (it now holds: %s). "
-          "The user, or a session on the user's word, took it out or changed it, and only the user puts it back:\n"
-          "    %s --rewire" % (NAME, path, has, script))
-    sys.exit(0)
-before = {k: v for k, v in data.items() if k != NAME}
-if os.path.exists(path):
-    shutil.copy2(path, path + ".bak-seat-lock")
-data[NAME] = mine
-assert {k: v for k, v in data.items() if k != NAME} == before
-tmp = path + ".partial"
-with open(tmp, "w", encoding="utf-8") as f:
-    f.write(json.dumps(data, indent=2) + "\n")
-os.chmod(tmp, mode)
-os.replace(tmp, path)
-record()
-print("wired: %s now names the hook (PreToolUse on run_command|schedule, and Stop); backup %s.bak-seat-lock" % (path, path))
+elif op == "wire":
+    before = {k: v for k, v in data.items() if k != NAME}
+    if os.path.exists(path):
+        shutil.copy2(path, path + ".bak-seat-lock")
+    data[NAME] = mine
+    assert {k: v for k, v in data.items() if k != NAME} == before
+    tmp = path + ".partial"
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(json.dumps(data, indent=2) + "\n")
+    os.chmod(tmp, mode)
+    os.replace(tmp, path)
+    record()
 PY
+read -r ACTION LIVE <<<"$("$PY" -I -B "$T/wire.py" decide "$HOOKS_JSON" "$H" "$STAMP")"
+WILL_WIRE=0
+{ [ "$ACTION" = wire ] || { [ "$ACTION" = lifted ] && [ "$REWIRE" = 1 ]; }; } && WILL_WIRE=1
+CHANGED=1
+cmp -s "$C" "$H" && CHANGED=0
+
+# ---- 3. the proof in the real agy: before the tool hook goes live, and before a live hook script is replaced ----
+NEED_PROOF=0
+[ "$WILL_WIRE" = 1 ] && NEED_PROOF=1
+[ "$CHANGED" = 1 ] && [ "$LIVE" = live ] && NEED_PROOF=1
+if [ "$NEED_PROOF" = 1 ]; then
+  if ! command -v agy >/dev/null 2>&1; then
+    echo "agy is not installed: nothing to prove the hook in, so it is NOT WIRED (run this again once agy is installed)"
+    WILL_WIRE=0
+  else
+    VER="$(agy --version 2>/dev/null | head -1 | tr -d '\r')"
+    if "$PY" -I -B - "$STATE_DIR/proved-agy.json" "$C" "$ENGINE" "$VER" <<'PY'
+import hashlib, json, sys
+rec_path, hook, engine, ver = sys.argv[1:5]
+try:
+    rec = json.load(open(rec_path, encoding="utf-8"))
+except (OSError, ValueError):
+    sys.exit(1)
+sha = lambda p: hashlib.sha256(open(p, "rb").read()).hexdigest()
+sys.exit(0 if ver and rec.get("agy_version") == ver and rec.get("hook_sha256") == sha(hook)
+         and rec.get("engine_sha256") == sha(engine) else 1)
+PY
+    then
+      echo "proof: on record for this hook script, this engine and agy $VER ($STATE_DIR/proved-agy.json)"
+    else
+      echo "proof: the hook goes live only after it is proved in the real agy (two short print-mode sessions):"
+      rc=0
+      bash "$PROVE" "$C" || rc=$?
+      case "$rc" in
+        0) ;;
+        1) echo "NOT INSTALLED: the proof failed. Nothing was replaced and nothing was wired." >&2; exit 1 ;;
+        *) echo "NOT INSTALLED: the proof was inconclusive (exit $rc). Nothing was replaced and nothing was wired; run this again." >&2; exit 3 ;;
+      esac
+    fi
+  fi
+fi
+
+# ---- 4. install and wire ----
+if [ "$CHANGED" = 1 ]; then
+  mv "$C" "$H"
+  echo "installed: $H"
+else
+  echo "hook script already current: $H"
+fi
+if [ "$WILL_WIRE" = 1 ]; then
+  "$PY" -I -B "$T/wire.py" wire "$HOOKS_JSON" "$H" "$STAMP"
+  echo "wired: $HOOKS_JSON now names the hook (PreToolUse on run_command|schedule, and Stop); backup $HOOKS_JSON.bak-seat-lock"
+elif [ "$ACTION" = same ]; then
+  "$PY" -I -B "$T/wire.py" stamp "$HOOKS_JSON" "$H" "$STAMP"
+  echo "wired: $HOOKS_JSON names the hook (PreToolUse on run_command|schedule, and Stop); nothing changed"
+elif [ "$ACTION" = lifted ]; then
+  echo "NOT WIRED, left as it is: the \"ai-management-seat-lock\" entry of $HOOKS_JSON is not the one this installer wrote (it now holds: $("$PY" -I -B "$T/wire.py" holds "$HOOKS_JSON" "$H" "$STAMP")). The user, or a session on the user's word, took it out or changed it, and only the user puts it back (the hook is proved in the real agy first):"
+  echo "    $SCRIPT_DIR/$(basename "$0") --rewire"
+fi
 
 # The status line: only where one is installed (it needs the user's own settings.json entry; see its README).
 SL_SRC="$REPO/agy/tools/statusline/statusline.py"

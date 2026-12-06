@@ -28,6 +28,7 @@ Standard library only. Run it as: /usr/bin/python3 -I -B seat_lock.py ...
 """
 
 import glob
+import hashlib
 import json
 import os
 import re
@@ -1491,8 +1492,45 @@ def _descendants(pid):
     return kids
 
 
+def agy_version():
+    """The version agy prints, or "" when agy is not installed or prints nothing."""
+    try:
+        out = subprocess.run(["agy", "--version"], capture_output=True, text=True, timeout=10).stdout
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return (out.strip().splitlines() or [""])[0].strip()
+
+
+def agy_proof_finding(w=None, version=None):
+    """A finding when agy's tool hook is wired and no passed proof covers the hook script and the agy that run now
+    (agy/hooks/seat-lock/prove-agy-seat-lock-hook.sh writes ~/.ai-management/seat-lock/proved-agy.json). An agy
+    update can change how agy reads a hook's answer: on 2026-12-06 an answer agy read as a refusal stopped every
+    command of every agy session."""
+    w = w or wiring()
+    if not w["agy"]["tools"]:
+        return None
+    hook = os.path.join(AGY_CFG, "hooks", "ai-management-seat-lock.sh")
+    rec = _read_json(os.path.join(STATE_DIR, "proved-agy.json"))
+    rec = rec if isinstance(rec, dict) else {}
+    version = agy_version() if version is None else version
+    try:
+        sha = hashlib.sha256(open(hook, "rb").read()).hexdigest()
+    except OSError:
+        sha = ""
+    if version and sha and rec.get("agy_version") == version and rec.get("hook_sha256") == sha:
+        return None
+    return ("agy: the tool hook is wired, and no passed proof covers it now (proved: %s; running: agy %s, hook script "
+            "%s). Run agy/hooks/seat-lock/prove-agy-seat-lock-hook.sh; if it does not pass, the user takes the "
+            "PreToolUse part of \"ai-management-seat-lock\" out of %s"
+            % ("agy %s, hook script %s" % (rec.get("agy_version"), str(rec.get("hook_sha256"))[:12]) if rec else "never",
+               version or "?", sha[:12] or "missing", os.path.join(AGY_CFG, "hooks.json")))
+
+
 def cmd_check(argv):
     rows, findings = survey()
+    note = agy_proof_finding()
+    if note:
+        findings.append(note)
     if "--json" in argv:
         print(json.dumps({"sessions": rows, "findings": findings, "wiring": wiring()}, indent=1))
         return 1 if findings else 0
@@ -1888,6 +1926,28 @@ def selftest():
         eq("wiring: a disabled agy hook is not wired", wiring()["agy"], {"tools": False, "stop": False})
         eq("wiring line", fmt_wiring({b: {"tools": b == "claude", "stop": True} for b in ("claude", "agy", "codex")}),
            "Claude Code: tools wired, stop wired; agy: tools NOT WIRED, stop wired; Codex: tools NOT WIRED, stop wired")
+        # The proof's coverage: a finding only while agy's tool hook is wired and no proof covers the hook and the agy.
+        keep_state, STATE_DIR = STATE_DIR, os.path.join(tmp, "proof-state")
+        os.makedirs(os.path.join(AGY_CFG, "hooks"))
+        os.makedirs(STATE_DIR)
+        hook_path = os.path.join(AGY_CFG, "hooks", "ai-management-seat-lock.sh")
+        with open(hook_path, "w") as f:
+            f.write("#!/bin/bash\n")
+        hook_sha = hashlib.sha256(b"#!/bin/bash\n").hexdigest()
+        wired_t = {"claude": {"tools": True, "stop": True}, "agy": {"tools": True, "stop": True}, "codex": {"tools": False, "stop": False}}
+        unwired_t = dict(wired_t, agy={"tools": False, "stop": True})
+        eq("proof: agy's tool hook not wired, nothing to say", agy_proof_finding(unwired_t, "1.5.25"), None)
+        f0 = agy_proof_finding(wired_t, "1.5.25")
+        eq("proof: wired, never proved", bool(f0) and "proved: never" in f0 and "prove-agy-seat-lock-hook.sh" in f0, True)
+        _write_json(os.path.join(STATE_DIR, "proved-agy.json"), {"agy_version": "1.5.25", "hook_sha256": hook_sha})
+        eq("proof: wired and covered", agy_proof_finding(wired_t, "1.5.25"), None)
+        f1 = agy_proof_finding(wired_t, "1.6.0")
+        eq("proof: agy updated since the proof", bool(f1) and "running: agy 1.6.0" in f1 and "proved: agy 1.5.25" in f1, True)
+        with open(hook_path, "a") as f:
+            f.write("# changed\n")
+        eq("proof: the hook script changed since the proof", bool(agy_proof_finding(wired_t, "1.5.25")), True)
+        eq("proof: agy not installed counts as not covered", bool(agy_proof_finding(wired_t, "")), True)
+        STATE_DIR = keep_state
         CLAUDE_HOME, AGY_CFG, CODEX_HOME = keep_homes
         eq("stop: a session with no orders", stop_reason(Fake(999, "claude", "notes"), world, rows), None)
         eq("stop: unknown pid", stop_reason(Fake(0, "claude", "e1 executor"), world, rows), None)

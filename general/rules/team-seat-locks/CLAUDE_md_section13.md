@@ -23,13 +23,15 @@ also come from the bridge-registered name.
   manager-seated session. A `+Dirty` hybrid keeps its on-topic jobs.
 - No idle executor. An executor works on whatever is unblocked and tells its manager through the bridge when it
   finishes, stops or is blocked; a manager gives a reporting executor its next order at once or says why it has
-  none. A Stop hook reminds each of them once.
+  none. A Stop hook reminds each of them once (an executor, only at the end of a turn that a bridge message
+  started).
 - No timer on the manager. A manager sets no wake-up, cron, loop, watch, or wait of a minute or more on itself:
   a hook refuses them. When a wait is needed the timer goes on the executor, whose report wakes the manager.
 
-Only the user lifts a lock: by the session's name, by running the command himself (`! <command>`), by
-`AI_MGMT_SEAT_LOCK_OFF=1` at launch, or by `BRIDGE_FORCE_DISPATCH=1` for one dispatch. No agent sets one of these,
-and a refusal is reported, not worked around. `seat-lock check` shows every session's seat, tier and lock.
+Only the user lifts a lock: by the session's name, by running the command in a terminal tab or with
+`! <command>`, by `AI_MGMT_SEAT_LOCK_OFF=1` at launch, by `BRIDGE_FORCE_DISPATCH=1` for one dispatch, or by taking a
+hook's entry out (an installer puts it back only with the user's `--rewire`). No agent sets one of these, and a
+refusal is reported, not worked around. `seat-lock check` shows every session's seat, tier and lock.
 
 Full text: ~/AI-management/general/rules/team-seat-locks/The_Team_Seat_Lock_Rule.md; planner rules P26 to P28 and
 executor rules E31, E32 in ~/AI-management/general/regulations/executor-regulations/.

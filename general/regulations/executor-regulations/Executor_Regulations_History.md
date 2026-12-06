@@ -180,8 +180,12 @@ Observed in E1, 5–14 November 2026, on WSL. agy is easier to drive. Codex has 
   only (review R1): v3 blend of GBDT + neural, trained on v3 synthetic mixtures. Not for final selection.") that the
   user had not seen. The user: "vessel reviewer uploaded drafted texts/docs without asking me to review the detailed contents". Prevention: A32 and B37.
 
-**2026-12-06, while building the seat locks** (The Team Seat Lock Rule). Two mistakes of the author's own, both
-found by its own checks within minutes:
+**2026-12-06, while building the seat locks** (The Team Seat Lock Rule). Three mistakes of the author's own, the
+Claude Code session "AI-management". The first two, below, were found by its own checks within minutes: a dry run
+through the bridge (exit 126, "Permission denied") and the installer's own output. The third, in the next paragraph,
+was not: the author learnt of it at 14:40 from a bridge message of the Zindi vessel Committee (14:32, "[R59A
+UNBLOCKED] ... PreToolUse removed; run_command & schedule work normally again!"), after nine refused tool calls and
+after the user had had the hook lifted.
 
 - **A patch dropped a script's executable bit.** A helper rewrote `send_to_tty.sh` through a new file and a
   rename, and the new file had mode 0644. `~/.local/bin/send_to_tty` points at that script, so for about four and a
@@ -203,17 +207,23 @@ pre-tool hook: "). Nine tool calls were refused in three sessions between 14:19:
 vessel executor, Env Set Up). The user had the tool part lifted in the Env Set Up session at 14:26 ("I approve to
 lift the hook"); a re-run of the installer at about 14:37 put it back, because it rewrote its entry without
 looking; it was taken out again at 14:41:33. Cause: the hook was called proved on its heartbeat and one reminder,
-and no ordinary command had been run through it in a real agy session. Fixes: the wrapper prints nothing for a tool
-call it has no objection to, and only a refusal with its reason is ever printed; the installers leave an entry that
-was taken out or changed as it is (`--rewire` is the user's) and back a file up only when they change it. Proof of
-the fix, with the real agy 1.5.25 and a temporary workspace hook: an unseated session's `echo` and `whoami` ran, and
-agy's own deny rule still refused `hostname`; a session seated as a manager by test name ran `echo` and
-`git --version`, and was refused `sleep 90` and `make` with the lock's reason. Preventions: a hook is proved by a
-real tool call passing in a real session of its brand before it is wired for every session; an installer never puts
-back an entry someone took out. The same day the reminder before a stop kept the Env Set Up session going, at
-14:23:42, over an order of the day before while it was answering its own user: an executor is now reminded only at
-the end of a turn that a bridge message started, and a reminder names the date of an order that is not from today.
-agy's tool lock stays off until the user runs `agy/hooks/seat-lock/install-agy-seat-lock-hook.sh --rewire`.
+and no ordinary command had been run through it in a real agy session; and the installer rewrote its entry without
+looking (the refusal at 14:39:29 came from that re-run). Fixes: the wrapper prints nothing for a tool call it has no
+objection to, and only a refusal or a reminder with its reason is ever printed; the installers leave an entry that
+was taken out or changed as it is (`--rewire` is the user's) and back a file up only when they change it; the agy
+installer wires nothing, and replaces no live hook script, before `prove-agy-seat-lock-hook.sh` has passed (two
+print-mode sessions in the real agy, in a temporary folder, the verdict read from their transcripts), and
+`seat-lock check` reports a wired agy tool hook that no proof covers. That proof passed on the fixed hook at 16:10
+(an unseated session's `echo` and `whoami` ran and agy's own deny rule still refused `hostname`; a session seated
+as a manager by test name ran `echo` and `git --version`, and was refused `sleep 90` and `make` with the lock's
+reason), and it failed on a copy of the faulty version (every command refused with no reason). Preventions: a hook
+is proved by real tool calls in a real session of its brand before it is wired for every session; an installer
+never puts back an entry someone took out. The same day the reminder before a stop kept the Env Set Up session
+going, at 14:23:42, over an order of the day before while it was answering its own user: an executor is now reminded
+only at the end of a turn that a bridge message started, and a reminder names the date of an order that is not from
+today.
+agy's tool lock stays off until the user runs `agy/hooks/seat-lock/install-agy-seat-lock-hook.sh --rewire`,
+which proves the hook first.
 
 ## The incidents behind the rules
 
