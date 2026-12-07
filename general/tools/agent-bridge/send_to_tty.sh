@@ -646,16 +646,17 @@ wt_ok() { [ -x "$WIN_PS" ] && [ -n "$(wsl_sock_of "$1")" ]; }
 wt_send() {  # tty text submit is_claude
   local sock; sock=$(wsl_sock_of "$1")
   [ -S "$sock" ] || { echo "BRIDGE_STATUS:socket_missing"; return 1; }
-  WSL_INTEROP=$sock \
+    WSL_INTEROP=$sock \
     BRIDGE_B64=$(printf '%s' "$2" | base64 -w0) \
     BRIDGE_SUBMIT=$3 \
     BRIDGE_IS_CLAUDE=${4:-0} \
+    BRIDGE_TARGET_KIND=${5:-other} \
     BRIDGE_FORCE_SEND=${BRIDGE_FORCE_SEND:-0} \
     BRIDGE_READ_ONLY=${BRIDGE_READ_ONLY:-0} \
     BRIDGE_NO_AUTO_ESC=${BRIDGE_NO_AUTO_ESC:-0} \
     BRIDGE_PROMPT_POLL_SECS=${BRIDGE_PROMPT_POLL_SECS:-5} \
     BRIDGE_PROMPT_WAIT_SECS=${BRIDGE_PROMPT_WAIT_SECS:-60} \
-    WSLENV='BRIDGE_B64:BRIDGE_SUBMIT:BRIDGE_IS_CLAUDE:BRIDGE_FORCE_SEND:BRIDGE_READ_ONLY:BRIDGE_NO_AUTO_ESC:BRIDGE_PROMPT_POLL_SECS:BRIDGE_PROMPT_WAIT_SECS' \
+    WSLENV='BRIDGE_B64:BRIDGE_SUBMIT:BRIDGE_IS_CLAUDE:BRIDGE_TARGET_KIND:BRIDGE_FORCE_SEND:BRIDGE_READ_ONLY:BRIDGE_NO_AUTO_ESC:BRIDGE_PROMPT_POLL_SECS:BRIDGE_PROMPT_WAIT_SECS' \
     "$WIN_PS" -NoProfile -NonInteractive -ExecutionPolicy Bypass \
     -File "$(wslpath -w "$(dirname "$(readlink -f "$0")")/conin_inject.ps1")" </dev/null 2>&1 | tr -d '\r'
 }
@@ -713,8 +714,125 @@ with open(sys.argv[1], 'wb', buffering=0) as f:
         fcntl.ioctl(f, termios.TIOCSTI, bytes([b]))
 PY
 }
-deliver_linux() {  # tty msg submit is_claude tgt_pid
-  local tty=$1 msg=$2 sub=$3 claude_tgt=${4:-0} tgt_pid=${5:-} tp sock pane
+LOCK_HELD_DIR=""
+LOCK_FD_OPEN=0
+
+acquire_tty_lock() {  # tty
+  local tty_key wait_s start_s holder hpid hts
+  tty_key=$(printf '%s' "$1" | tr -c 'A-Za-z0-9_.-' '_')
+  wait_s=${BRIDGE_LOCK_WAIT_SECS:-90}
+  if command -v flock >/dev/null 2>&1; then
+    exec 9>"$STATE/lock_${tty_key}.flock"
+    flock -w "$wait_s" 9 || { exec 9>&-; die "timed out waiting for delivery lock on /dev/$1"; }
+    LOCK_FD_OPEN=1
+  else
+    start_s=$(date +%s)
+    while ! mkdir "$STATE/lock_${tty_key}.d" 2>/dev/null; do
+      holder=$(cat "$STATE/lock_${tty_key}.d/owner" 2>/dev/null || true)
+      hpid=${holder%%|*}
+      hts=${holder#*|}
+      if [ -n "$hpid" ] && ! kill -0 "$hpid" 2>/dev/null; then
+        rm -rf "$STATE/lock_${tty_key}.d" 2>/dev/null || true
+        continue
+      fi
+      if [ -n "$hts" ] && [[ "$hts" =~ ^[0-9]+$ ]] && [ $(( $(date +%s) - hts )) -gt 180 ]; then
+        rm -rf "$STATE/lock_${tty_key}.d" 2>/dev/null || true
+        continue
+      fi
+      if [ $(( $(date +%s) - start_s )) -ge "$wait_s" ]; then
+        die "timed out waiting for delivery lock on /dev/$1"
+      fi
+      sleep 0.2
+    done
+    printf '%s|%s\n' "$$" "$(date +%s)" > "$STATE/lock_${tty_key}.d/owner" 2>/dev/null || true
+    LOCK_HELD_DIR="$STATE/lock_${tty_key}.d"
+  fi
+  trap 'release_tty_lock' EXIT
+}
+
+release_tty_lock() {
+  if [ "${LOCK_FD_OPEN:-0}" = 1 ]; then
+    exec 9>&- 2>/dev/null || true
+    LOCK_FD_OPEN=0
+  fi
+  if [ -n "${LOCK_HELD_DIR:-}" ]; then
+    rm -rf "$LOCK_HELD_DIR" 2>/dev/null || true
+    LOCK_HELD_DIR=""
+  fi
+}
+
+screen_has_dialog() {
+  python3 -c '
+import re, sys
+lines = [ln for ln in sys.stdin.read().split("\n") if ln.strip()]
+footer = "\n".join(lines[-4:])
+ok = bool(re.search(r"Enter to select|Enter to confirm|Esc to cancel|to navigate|Tab to amend|Do you trust the contents of this", footer))
+sys.exit(0 if ok else 1)
+' 2>/dev/null
+}
+
+agy_prompt_box() {
+  python3 -c '
+import re, sys
+lines = sys.stdin.read().split("\n")
+rule_idx = [i for i, ln in enumerate(lines) if ln.count("─") >= 20]
+if len(rule_idx) < 2:
+    sys.exit(0)
+min_k = max(0, len(rule_idx) - 4)
+for k in range(len(rule_idx) - 2, min_k - 1, -1):
+    raw = "\n".join(lines[rule_idx[k] + 1 : rule_idx[k + 1]]).replace("\xa0", " ").lstrip()
+    if raw.startswith(">"):
+        print(re.sub(r"\s+", " ", raw[1:]).strip())
+        sys.exit(0)
+' 2>/dev/null
+}
+
+agy_prompt_state() {  # [pre_box] [needle]
+  python3 -c '
+import re, sys
+pre_box = sys.argv[1] if len(sys.argv) > 1 else ""
+needle = sys.argv[2] if len(sys.argv) > 2 else ""
+scr = sys.stdin.read()
+lines = scr.split("\n")
+non_empty = [ln for ln in lines if ln.strip()]
+if not non_empty:
+    print("unknown")
+    sys.exit(0)
+footer = "\n".join(non_empty[-4:])
+if re.search(r"Enter to select|Enter to confirm|Esc to cancel|to navigate|Tab to amend|Do you trust the contents of this", footer):
+    print("dialog")
+    sys.exit(0)
+rule_idx = [i for i, ln in enumerate(lines) if ln.count("─") >= 20]
+if len(rule_idx) < 2:
+    print("unknown")
+    sys.exit(0)
+found = None
+min_k = max(0, len(rule_idx) - 4)
+for k in range(len(rule_idx) - 2, min_k - 1, -1):
+    raw = "\n".join(lines[rule_idx[k] + 1 : rule_idx[k + 1]]).replace("\xa0", " ").lstrip()
+    if raw.startswith(">"):
+        found = re.sub(r"\s+", " ", raw[1:]).strip()
+        break
+if found is None:
+    print("unknown")
+    sys.exit(0)
+if not found:
+    print("empty")
+    sys.exit(0)
+looks_sent = found.startswith("[from ") or "[Pasted" in found or (len(needle) >= 8 and needle in found)
+is_placeholder = (not looks_sent) and (
+    bool(re.match(r"^(Auto mode:|Plan mode:|Default mode:|Ask anything|Type your message|Send a message)", found))
+    or (bool(pre_box) and found == pre_box and not (pre_box.startswith("[from ") or "[Pasted" in pre_box))
+)
+print("empty" if is_placeholder else "text")
+' "${1:-}" "${2:-}" 2>/dev/null || echo unknown
+}
+
+deliver_linux() {  # tty msg submit is_claude tgt_pid target_kind
+  local tty=$1 msg=$2 sub=$3 claude_tgt=${4:-0} tgt_pid=${5:-} tgt_kind=${6:-other} tp sock pane
+  local norm_msg needle pre_box=""
+  norm_msg=$(printf '%s' "$msg" | tr '\n\r\t' '   ' | tr -s ' ' | sed 's/^ //;s/ $//')
+  if [ "${#norm_msg}" -ge 8 ]; then needle=${norm_msg:0:24}; else needle=$norm_msg; fi
   if [ "$claude_tgt" = 1 ] && [ -n "$tgt_pid" ]; then
     local jmsg
     jmsg=$(wait_claude_json_dialog "$tgt_pid" "$tty") || { echo "$jmsg"; return; }
@@ -723,7 +841,7 @@ deliver_linux() {  # tty msg submit is_claude tgt_pid
   if [ -n "$tp" ]; then
     sock=${tp%%|*}; pane=${tp#*|}
     tm() { tmux ${sock:+-S "$sock"} "$@"; }
-    local poll=${BRIDGE_PROMPT_POLL_SECS:-5} wait_max=${BRIDGE_PROMPT_WAIT_SECS:-60} elapsed=0 st hist panel_note="" attempt
+    local poll=${BRIDGE_PROMPT_POLL_SECS:-5} wait_max=${BRIDGE_PROMPT_WAIT_SECS:-60} elapsed=0 st hist panel_note="" attempt cap
     if [ "$claude_tgt" = 1 ] && [ "${BRIDGE_FORCE_SEND:-0}" != 1 ]; then
       hist=$(tm capture-pane -p -t "$pane" 2>/dev/null)
       st=$(printf '%s\n' "$hist" | claude_prompt_state)
@@ -750,6 +868,19 @@ deliver_linux() {  # tty msg submit is_claude tgt_pid
           return
         fi
       fi
+      pre_box=$(printf '%s\n' "$hist" | claude_prompt_box)
+    elif [ "$tgt_kind" = agy ] && [ "${BRIDGE_FORCE_SEND:-0}" != 1 ]; then
+      hist=$(tm capture-pane -p -t "$pane" 2>/dev/null)
+      while printf '%s\n' "$hist" | screen_has_dialog && [ "$elapsed" -lt "$wait_max" ]; do
+        sleep "$poll"
+        elapsed=$((elapsed + poll))
+        hist=$(tm capture-pane -p -t "$pane" 2>/dev/null)
+      done
+      if printf '%s\n' "$hist" | screen_has_dialog; then
+        echo "not sent: target not at its prompt (dialog) on /dev/$tty (tmux $pane)"
+        return
+      fi
+      pre_box=$(printf '%s\n' "$hist" | agy_prompt_box)
     fi
     if [ "$sub" = 1 ]; then
       tm send-keys -t "$pane" -l -- "$msg" || { echo "tmux send failed: $pane"; return; }
@@ -758,7 +889,12 @@ deliver_linux() {  # tty msg submit is_claude tgt_pid
         for attempt in 1 2 3 4; do
           tm send-keys -t "$pane" Enter
           sleep 0.6
-          st=$(tm capture-pane -p -t "$pane" 2>/dev/null | claude_prompt_state)
+          cap=$(tm capture-pane -p -t "$pane" 2>/dev/null)
+          if printf '%s\n' "$cap" | screen_has_dialog; then
+            echo "sent (unsubmitted: dialog appeared while submitting) to /dev/$tty (tmux $pane)${panel_note}"
+            return
+          fi
+          st=$(printf '%s\n' "$cap" | claude_prompt_state "$pre_box" "$needle")
           case "$st" in
             empty)
               echo "sent+enter to /dev/$tty (tmux $pane)${panel_note}"
@@ -776,6 +912,36 @@ deliver_linux() {  # tty msg submit is_claude tgt_pid
         done
         echo "sent (unsubmitted: prompt still holds text) to /dev/$tty (tmux $pane)${panel_note}"
         return
+      elif [ "$tgt_kind" = agy ] && [ "${BRIDGE_FORCE_SEND:-0}" != 1 ]; then
+        sleep 0.4
+        for attempt in 1 2 3 4; do
+          tm send-keys -t "$pane" Enter
+          sleep 0.5
+          st=$(tm capture-pane -p -t "$pane" 2>/dev/null | agy_prompt_state "$pre_box" "$needle")
+          case "$st" in
+            empty)
+              echo "sent+enter to /dev/$tty (tmux $pane)"
+              return ;;
+            dialog)
+              echo "sent (unsubmitted: dialog appeared while submitting) to /dev/$tty (tmux $pane)"
+              return ;;
+            unknown)
+              if [ "$attempt" -eq 1 ]; then
+                sleep 1.0
+                tm send-keys -t "$pane" Enter
+              fi
+              echo "sent+enter (unverified) to /dev/$tty (tmux $pane)"
+              return ;;
+            text)
+              case "$attempt" in
+                1) sleep 1.0 ;;
+                2) sleep 1.5 ;;
+                3) sleep 2.0 ;;
+              esac ;;
+          esac
+        done
+        echo "sent (unsubmitted: prompt still holds text) to /dev/$tty (tmux $pane)"
+        return
       fi
       sleep 1.5; tm send-keys -t "$pane" Enter; sleep 2; tm send-keys -t "$pane" Enter
       echo "sent+enter to /dev/$tty (tmux $pane)${panel_note}"
@@ -787,7 +953,7 @@ deliver_linux() {  # tty msg submit is_claude tgt_pid
   elif wt_ok "$tty"; then
     local out status_line payload="$msg"
     [ "$sub" = 1 ] || payload="$msg"$'\r'
-    out=$(wt_send "$tty" "$payload" "$sub" "$claude_tgt")
+    out=$(wt_send "$tty" "$payload" "$sub" "$claude_tgt" "$tgt_kind")
     if [ "${BRIDGE_READ_ONLY:-0}" = 1 ]; then
       printf '%s\n' "$out"
       return
@@ -806,6 +972,10 @@ deliver_linux() {  # tty msg submit is_claude tgt_pid
         echo "sent (unsubmitted: prompt still holds text) to /dev/$tty (windows terminal)" ;;
       unsubmitted_closed_panel)
         echo "sent (unsubmitted: prompt still holds text) to /dev/$tty (windows terminal, closed /usage panel)" ;;
+      unsubmitted_dialog)
+        echo "sent (unsubmitted: dialog appeared while submitting) to /dev/$tty (windows terminal)" ;;
+      unsubmitted_dialog_closed_panel)
+        echo "sent (unsubmitted: dialog appeared while submitting) to /dev/$tty (windows terminal, closed /usage panel)" ;;
       not_at_prompt:*)
         echo "not sent: target not at its prompt (${status_line#not_at_prompt:}) on /dev/$tty (windows terminal)" ;;
       *)
@@ -878,10 +1048,14 @@ msg=$(printf '%s' "$msg" | tr '\n\r' '  ')
 # and swallow its Return; send lone Returns afterwards.
 submit=0
 is_claude=0
-[ -n "$T_PID" ] && [ "$(kind_of "$T_PID")" = claude ] && { submit=1; is_claude=1; }
-ps -t "$T_TTY" -o comm= 2>/dev/null | grep -qE '(^|/)claude$' && { submit=1; is_claude=1; }
-[ -n "$T_PID" ] && [ "$(kind_of "$T_PID")" = codex ] && submit=1
-ps -t "$T_TTY" -o comm= 2>/dev/null | grep -qE '(^|/)(codex|codex-cli)$' && submit=1
+target_kind=other
+if { [ -n "$T_PID" ] && [ "$(kind_of "$T_PID")" = claude ]; } || ps -t "$T_TTY" -o comm= 2>/dev/null | grep -qE '(^|/)claude$'; then
+  submit=1; is_claude=1; target_kind=claude
+elif { [ -n "$T_PID" ] && [ "$(kind_of "$T_PID")" = agy ]; } || ps -t "$T_TTY" -o comm= 2>/dev/null | grep -qE '(^|/)agy$'; then
+  submit=1; target_kind=agy
+elif { [ -n "$T_PID" ] && [ "$(kind_of "$T_PID")" = codex ]; } || ps -t "$T_TTY" -o comm= 2>/dev/null | grep -qE '(^|/)(codex|codex-cli)$'; then
+  submit=1; target_kind=codex
+fi
 # --raw: a slash command opens the target's command menu, which takes the first
 # Return; the lone Returns afterwards run it (tested on Codex 0.167.2, macOS).
 [ -n "$RAW" ] && submit=1
@@ -907,9 +1081,11 @@ OSA
 }
 
 # Prints "text", "empty", or "unknown" for Claude Code's input box (between the last two horizontal rules).
-claude_prompt_state() {
+claude_prompt_state() {  # [pre_box] [needle]
   python3 -c '
 import re, sys
+pre_box = sys.argv[1] if len(sys.argv) > 1 else ""
+needle = sys.argv[2] if len(sys.argv) > 2 else ""
 try:
     lines = sys.stdin.read().split("\n")
     non_empty = [ln for ln in lines if ln.strip()]
@@ -924,10 +1100,32 @@ try:
     box = "\n".join(lines[rule_idx[-2] + 1 : rule_idx[-1]]).replace("\xa0", " ").lstrip()
     if box.startswith("❯"):
         box = box[1:]
-    print("text" if box.strip() else "empty")
+    norm = re.sub(r"\s+", " ", box).strip()
+    if not norm:
+        print("empty")
+        sys.exit(0)
+    looks_sent = norm.startswith("[from ") or "[Pasted" in norm or (len(needle) >= 8 and needle in norm)
+    is_placeholder = (not looks_sent) and (
+        bool(re.match(r"^(Auto mode:|Plan mode:|Default mode:|Ask anything|Type your message|Send a message)", norm))
+        or (bool(pre_box) and norm == pre_box and not (pre_box.startswith("[from ") or "[Pasted" in pre_box))
+    )
+    print("empty" if is_placeholder else "text")
 except Exception:
     print("unknown")
-' 2>/dev/null || echo unknown
+' "${1:-}" "${2:-}" 2>/dev/null || echo unknown
+}
+
+claude_prompt_box() {
+  python3 -c '
+import re, sys
+lines = sys.stdin.read().split("\n")
+rule_idx = [i for i, ln in enumerate(lines) if ln.count("─") >= 20]
+if len(rule_idx) >= 2:
+    box = "\n".join(lines[rule_idx[-2] + 1 : rule_idx[-1]]).replace("\xa0", " ").lstrip()
+    if box.startswith("❯"):
+        box = box[1:]
+    print(re.sub(r"\s+", " ", box).strip())
+' 2>/dev/null
 }
 
 # Returns 0 if stdin shows the Claude Code settings/usage panel (20+ "▔" line immediately followed by Settings/Status/Config/Usage/Stats header).
@@ -944,9 +1142,12 @@ sys.exit(0 if ok else 1)
 ' 2>/dev/null
 }
 
-deliver_macos() {  # tty msg submit is_claude tgt_pid
-  local tty=$1 msg=$2 sub=$3 claude_tgt=$4 tgt_pid=${5:-} res attempt st hist panel_note=""
+deliver_macos() {  # tty msg submit is_claude tgt_pid target_kind
+  local tty=$1 msg=$2 sub=$3 claude_tgt=$4 tgt_pid=${5:-} tgt_kind=${6:-other} res attempt st hist panel_note=""
   local poll=${BRIDGE_PROMPT_POLL_SECS:-5} wait_max=${BRIDGE_PROMPT_WAIT_SECS:-60} elapsed=0
+  local norm_msg needle pre_box=""
+  norm_msg=$(printf '%s' "$msg" | tr '\n\r\t' '   ' | tr -s ' ' | sed 's/^ //;s/ $//')
+  if [ "${#norm_msg}" -ge 8 ]; then needle=${norm_msg:0:24}; else needle=$norm_msg; fi
   if [ "$claude_tgt" = 1 ]; then
     if [ -n "$tgt_pid" ]; then
       local jmsg
@@ -981,6 +1182,21 @@ deliver_macos() {  # tty msg submit is_claude tgt_pid
         return
       fi
     fi
+    pre_box=$(printf '%s\n' "$hist" | claude_prompt_box)
+  elif [ "$tgt_kind" = agy ] && [ "${BRIDGE_FORCE_SEND:-0}" != 1 ]; then
+    hist=$(macos_tab_history "$tty")
+    [ "$hist" = "__TTY_NOT_FOUND__" ] && { echo "tty not found: /dev/$tty"; return; }
+    while printf '%s\n' "$hist" | screen_has_dialog && [ "$elapsed" -lt "$wait_max" ]; do
+      sleep "$poll"
+      elapsed=$((elapsed + poll))
+      hist=$(macos_tab_history "$tty")
+      [ "$hist" = "__TTY_NOT_FOUND__" ] && { echo "tty not found: /dev/$tty"; return; }
+    done
+    if printf '%s\n' "$hist" | screen_has_dialog; then
+      echo "not sent: target not at its prompt (dialog) on /dev/$tty"
+      return
+    fi
+    pre_box=$(printf '%s\n' "$hist" | agy_prompt_box)
   fi
   res=$(macos_do_script "$tty" "$msg")
   [ "$res" = ok ] || { echo "$res"; return; }
@@ -993,7 +1209,12 @@ deliver_macos() {  # tty msg submit is_claude tgt_pid
     for attempt in 1 2 3 4; do
       macos_do_script "$tty" "" >/dev/null
       sleep 0.6
-      st=$(macos_tab_history "$tty" | claude_prompt_state)
+      hist=$(macos_tab_history "$tty")
+      if printf '%s\n' "$hist" | screen_has_dialog; then
+        echo "sent (unsubmitted: dialog appeared while submitting) to /dev/$tty${panel_note}"
+        return
+      fi
+      st=$(printf '%s\n' "$hist" | claude_prompt_state "$pre_box" "$needle")
       case "$st" in
         empty)
           echo "sent+enter to /dev/$tty${panel_note}"
@@ -1011,17 +1232,66 @@ deliver_macos() {  # tty msg submit is_claude tgt_pid
     done
     echo "sent (unsubmitted: prompt still holds text) to /dev/$tty${panel_note}"
     return
+  elif [ "$tgt_kind" = agy ] && [ "${BRIDGE_FORCE_SEND:-0}" != 1 ]; then
+    sleep 0.5
+    st=$(macos_tab_history "$tty" | agy_prompt_state "$pre_box" "$needle")
+    case "$st" in
+      empty)
+        echo "sent+enter to /dev/$tty"
+        return ;;
+      dialog)
+        echo "sent (unsubmitted: dialog appeared while submitting) to /dev/$tty"
+        return ;;
+      unknown)
+        sleep 1.0
+        macos_do_script "$tty" "" >/dev/null
+        echo "sent+enter (unverified) to /dev/$tty"
+        return ;;
+    esac
+    for attempt in 1 2 3 4; do
+      macos_do_script "$tty" "" >/dev/null
+      sleep 0.5
+      st=$(macos_tab_history "$tty" | agy_prompt_state "$pre_box" "$needle")
+      case "$st" in
+        empty)
+          echo "sent+enter to /dev/$tty"
+          return ;;
+        dialog)
+          echo "sent (unsubmitted: dialog appeared while submitting) to /dev/$tty"
+          return ;;
+        unknown)
+          if [ "$attempt" -eq 1 ]; then
+            sleep 1.0
+            macos_do_script "$tty" "" >/dev/null
+          fi
+          echo "sent+enter (unverified) to /dev/$tty"
+          return ;;
+        text)
+          case "$attempt" in
+            1) sleep 1.0 ;;
+            2) sleep 1.5 ;;
+            3) sleep 2.0 ;;
+          esac ;;
+      esac
+    done
+    echo "sent (unsubmitted: prompt still holds text) to /dev/$tty"
+    return
   fi
   sleep 1.5; macos_do_script "$tty" "" >/dev/null
   sleep 2;   macos_do_script "$tty" "" >/dev/null
   echo "sent+enter to /dev/$tty"
 }
 
+acquire_tty_lock "$T_TTY"
 if [ "$OS" = Linux ]; then
-  result=$(deliver_linux "$T_TTY" "$msg" "$submit" "$is_claude" "$T_PID")
+  result=$(deliver_linux "$T_TTY" "$msg" "$submit" "$is_claude" "$T_PID" "$target_kind")
 else
-  result=$(deliver_macos "$T_TTY" "$msg" "$submit" "$is_claude" "$T_PID")
+  result=$(deliver_macos "$T_TTY" "$msg" "$submit" "$is_claude" "$T_PID" "$target_kind")
 fi
+case "$result" in
+  sent*) sleep "${BRIDGE_SETTLE_SECS:-0.5}" ;;
+esac
+release_tty_lock
 case "$result" in
   sent*)
     if [ -n "$me" ] && [ -n "$T_PID" ]; then

@@ -77,6 +77,69 @@ text_scr="$(printf "Header\n─────────────────�
 [ "$(printf "%s" "$text_scr" | claude_prompt_state)" = "text" ] || exit 15
 '
 
+# Unit-test agy_prompt_state (7 layouts) and acquire_tty_lock / release_tty_lock serialization
+HOME="$tmp_home" bash -c '
+set -e
+STATE="'"$tmp_home"'/bridge-state"
+mkdir -p "$STATE"
+die() { echo "die: $*" >&2; exit 1; }
+agy_fn="$(sed -n "/^LOCK_HELD_DIR=/,/^deliver_linux()/p" "'"$SCRIPT_DIR"'/send_to_tty.sh" | sed '\''$d'\'')"
+eval "$agy_fn"
+
+R="──────────────────────────────"
+agy_empty="$(printf "Done\n%s\n>\n%s\n? for shortcuts\n" "$R" "$R")"
+[ "$(printf "%s" "$agy_empty" | agy_prompt_state)" = "empty" ] || exit 16
+
+agy_ph="$(printf "Mode\n%s\n> Auto mode: edits & safe commands auto-approved (shift+tab to cycle)\n%s\n? for shortcuts\n" "$R" "$R")"
+[ "$(printf "%s" "$agy_ph" | agy_prompt_state)" = "empty" ] || exit 17
+
+agy_task="$(printf "History\n%s\n>\n%s\n  ● [16:59:02] python3 train.py running\n%s\n? for shortcuts\n" "$R" "$R" "$R")"
+[ "$(printf "%s" "$agy_task" | agy_prompt_state)" = "empty" ] || exit 18
+
+agy_task_txt="$(printf "History\n%s\n> [from agy:3641] [R148A 100m PROGRESS] alive\n%s\n  ● [16:59:02] python3 train.py running\n%s\n? for shortcuts\n" "$R" "$R" "$R")"
+[ "$(printf "%s" "$agy_task_txt" | agy_prompt_state "" "[from agy:3641]")" = "text" ] || exit 19
+
+agy_wrap="$(printf "History\n%s\n> [from agy:3641] line one\n  wrapped continuation line\n%s\n? for shortcuts\n" "$R" "$R")"
+[ "$(printf "%s" "$agy_wrap" | agy_prompt_state "" "[from agy:3641]")" = "text" ] || exit 20
+
+agy_dlg="$(printf "Tool confirm\n%s\n> Allow once\nEnter to confirm · Esc to cancel\n" "$R")"
+[ "$(printf "%s" "$agy_dlg" | agy_prompt_state)" = "dialog" ] || exit 26
+
+agy_scrolled="$(printf "Log output\n%s\n  ● [17:11:43] set -o pipefail; python3 run.py running\n%s\n? for shortcuts\n" "$R" "$R")"
+[ "$(printf "%s" "$agy_scrolled" | agy_prompt_state)" = "unknown" ] || exit 27
+
+# Concurrent lock serialization test on same fake TTY
+LOCK_LOG="'"$tmp_home"'/lock_times.log"
+run_locked() {
+  local id=$1
+  acquire_tty_lock "pts/999"
+  python3 -c "import time; print(f\"START $id {time.monotonic():.6f}\")" >> "$LOCK_LOG"
+  sleep 0.35
+  python3 -c "import time; print(f\"END $id {time.monotonic():.6f}\")" >> "$LOCK_LOG"
+  release_tty_lock
+}
+run_locked w1 &
+p1=$!
+run_locked w2 &
+p2=$!
+wait "$p1" "$p2"
+python3 - "$LOCK_LOG" <<'\''PY'\''
+import sys
+rows = [l.split() for l in open(sys.argv[1]).read().strip().splitlines()]
+assert len(rows) == 4, rows
+# Must strictly alternate START X, END X, START Y, END Y with END(first) <= START(second)
+assert rows[0][0] == "START" and rows[1][0] == "END" and rows[0][1] == rows[1][1], rows
+assert rows[2][0] == "START" and rows[3][0] == "END" and rows[2][1] == rows[3][1], rows
+assert rows[0][1] != rows[2][1], rows
+assert float(rows[1][2]) <= float(rows[2][2]), rows
+PY
+'
+
+if [ -x /mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe ]; then
+  ps_out="$(BRIDGE_SELFTEST=1 WSLENV=BRIDGE_SELFTEST /mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$(wslpath -w "$SCRIPT_DIR/conin_inject.ps1")" </dev/null 2>&1 | tr -d '\r')"
+  printf '%s\n' "$ps_out" | grep -q "CONIN_SELFTEST:PASS" || { echo "conin_inject selftest failed: $ps_out" >&2; exit 28; }
+fi
+
 # The seat gate (general/tools/seat-lock/): the function finds its engine, and lets through a script sender, a
 # --raw send, the user's switch and two processes that are no agent sessions.
 bash -c '
