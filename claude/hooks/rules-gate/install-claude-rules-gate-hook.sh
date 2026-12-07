@@ -290,6 +290,18 @@ done
 [ -z "$(call Bash | gate PreToolUse)" ]                                # everything read: open
 [ -z "$(echo '{"session_id":"install-test"}' | gate UserPromptSubmit)" ]
 gate status claude-install-test >/dev/null
+# ack-rules.sh answers for a Claude Code session from this gate's read record, not from the acknowledgment folder.
+# The gate writes HEAD there when it finds every file read, and the entry then stays at that commit: from 2026-12-03
+# to 2026-12-07 ack-rules.sh did not know the v3 gate and answered from that old entry. The entry is taken away
+# before each question, so that only the record can give the answer.
+ack() { AI_MGMT_READ_DIR="$T/read" AI_MGMT_ACK_DIR="$T/ack" bash "$REPO/general/rules/mandatory-repo-read/ack-rules.sh" "$@"; }
+rm -f "$T/ack/claude-install-test"
+ack --check claude-install-test >/dev/null 2>&1 || { echo "self-test FAILED: ack-rules.sh --check does not read this gate's record" >&2; exit 1; }
+rm -f "$T/ack/claude-install-test"
+[ -z "$(ack --needs claude-install-test 2>/dev/null)" ] || { echo "self-test FAILED: ack-rules.sh --needs does not read this gate's record" >&2; exit 1; }
+# --list gives the session one row, READ: the gate's .lines file beside the record is not a session.
+rows="$(ack --list 2>/dev/null | awk '$1 ~ /^claude-install-test/ { print $1, $2 }')"
+[ "$rows" = "claude-install-test READ" ] || { echo "self-test FAILED: ack-rules.sh --list gives: $rows" >&2; exit 1; }
 echo '{"session_id":"install-test-2"}' | gate SessionStart | jq -e '.hookSpecificOutput.additionalContext | contains("AI-MANAGEMENT RULES GATE")' >/dev/null
 echo "self-test passed: $H"
 [ "$over" -eq 0 ] || echo "WARNING: a listed file is over 45,000 bytes (above); sessions must read it in parts" >&2
