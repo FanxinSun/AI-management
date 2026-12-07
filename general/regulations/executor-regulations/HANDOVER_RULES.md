@@ -171,6 +171,20 @@ keystroke (§1).
     while any part of your order is unblocked, work on it. Never end a turn silently: tell the manager through the
     bridge when you finish, stop or are blocked (E15), in that same turn. When you wait for a job you started, set
     the timer on yourself and report when it ends: a manager sets no timer on itself and does not poll you.
+33. **E33 · Beyond the handover: say it, never slip it in (The User's Words Rule; requested by the user,
+    2026-12-07).** Your report lists under **Beyond the handover** everything you did, changed or left out
+    against the order, or says "nothing". Never change silently an expectation, a tolerance, a name or an error
+    text that the order fixed, and report a failed or hung run with the others. An edit in the working tree that
+    you did not make stops your work: it may be the user's own. Report it, and do not adapt it. Report what you
+    measured: where the order announced a result, write "the order expected X; measured Y", and write your own
+    doubt down.
+34. **E34 · The difference list comes before "done" (The User's Words Rule; requested by the user, 2026-12-07).**
+    Before you report "done", "restored" or "matches", run
+    `general/rules/user-words/changed_paths.py <repository> --base <revision> --in <your report>` with the base
+    revision that the handover names (without one: the commit your work started from), and give its output.
+    Every changed path is named in your report, as ordered or under "Beyond the handover". A path that was never
+    in the repository's history is new, whatever it is called. Where there is no git tree, list the differences
+    with the command that fits, and say which.
 ```
 <!-- END GENERATED -->
 
@@ -180,4 +194,5 @@ The planner's rules are [`PLANNER_RULES_BLOCK.md`](PLANNER_RULES_BLOCK.md), inst
 Codex and Claude Code. Those that govern a handover are P2 (one page, plain words), P3 (data, not judgment), P4
 (interfaces written out; run `check_spec.py`), P9 and P10 (scripts and standards), P12 (approvals), P13 (nudges), P15
 (plans), P18 and P19 (holds and questions), P20 (the GPU order in every handover that needs a GPU), P23 (text sent out,
-and uploads) and P24 (data on WSL). The user gates at the top of the block come first in every handover.
+and uploads), P24 (data on WSL) and P29 (the user's words at its head, and under "Beyond the user's words" what the
+order adds to them). The user gates at the top of the block come first in every handover.

@@ -1,7 +1,7 @@
 #!/bin/bash
 # Installs send_to_tty.sh and conin_inject.ps1 into ~/.claude/agy-bridge/ (backing up
 # changed copies to .bak-bridge), links ~/.local/bin/send_to_tty{,.sh} to this repo's
-# script, and runs syntax + dialog-guard unit tests.
+# script, and runs syntax, dialog-guard, seat-gate and handover-gate unit tests.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
@@ -45,7 +45,8 @@ bash -n "$SCRIPT_DIR/send_to_tty.sh"
 
 # Unit-test claude_prompt_state and claude_open_dialog_of using a temporary HOME mock
 tmp_home="$(mktemp -d)"
-trap 'rm -rf "$tmp_home"' EXIT
+tmp_gate="$(mktemp -d)"
+trap 'rm -rf "$tmp_home" "$tmp_gate"' EXIT
 mkdir -p "$tmp_home/.claude/sessions" "$tmp_home/.claude/projects/test-proj"
 sid="11111111-2222-3333-4444-555555555555"
 printf '{"pid":999999,"sessionId":"%s"}\n' "$sid" > "$tmp_home/.claude/sessions/999999.json"
@@ -87,6 +88,40 @@ RAW="" BRIDGE_FORCE_DISPATCH=""; enforce_seat_gate "" 1 || exit 22
 RAW=1; enforce_seat_gate 1 1 || exit 23
 RAW="" BRIDGE_FORCE_DISPATCH=1; enforce_seat_gate 1 1 || exit 24
 BRIDGE_FORCE_DISPATCH=""; enforce_seat_gate 1 1 || exit 25
+' "$SCRIPT_DIR/send_to_tty.sh"
+
+# The handover gate (The User's Words Rule; general/tools/handover-lint/check_spec.py --gate-message): the
+# function finds its linter. With a stub seat engine that answers "manager" it refuses a message that names a
+# fresh handover without the user's words (exit 2), and lets through one that names a handover in the rule's form.
+# A sender without a manager's seat, a script sender, a --raw send, the user's switch and a message that names no
+# .md file are let through.
+cat > "$tmp_gate/seat_stub.py" <<'PY'
+import os
+print("stub (stub pid 1)  seat=%s (from stub)" % os.environ.get("STUB_SEAT", "-"))
+PY
+printf '# Handover: a test\n\nDo the work.\n' > "$tmp_gate/HANDOVER_bad.md"
+printf '# Handover: a test\n\n**The user'"'"'s words:** none; this clean-up is the manager'"'"'s own decision.\n\n**Beyond the user'"'"'s words:** nothing\n' > "$tmp_gate/HANDOVER_ok.md"
+STUB="$tmp_gate/seat_stub.py" GATE_DIR="$tmp_gate" bash -c '
+set -e
+eval "$(sed -n "/^handover_linter()/,/^# ---- delivery ----/p" "$0" | sed '\''$d'\'')"
+seat_engine() { echo "$STUB"; }
+[ -f "$(handover_linter)" ] || exit 31
+RAW="" BRIDGE_FORCE_DISPATCH=""
+export STUB_SEAT=manager
+rc=0; ( enforce_handover_gate 1 "carry out $GATE_DIR/HANDOVER_bad.md" ) 2>/dev/null || rc=$?
+[ "$rc" = 2 ] || exit 32
+( enforce_handover_gate 1 "carry out $GATE_DIR/HANDOVER_bad.md" ) 2>&1 | grep -q "BEYOND_WORDS_MISSING" || exit 33
+enforce_handover_gate 1 "carry out $GATE_DIR/HANDOVER_ok.md" || exit 34
+enforce_handover_gate 1 "no file is named in this message" || exit 35
+enforce_handover_gate "" "carry out $GATE_DIR/HANDOVER_bad.md" || exit 36
+RAW=1; enforce_handover_gate 1 "carry out $GATE_DIR/HANDOVER_bad.md" || exit 37
+RAW="" BRIDGE_FORCE_DISPATCH=1; enforce_handover_gate 1 "carry out $GATE_DIR/HANDOVER_bad.md" || exit 38
+BRIDGE_FORCE_DISPATCH=""
+export STUB_SEAT=manager+dirty
+rc=0; ( enforce_handover_gate 1 "carry out $GATE_DIR/HANDOVER_bad.md" ) 2>/dev/null || rc=$?
+[ "$rc" = 2 ] || exit 39
+export STUB_SEAT=executor; enforce_handover_gate 1 "my report on $GATE_DIR/HANDOVER_bad.md" || exit 40
+export STUB_SEAT=-; enforce_handover_gate 1 "see $GATE_DIR/HANDOVER_bad.md" || exit 41
 ' "$SCRIPT_DIR/send_to_tty.sh"
 
 echo "installed bridge tools to $BRIDGE_DEST and linked $LOCAL_BIN/send_to_tty{,.sh}; self-tests passed"

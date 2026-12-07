@@ -49,6 +49,12 @@
 #                                        the name)
 # When no correction is unambiguous, the send is refused (exit 2) with the
 # candidates listed. BRIDGE_NO_REROUTE=1 turns correction off.
+#
+# Gates (exit 2, with the reason): the dispatch gate to claude, the seat gate
+# (an audit or a runner on the wrong tier), and the handover gate (a manager's
+# message names a handover without the user's words or without the "Beyond the
+# user's words" label). BRIDGE_FORCE_DISPATCH=1 lets one send through and is
+# the user's switch: no agent sets it.
 
 BRIDGE="${AGY_BRIDGE_HOME:-$HOME/.claude/agy-bridge}"
 REG="$BRIDGE/sessions"
@@ -496,6 +502,38 @@ enforce_seat_gate() {  # me target_pid
   return 0
 }
 
+# ---- handover gate (The User's Words Rule, 2026-12-07): a manager's order names a handover with the user's words ----
+# Before a manager-seated sender's message goes out, the handovers that it names by path are checked by
+# "check_spec.py --gate-message" (general/tools/handover-lint/): a handover changed in the last 24 hours that has
+# no quotation of the user's words, no "Beyond the user's words" label, or a quotation that the user did not type,
+# refuses the send (exit 2). A --raw send, a sender without a manager's seat (an executor's report), a script
+# sender and any doubt let the send through. BRIDGE_FORCE_DISPATCH=1 is the user's switch.
+handover_linter() {
+  local d e
+  d=$(dirname "$(readlink -f "$0" 2>/dev/null || echo "$0")")
+  for e in "$d/../handover-lint/check_spec.py" "$HOME/AI-management/general/tools/handover-lint/check_spec.py"; do
+    [ -f "$e" ] && { echo "$e"; return; }
+  done
+}
+enforce_handover_gate() {  # me message
+  local me=$1 text=$2 eng lint py out rc rule
+  [ "$BRIDGE_FORCE_DISPATCH" = 1 ] && return 0
+  [ -n "$me" ] && [ -z "$RAW" ] || return 0
+  case "$text" in *.md*) ;; *) return 0 ;; esac
+  eng=$(seat_engine); lint=$(handover_linter)
+  [ -n "$eng" ] && [ -n "$lint" ] || return 0
+  py=/usr/bin/python3; [ -x "$py" ] || py=$(command -v python3 2>/dev/null)
+  [ -n "$py" ] || return 0
+  case "$("$py" -I -B "$eng" seat "$me" 2>/dev/null)" in *")  seat=manager"*) ;; *) return 0 ;; esac
+  out=$("$py" -I -B "$lint" --gate-message "$text" 2>&1 >/dev/null); rc=$?
+  [ "$rc" = 2 ] || return 0
+  echo "send_to_tty: refused: a handover that this message names does not carry the user's words as The User's Words Rule asks (P29). Nothing was sent. Fix the handover, then send again:" >&2
+  printf '%s\n' "$out" | sed 's/^/  /' >&2
+  rule=$(cd "$(dirname "$lint")/../../rules/user-words" 2>/dev/null && pwd)
+  echo "  the form of a handover's head: section 6 of ${rule:-$HOME/AI-management/general/rules/user-words}/The_Users_Words_Rule.md" >&2
+  exit 2
+}
+
 # ---- delivery ----
 # tmux pane id whose tty is /dev/$1 (searches the default server and $BRIDGE_TMUX_SOCKETS)
 tmux_pane_of() {
@@ -805,6 +843,7 @@ if [ -n "$DRY" ]; then
   resolve "$me"
   enforce_agy_dispatch_gate "$me" "$T_PID"
   enforce_seat_gate "$me" "$T_PID"
+  enforce_handover_gate "$me" "$*"
   echo "would send to $( [ -n "$T_PID" ] && label_of "$T_PID" || echo "?") (pid ${T_PID:--}, $T_TTY, via $(transport_of "$T_TTY"))"
   exit 0
 fi
@@ -829,6 +868,7 @@ fi
 [ -n "$*" ] || die "empty message"
 enforce_agy_dispatch_gate "$me" "$T_PID"
 enforce_seat_gate "$me" "$T_PID"
+enforce_handover_gate "$me" "$*"
 
 sender=$( [ -n "$me" ] && label_of "$me" || echo "user@$(tty 2>/dev/null | sed 's#/dev/##')" )
 if [ -n "$RAW" ]; then msg="$*"; else msg="[from $sender] $*"; fi

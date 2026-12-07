@@ -8,9 +8,9 @@ never relax them. The full text is
 `~/AI-management/general/regulations/executor-regulations/The_Executor_Regulations.md`; the incidents behind the rules
 are in `Executor_Regulations_History.md` beside it.
 
-**One ID per rule.** E1 to E32 are the rules below. Each names, in its heading, the rules it shortens: A1 to A34 and
+**One ID per rule.** E1 to E34 are the rules below. Each names, in its heading, the rules it shortens: A1 to A34 and
 B1 to B39 are the rules of The Executor Regulations (Part A for the executor, Part B for the planner), and §1 to §12
-the sections of `~/.claude/CLAUDE.md`. P1 to P28 are the planner's rules. Cite a rule by its ID, never by a bare
+the sections of `~/.claude/CLAUDE.md`. P1 to P31 are the planner's rules. Cite a rule by its ID, never by a bare
 number. `general/tools/handover-lint/check_spec.py --rules` checks that the copies agree.
 
 **User gates come first.** Six actions need your user's own yes for that one action, given in your own session or
@@ -247,3 +247,22 @@ keystroke (§1).
       unanswered (a turn your own user started is left alone). Your timer: agy, the `schedule` tool; Codex, the
       `sleep` tool; Claude Code, a background job's own notice, `CronCreate` or `ScheduleWakeup`.
     - Full text: `general/rules/team-seat-locks/The_Team_Seat_Lock_Rule.md`.
+33. **E33 · Beyond the handover: say it, never slip it in (The User's Words Rule; requested by the user,
+    2026-12-07).** Your report lists under **Beyond the handover** everything you did, changed or left out
+    against the order, or says "nothing". Never change silently an expectation, a tolerance, a name or an error
+    text that the order fixed, and report a failed or hung run with the others. An edit in the working tree that
+    you did not make stops your work: it may be the user's own. Report it, and do not adapt it. Report what you
+    measured: where the order announced a result, write "the order expected X; measured Y", and write your own
+    doubt down.
+    - A cause that no command showed is a guess: label it as one. How a device behaves, or a program that someone
+      else owns, is a fact only with its source.
+    - When your own user corrects you directly, pass the correction on to your manager in the user's words (E15),
+      with every other place in your work that it touches. A correction is a class, not one line.
+34. **E34 · The difference list comes before "done" (The User's Words Rule; requested by the user, 2026-12-07).**
+    Before you report "done", "restored" or "matches", run
+    `general/rules/user-words/changed_paths.py <repository> --base <revision> --in <your report>` with the base
+    revision that the handover names (without one: the commit your work started from), and give its output.
+    Every changed path is named in your report, as ordered or under "Beyond the handover". A path that was never
+    in the repository's history is new, whatever it is called. Where there is no git tree, list the differences
+    with the command that fits, and say which.
+    - Full text: `general/rules/user-words/The_Users_Words_Rule.md`.
