@@ -2,15 +2,16 @@
 """Make agy's /resume group headers show folder paths ("~/AI-management", "~", "/private/tmp/...")
 instead of the last folder name on macOS arm64.
 
-How: agy (Mach-O arm64 Go binary, build go1.28-20261102-RC01, v1.5.21) names a /resume group
-with model.baseWorkspaceLabel (basename). This script rewrites that one function to return the
-full path, with a leading $HOME shown as "~" (runtime.concatstring2("~", rest)), then applies an
-ad-hoc codesign signature.
+How: agy (Mach-O arm64 Go binary, tested on v1.5.21 and v1.5.25) resolves model.baseWorkspaceLabel
+and runtime.concatstring2 dynamically from __lrodata_gopcln / __gopclntab, verifies the exact
+prologue and morestack bytes, rewrites baseWorkspaceLabel to return the full path with a leading
+$HOME shown as "~" (runtime.concatstring2("~", rest)), then applies an ad-hoc codesign signature.
 
 Usage:  patch_agy_resume_paths_macos.py [--src agy] [--dst out]
         (default: patch ~/.local/bin/agy in place, keeping ~/.local/bin/agy.orig)
-Safe by design: refuses unless the build string and every original byte it touches match; writes
-a new file, ad-hoc codesigns it, and renames it (running agy sessions keep the old inode).
+Safe by design: refuses unless the Mach-O header, Go pclntab symbols, and every original byte it
+touches match; writes a new file, ad-hoc codesigns it with /usr/bin/codesign, and renames it
+(running agy sessions keep the old inode).
 """
 import argparse
 import os
@@ -19,13 +20,127 @@ import struct
 import subprocess
 import sys
 
-BUILD = b'go1.28-20261102-RC01'
-VM_BASE = 0x100000000
-FUNC_VADDR = 0x103532c80
-PATCH_VADDR = 0x103532c98   # right after prologue (str x30; stur x29; sub x29)
-END_VADDR = 0x103532d58     # morestack stub
-CS2_VADDR = 0x10006c170     # runtime.concatstring2
-TILDE_VADDR = 0x103bdd4ee   # '~' in __rodata
+BUILD = b'go1.28-'
+
+
+def resolve_targets(d: bytes):
+    """Resolve Mach-O segments, Go symbols, '~' literal, and verify unpatched instructions."""
+    if len(d) < 32:
+        sys.exit('refused: file too small to be Mach-O arm64; nothing changed')
+    magic, cputype, _cpusubtype, _filetype, ncmds, _sizeofcmds, _flags, _res = struct.unpack_from(
+        '<IIIIIIII', d, 0
+    )
+    if magic != 0xfeedfacf or cputype != 0x0100000c:
+        sys.exit('refused: not a 64-bit arm64 Mach-O binary; nothing changed')
+    if BUILD not in d:
+        sys.exit('refused: unsupported Go runtime build string; nothing changed')
+
+    off = 32
+    text_seg = None
+    sections = {}
+    for _ in range(ncmds):
+        cmd, cmdsize = struct.unpack_from('<II', d, off)
+        if cmd == 0x19:  # LC_SEGMENT_64
+            segname = d[off + 8:off + 24].split(b'\0', 1)[0].decode('ascii', 'replace')
+            vmaddr, _vmsize, fileoff, _filesize, _maxprot, _initprot, nsects, _segflags = struct.unpack_from(
+                '<QQQQIIII', d, off + 24
+            )
+            if segname == '__TEXT':
+                text_seg = (vmaddr, fileoff)
+            soff = off + 72
+            for _ in range(nsects):
+                sectname = d[soff:soff + 16].split(b'\0', 1)[0].decode('ascii', 'replace')
+                ssegname = d[soff + 16:soff + 32].split(b'\0', 1)[0].decode('ascii', 'replace')
+                addr, size, foff = struct.unpack_from('<QQI', d, soff + 32)
+                sections[(ssegname, sectname)] = (addr, size, foff)
+                soff += 80
+        off += cmdsize
+
+    if text_seg is None or ('__TEXT', '__text') not in sections or ('__TEXT', '__rodata') not in sections:
+        sys.exit('refused: missing __TEXT/__text/__rodata Mach-O sections; nothing changed')
+    text_vmaddr, text_foff = text_seg
+    text_sect_addr, _text_sect_size, _text_sect_off = sections[('__TEXT', '__text')]
+    ro_addr, ro_size, ro_off = sections[('__TEXT', '__rodata')]
+
+    pcln_sect = None
+    for key in (('__TEXT', '__lrodata_gopcln'), ('__DATA_CONST', '__gopclntab'), ('__TEXT', '__gopclntab')):
+        if key in sections:
+            pcln_sect = sections[key]
+            break
+    if pcln_sect is None:
+        sys.exit('refused: Go pclntab section not found; nothing changed')
+
+    _pc_addr, pc_size, pc_off = pcln_sect
+    pcln = d[pc_off:pc_off + pc_size]
+    pmagic, _pad1, _pad2, min_lc, ptr_size = struct.unpack_from('<IBBBB', pcln, 0)
+    if pmagic != 0xfffffff1 or min_lc != 4 or ptr_size != 8:
+        sys.exit('refused: unexpected Go pclntab header (magic=%#x minLC=%d ptr=%d); nothing changed'
+                 % (pmagic, min_lc, ptr_size))
+
+    nfunc, _nfiles, text_start, funcname_off, _cu_off, _ftab_off, _pctab_off, pcln_off = struct.unpack_from(
+        '<QQQQQQQQ', pcln, 8
+    )
+    base_text = text_start if text_start else text_sect_addr
+
+    cs2_vaddr = None
+    bwl_matches = []
+    for i in range(nfunc):
+        entry_off, func_info_off = struct.unpack_from('<II', pcln, pcln_off + i * 8)
+        name_off = struct.unpack_from('<i', pcln, pcln_off + func_info_off + 4)[0]
+        end_nul = pcln.index(b'\0', funcname_off + name_off)
+        name = pcln[funcname_off + name_off:end_nul].decode('utf-8', 'replace')
+        if name == 'runtime.concatstring2':
+            cs2_vaddr = base_text + entry_off
+        elif name.endswith('.baseWorkspaceLabel'):
+            next_entry_off = struct.unpack_from('<I', pcln, pcln_off + (i + 1) * 8)[0]
+            bwl_matches.append((base_text + entry_off, base_text + next_entry_off))
+
+    if cs2_vaddr is None or len(bwl_matches) != 1:
+        sys.exit('refused: symbols not resolved uniquely (cs2=%r bwl=%d); nothing changed'
+                 % (cs2_vaddr, len(bwl_matches)))
+    func_vaddr, func_end_vaddr = bwl_matches[0]
+
+    try:
+        t_idx = d.index(b'~', ro_off, ro_off + ro_size)
+    except ValueError:
+        sys.exit("refused: '~' literal not found in __TEXT,__rodata; nothing changed")
+    tilde_vaddr = ro_addr + (t_idx - ro_off)
+
+    def vaddr_to_text_off(vaddr: int) -> int:
+        return text_foff + (vaddr - text_vmaddr)
+
+    func_off = vaddr_to_text_off(func_vaddr)
+    insns = struct.unpack_from('<6I', d, func_off)
+    if (
+        insns[0] != 0xf9400b90
+        or insns[1] != 0xeb3063ff
+        or (insns[2] & 0xff00001f) != 0x54000009
+        or insns[3] != 0xf81b0ffe
+        or insns[4] != 0xf81f83fd
+        or insns[5] != 0xd10023fd
+    ):
+        sys.exit('refused: baseWorkspaceLabel prologue differs (already patched or other build); nothing changed')
+
+    imm19 = (insns[2] >> 5) & 0x7ffff
+    if imm19 & (1 << 18):
+        imm19 -= 1 << 19
+    end_vaddr = (func_vaddr + 8) + (imm19 << 2)
+    patch_vaddr = func_vaddr + 0x18
+    if not (patch_vaddr < end_vaddr < func_end_vaddr):
+        sys.exit('refused: unexpected morestack target %#x; nothing changed' % end_vaddr)
+
+    patch_off = vaddr_to_text_off(patch_vaddr)
+    end_off = vaddr_to_text_off(end_vaddr)
+    cs2_off = vaddr_to_text_off(cs2_vaddr)
+    if (
+        d[patch_off:patch_off + 4] != bytes.fromhex('e08705a9')
+        or d[end_off:end_off + 4] != bytes.fromhex('e08700a9')
+        or d[cs2_off:cs2_off + 4] != bytes.fromhex('900b40f9')
+        or d[t_idx:t_idx + 1] != b'~'
+    ):
+        sys.exit('refused: original bytes differ (already patched or other build); nothing changed')
+
+    return text_vmaddr, text_foff, func_vaddr, patch_vaddr, end_vaddr, cs2_vaddr, tilde_vaddr
 
 
 def _encode_adrp(rd, pc, target):
@@ -79,7 +194,8 @@ def _load_u32(rd, val):
     ]
 
 
-def build_code(home_prefix: bytes) -> bytes:
+def build_code(home_prefix: bytes, patch_vaddr: int, end_vaddr: int,
+               cs2_vaddr: int, tilde_vaddr: int) -> bytes:
     """Build arm64 machine code for baseWorkspaceLabel with $HOME -> '~'."""
     hlen = len(home_prefix)
     assert 1 <= hlen <= 64
@@ -142,11 +258,16 @@ def build_code(home_prefix: bytes) -> bytes:
     insns.append(_encode_sub_imm(4, 1, hlen))
     insns.append(0xaa1f03e0)  # mov x0, xzr
     adrp_idx = len(insns)
-    insns.append(_encode_adrp(1, PATCH_VADDR + adrp_idx * 4, TILDE_VADDR))
-    insns.append(_encode_add_imm(1, 1, TILDE_VADDR & 0xfff))
+    adrp_pc = patch_vaddr + adrp_idx * 4
+    page_delta = ((tilde_vaddr & ~0xfff) - (adrp_pc & ~0xfff)) >> 12
+    assert -(1 << 20) <= page_delta < (1 << 20), f'adrp out of range ({page_delta})'
+    insns.append(_encode_adrp(1, adrp_pc, tilde_vaddr))
+    insns.append(_encode_add_imm(1, 1, tilde_vaddr & 0xfff))
     insns.append(_encode_movz64(2, 1, 0))  # mov x2, #1
     bl_idx = len(insns)
-    insns.append(_encode_bl(PATCH_VADDR + bl_idx * 4, CS2_VADDR))
+    bl_pc = patch_vaddr + bl_idx * 4
+    assert -0x8000000 <= cs2_vaddr - bl_pc < 0x8000000, f'bl out of range ({cs2_vaddr - bl_pc})'
+    insns.append(_encode_bl(bl_pc, cs2_vaddr))
 
     ret_orig = len(insns)
     insns.append(0xf85f83fd)  # ldur x29, [sp, #-0x8]
@@ -159,8 +280,8 @@ def build_code(home_prefix: bytes) -> bytes:
     insns[b_eq] = _encode_b_cond(0, (do_concat - b_eq) * 4)
 
     code = b''.join(struct.pack('<I', x) for x in insns)
-    assert PATCH_VADDR + len(code) <= END_VADDR, (
-        f'code too large ({len(code)} > {END_VADDR - PATCH_VADDR})'
+    assert patch_vaddr + len(code) <= end_vaddr, (
+        f'code too large ({len(code)} > {end_vaddr - patch_vaddr})'
     )
     return code
 
@@ -174,40 +295,27 @@ def main():
     with open(a.src, 'rb') as f:
         d = bytearray(f.read())
 
-    if BUILD not in d:
-        sys.exit('refused: not agy build %s (agy was updated); nothing changed' % BUILD.decode())
-
-    func_off = FUNC_VADDR - VM_BASE
-    patch_off = PATCH_VADDR - VM_BASE
-    end_off = END_VADDR - VM_BASE
-    cs2_off = CS2_VADDR - VM_BASE
-    tilde_off = TILDE_VADDR - VM_BASE
-
-    if (
-        d[func_off:func_off + 4] != bytes.fromhex('900b40f9')
-        or d[patch_off:patch_off + 4] != bytes.fromhex('e08705a9')
-        or d[end_off:end_off + 4] != bytes.fromhex('e08700a9')
-        or d[cs2_off:cs2_off + 4] != bytes.fromhex('900b40f9')
-        or d[tilde_off:tilde_off + 1] != b'~'
-    ):
-        sys.exit('refused: original bytes differ (already patched or other build); nothing changed')
+    text_vmaddr, text_foff, _func_vaddr, patch_vaddr, end_vaddr, cs2_vaddr, tilde_vaddr = resolve_targets(d)
+    patch_off = text_foff + (patch_vaddr - text_vmaddr)
+    end_off = text_foff + (end_vaddr - text_vmaddr)
 
     home_prefix = os.path.expanduser('~').encode('utf-8')
-    code = build_code(home_prefix)
+    code = build_code(home_prefix, patch_vaddr, end_vaddr, cs2_vaddr, tilde_vaddr)
     d[patch_off:patch_off + len(code)] = code
     for p in range(patch_off + len(code), end_off, 4):
         d[p:p + 4] = struct.pack('<I', 0xd4200000)  # brk #0
 
     in_place = a.dst is None
     dst = a.src if in_place else a.dst
-    if in_place and not os.path.exists(a.src + '.orig'):
+    if in_place:
         shutil.copy2(a.src, a.src + '.orig')
 
     tmp = dst + '.new'
     with open(tmp, 'wb') as f:
         f.write(d)
     os.chmod(tmp, 0o755)
-    subprocess.check_call(['codesign', '--force', '--sign', '-', tmp],
+    codesign = '/usr/bin/codesign' if os.path.exists('/usr/bin/codesign') else 'codesign'
+    subprocess.check_call([codesign, '--force', '--sign', '-', tmp],
                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     os.replace(tmp, dst)
     print('patched %s (%d code bytes, ad-hoc signed)%s' % (
