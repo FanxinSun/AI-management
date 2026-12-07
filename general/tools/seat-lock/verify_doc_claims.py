@@ -116,6 +116,8 @@ for tool, ti, pure, hyb in [
     ("Bash", {"command": "send_to_tty.sh agy:1 'go'", "timeout": 300000}, None, None),
     ("Bash", {"command": "seat-lock check", "timeout": 300000}, None, None),
     ("Bash", {"command": "python3 check_spec.py --rules .", "timeout": 300000}, None, None),
+    ("Bash", {"command": "python3 user_words.py /work/p", "timeout": 300000}, None, None),
+    ("Bash", {"command": "python3 changed_paths.py . --base HEAD~1", "timeout": 300000}, None, None),
     ("Bash", {"command": "ack-rules.sh --needs x", "timeout": 300000}, None, None),
     ("Bash", {"command": "make"}, "labour", None), ("Bash", {"command": "sleep 90"}, "timer", "timer"),
     ("Read", {"file_path": "/x"}, None, None), ("Edit", {"file_path": "/x"}, None, None),

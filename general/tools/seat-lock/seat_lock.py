@@ -415,7 +415,8 @@ def decide_claude_tool(seat, hybrid, name, tool, ti):
     return None
 
 
-_LIGHT = {"git", "gh", "send_to_tty.sh", "send_to_tty", "seat_lock.py", "seat-lock", "check_spec.py", "ack-rules.sh"}
+_LIGHT = {"git", "gh", "send_to_tty.sh", "send_to_tty", "seat_lock.py", "seat-lock", "check_spec.py",
+          "user_words.py", "changed_paths.py", "ack-rules.sh"}
 _LIGHT_HELPERS = {"cd", "echo", "true", "printf", "test", "[", "tail", "head", "grep", "cat", "sed", "awk", "wc",
                   "sort", "uniq", "tee", "cut", "tr", "ls"}
 
@@ -1678,6 +1679,8 @@ def selftest():
         ("Bash", {"command": "python3 analysis.py", "timeout": 120000}, None),
         ("Bash", {"command": "python3 analysis.py"}, None), ("Bash", {"command": "git push", "timeout": 300000}, None),
         ("Bash", {"command": "cd r && git push 2>&1 | tail -2", "timeout": 300000}, None),
+        ("Bash", {"command": "python3 user_words.py /work/p", "timeout": 300000}, None),
+        ("Bash", {"command": "python3 changed_paths.py . --base HEAD~1", "timeout": 300000}, None),
         ("Bash", {"command": "git push && ./job.sh", "timeout": 300000}, "labour"),
         ("Bash", {"command": "sleep 300"}, "timer"), ("Bash", {}, None), ("Bash", None, None),
         ("Bash", {"command": "x", "timeout": "abc"}, None), ("Read", {"file_path": "/x"}, None),

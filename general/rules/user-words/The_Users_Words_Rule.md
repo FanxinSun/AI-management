@@ -154,13 +154,15 @@ A handover that rests on no words of the user's, such as a manager's own clean-u
   or Orchestrator mode the plan carries the "Beyond the user's words" list before any of it is carried out, and the
   model that writes the handover from the plan keeps the list. After a `CHECKPOINT` the summary's restatement of
   the goal is not the user's words: print them with `user_words.py`. The history is
-  `~/.gemini/antigravity-cli/history.jsonl`.
+  `~/.gemini/antigravity-cli/history.jsonl` (session titles from `conversation_summaries.db` and `/rename`).
 - **Claude Code.** After a compaction the same holds for the summary. A subagent's hand-back and a task
-  notification are not the user. The history is `~/.claude/history.jsonl`; a pasted text is read from the entry
-  or from `~/.claude/paste-cache/`.
+  notification are not the user. The history is `~/.claude/history.jsonl` (user-given titles from `sessions/*.json`
+  and `/rename`); a pasted text is read from the entry or from `~/.claude/paste-cache/`.
 - **Codex.** The history is `~/.codex/history.jsonl`; a thread's folder is the `cwd` in the first line of its
-  rollout file.
-- **Any other agent** (Gemini CLI, a new tool) is not read by `user_words.py`. Its session finds its own history
+  rollout file, and its title is in `session_index.jsonl`.
+- **Gemini CLI.** The history is `~/.gemini/tmp/<project>/logs.json`, matched to the folder in `.project_root`
+  beside it (`GEMINI_HOME` overrides `~/.gemini/tmp`).
+- **Any other agent** (a new tool) is not read by `user_words.py`. Its session finds its own history
   and says so, as [The Brand Neutrality Rule](../brand-neutrality/The_Brand_Neutrality_Rule.md) asks.
 
 ## 9. What the checks do not see
@@ -168,7 +170,7 @@ A handover that rests on no words of the user's, such as a manager's own clean-u
 - They see form and quotations. They do not see whether a task lies within the user's words: that judgment stays
   with the session. A "nothing" that is not true is a made-up statement (E1), and it stands in plain sight beside
   the task list.
-- `user_words.py` reads the three stores named above, on this machine. It compares spaces, line breaks and the
+- `user_words.py` reads the four stores named above, on this machine. It compares spaces, line breaks and the
   shape of quotation marks loosely and nothing else: a corrected typo is a different text.
 - The bridge sees a handover only when the message names its path, and holds only a session with a manager's seat.
 - `changed_paths.py` reads git trees. Ignored files are not listed, and an action outside the tree is not in it.
@@ -218,8 +220,8 @@ For a `CLAUDE.md`, an `AGENTS.md`, or the "Rules" of a handover: [`CLAUDE_md_sec
 - Every brand: P29 to P31 and E33, E34 (section 7), which `install-executor-rules.sh` installs for agy, Codex and
   Claude Code; and the required reading list of
   [The Mandatory Repo-Read Rule](../mandatory-repo-read/The_Mandatory_Repo_Read_Rule.md).
-- The linter's checks and the bridge's gate of section 7, on the macOS machine since 2026-12-07. `user_words.py`
-  and `changed_paths.py` were written and tested there, on Python 3.9. On another machine they are in force after
+- The linter's checks and the bridge's gate of section 7, on the macOS machine (tested on Python 3.9) and the WSL2
+  Linux machine (tested on Python 3.14) since 2026-12-07. On another machine they are in force after
   a pull and a run of `general/regulations/executor-regulations/install-executor-rules.sh` and
   `general/tools/agent-bridge/install-agent-bridge-tool.sh`; run the three self-tests below there first.
 - Claude Code's machine rules file `~/.claude/CLAUDE.md` is the user's: the user adds section 14 from the paste-in

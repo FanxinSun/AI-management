@@ -64,11 +64,14 @@ quotation marks are not read.
 
 It changes nothing. Exit status: 0 on a normal run (whatever was found) and when every checked
 quotation was found; 1 when --verify did not find a quotation, or --selftest fails; 2 on a usage
-error. Homes can be overridden with CLAUDE_HOME, CODEX_HOME and AGY_HOME (default
-~/.gemini/antigravity-cli).
+error. Homes can be overridden with CLAUDE_HOME, CODEX_HOME, AGY_HOME (default
+~/.gemini/antigravity-cli) and GEMINI_HOME (default ~/.gemini/tmp).
 
 What it cannot see: a prompt typed on another machine, an agent that is not listed here (find its
-store and say so), a store the user has cleared, and what the user said outside a prompt.
+store and say so), a store the user has cleared, and what the user said outside a prompt. A
+quotation from the standing rules of ~/AI-management (such as a pasted HANDOVER_RULES.md block) is
+skipped by --verify when checking another file, and still checked when --verify runs on that rule
+file itself.
 """
 import datetime
 import json
@@ -109,6 +112,16 @@ USER_SOURCE = re.compile(
 )
 # The end of a sentence between the words that name the user and a quotation: the quotation is then not theirs.
 SENTENCE_END = re.compile(r"[.!?][)\]*_`'\u2019]*\s+(?=[`*_(\[]*[A-Z])")
+# Words directly before a quotation that name a session, brand, tab or heading rather than the user's words:
+#   'agy "e2 viz planner" (2548)', 'in "the planner tab"', 'under "Beyond the user\'s words"', '(session: "x")'.
+# A colon after a brand or place ('in agy: "..."', 'in this session: "..."') still introduces the user's words.
+NON_QUOTE_BEFORE = re.compile(
+    r"(?:\b(?:Claude\s+Code|claude|agy|Antigravity|Codex|Gemini(?:\s+CLI)?)\s+"
+    r"|\b(?:in|from|into|under)\s+"
+    r"|\b(?:session|tab|window|terminal|thread)\s+"
+    r"|[(,]\s*(?:session|tab|window|terminal|thread)\s*:\s*)[`*_]*$",
+    re.IGNORECASE,
+)
 # The same, written directly after a quotation.
 SOURCE_AFTER = re.compile(r"\s*[,.;:]?\s*\((?:(?:the\s+)?user,|verbatim\b)", re.IGNORECASE)
 ELISION = re.compile(r"\[\s*(?:\.\.\.|\u2026)\s*\]|\.\.\.|\u2026")
@@ -127,7 +140,21 @@ def homes():
         "claude": Path(os.environ.get("CLAUDE_HOME") or home / ".claude"),
         "codex": Path(os.environ.get("CODEX_HOME") or home / ".codex"),
         "agy": Path(os.environ.get("AGY_HOME") or home / ".gemini" / "antigravity-cli"),
+        "gemini": Path(os.environ.get("GEMINI_HOME") or home / ".gemini" / "tmp"),
     }
+
+
+def parse_ms(ts):
+    """Epoch milliseconds from a number (seconds or milliseconds) or an ISO-8601 timestamp string."""
+    if isinstance(ts, (int, float)):
+        return int(ts * 1000) if ts < 10 ** 11 else int(ts)
+    if not isinstance(ts, str) or not ts:
+        return None
+    s = ts[:-1] + "+00:00" if ts.endswith(("Z", "z")) else ts
+    try:
+        return int(datetime.datetime.fromisoformat(s).timestamp() * 1000)
+    except ValueError:
+        return None
 
 
 def under(path, workspaces):
@@ -172,13 +199,29 @@ def kind_of(text, raw_type=None):
 
 
 def claude_prompts(h, workspaces):
-    """(ms, session id, text, raw type, note) for each prompt in Claude Code's history."""
+    """(ms, session id, text, raw type, note) for each prompt in Claude Code's history, and user-given titles."""
     root = h["claude"]
-    out = []
+    out, titles, renames = [], {}, {}
+    sess_dir = root / "sessions"
+    if sess_dir.is_dir():
+        for sf in sorted(sess_dir.glob("*.json")):
+            try:
+                rec = json.loads(sf.read_text(encoding="utf-8", errors="replace"))
+            except (OSError, ValueError):
+                continue
+            if (isinstance(rec, dict) and rec.get("sessionId") and isinstance(rec.get("name"), str)
+                    and rec.get("nameSource") == "user" and rec["name"].strip()):
+                titles[str(rec["sessionId"])] = rec["name"].strip()
     for r in jsonl(root / "history.jsonl"):
+        sid = str(r.get("sessionId") or "")
+        raw_disp = r.get("display")
+        if sid and isinstance(raw_disp, str):
+            m = RENAME.match(raw_disp)
+            if m:
+                renames[sid] = m.group(1).strip()
         if not under(r.get("project"), workspaces):
             continue
-        text = r.get("display")
+        text = raw_disp
         ts = r.get("timestamp")
         if not isinstance(text, str) or not isinstance(ts, (int, float)):
             continue
@@ -201,21 +244,77 @@ def claude_prompts(h, workspaces):
 
         text = PASTED.sub(fill, text)
         note = ("pasted text not kept in the history: " + ", ".join(missing)) if missing else ""
-        out.append((int(ts), str(r.get("sessionId") or ""), text, None, note))
-    return out, {}
+        out.append((int(ts), sid, text, None, note))
+    titles.update(renames)
+    return out, titles
 
 
 def agy_prompts(h, workspaces):
     root = h["agy"]
-    out = []
+    out, titles, renames = [], {}, {}
+    db = root / "conversation_summaries.db"
+    if db.is_file():
+        try:
+            import contextlib
+            import sqlite3
+            import urllib.parse
+            uri = "file:%s?mode=ro" % urllib.parse.quote(str(db.resolve()), safe="/:")
+            with contextlib.closing(sqlite3.connect(uri, uri=True, timeout=1.0)) as con:
+                for cid, title in con.execute("SELECT conversation_id, title FROM conversation_summaries"):
+                    if isinstance(cid, str) and cid and isinstance(title, str) and title.strip():
+                        titles[cid] = title.strip()
+        except Exception:
+            pass
     for r in jsonl(root / "history.jsonl"):
+        cid = str(r.get("conversationId") or "")
+        text = r.get("display")
+        if cid and isinstance(text, str):
+            m = RENAME.match(text)
+            if m:
+                renames[cid] = m.group(1).strip()
         if not under(r.get("workspace"), workspaces):
             continue
-        text = r.get("display")
         ts = r.get("timestamp")
         if not isinstance(text, str) or not isinstance(ts, (int, float)):
             continue
-        out.append((int(ts), str(r.get("conversationId") or ""), text, r.get("type"), ""))
+        out.append((int(ts), cid, text, r.get("type"), ""))
+    titles.update(renames)
+    return out, titles
+
+
+def gemini_prompts(h, workspaces):
+    root = h["gemini"]
+    base = root / "tmp" if (root / "tmp").is_dir() else root
+    out = []
+    if not base.is_dir():
+        return out, {}
+    for d in sorted(base.iterdir()):
+        if not d.is_dir():
+            continue
+        lj = d / "logs.json"
+        if not lj.is_file():
+            continue
+        pr = d / ".project_root"
+        try:
+            proj = pr.read_text(encoding="utf-8", errors="replace").strip() if pr.is_file() else ""
+        except OSError:
+            proj = ""
+        if not under(proj, workspaces):
+            continue
+        try:
+            rows = json.loads(lj.read_text(encoding="utf-8", errors="replace"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(rows, list):
+            continue
+        for r in rows:
+            if not isinstance(r, dict) or r.get("type") not in (None, "user"):
+                continue
+            text = r.get("message")
+            ms = parse_ms(r.get("timestamp"))
+            if not isinstance(text, str) or ms is None:
+                continue
+            out.append((ms, str(r.get("sessionId") or ""), text, None, ""))
     return out, {}
 
 
@@ -254,7 +353,12 @@ def codex_prompts(h, workspaces):
     return out, titles
 
 
-BRANDS = (("Claude Code", "claude", claude_prompts), ("agy", "agy", agy_prompts), ("Codex", "codex", codex_prompts))
+BRANDS = (
+    ("Claude Code", "claude", claude_prompts),
+    ("agy", "agy", agy_prompts),
+    ("Codex", "codex", codex_prompts),
+    ("Gemini CLI", "gemini", gemini_prompts),
+)
 
 
 def collect(workspaces):
@@ -364,7 +468,7 @@ def listing(workspaces, since, until, session, all_kinds, max_chars, tsv, out=sy
             out.write("%s: store not present on this machine (%s): not looked in.\n" % (label, root))
         else:
             out.write("%s: %d prompt(s) of these projects in its history (%s).\n" % (label, n, root))
-    out.write("Any other agent on this machine (Gemini CLI, a new tool) is not covered here.\n")
+    out.write("Any other agent on this machine (a new tool) is not covered here.\n")
     return 0
 
 
@@ -504,7 +608,8 @@ def quotations(text):
         if under_label and tops and tops[0] not in named:
             # the quotation that begins an item of a list under a line that names the user
             before = LIST_ITEM.sub("", joined[:tops[0][0]], 1).strip(" \t`*_")
-            if not before or (before.endswith(":") and len(before.split()) <= 6):
+            if ((not before or (before.endswith(":") and "(" not in before and len(before.split()) <= 6))
+                    and not NON_QUOTE_BEFORE.search(joined[:tops[0][0]])):
                 named.insert(0, tops[0])
         for at, q in named:
             line = max(n for p, n in starts if p <= at)
@@ -530,7 +635,9 @@ def named_as_users(joined, tops):
     A quotation counts when "(the user, <date>)" follows it directly, or when words that name the user
     stand before it in the same sentence. Inside a parenthesis that opened after those words it counts
     only at the parenthesis's start or after a colon: 'approved ("yes")' and '(agy:1, 16:00: "yes")' give
-    the user's words, 'instruction (typed in "the planner tab"): "..."' gives a tab's name first."""
+    the user's words, 'instruction (typed in "the planner tab"): "..."' gives a tab's name first. A quoted
+    session title or heading after a brand ('agy "alpha planner"'), place ('in "..."', 'under "Beyond ..."')
+    or '(session: "...")' is not the user's words either."""
     plain = blanked(joined, tops)
     sources = list(USER_SOURCE.finditer(plain))
     out = []
@@ -538,14 +645,16 @@ def named_as_users(joined, tops):
         if SOURCE_AFTER.match(joined[at + len(q) + 2:]):
             out.append((at, q))
             continue
-        before = [m for m in sources if m.end() <= at]
-        if not before:
+        in_sent = [m for m in sources if m.end() <= at and not SENTENCE_END.search(plain[m.end():at])]
+        if not in_sent:
             continue
-        between = plain[before[-1].end():at]
-        if SENTENCE_END.search(between):
-            continue
-        if between.count("(") > between.count(")") and not between.rstrip(" \t`*_").endswith(("(", ":")):
+        between = plain[in_sent[-1].end():at]
+        if any(plain[m.end():at].count("(") > plain[m.end():at].count(")") for m in in_sent) and not (
+                between.rstrip(" \t`*_").endswith(("(", ":"))
+        ):
             continue          # inside a parenthesis, and neither at its start nor after a colon: a name, a place
+        if NON_QUOTE_BEFORE.search(plain[in_sent[0].end():at]):
+            continue
         out.append((at, q))
     return out
 
@@ -641,6 +750,45 @@ def who_of(p):
     return p["brand"] + (' "%s"' % p["title"] if p["title"] else "")
 
 
+def standing_rule_quotes(exclude_path=None):
+    """Quotations that the standing rules (reading-list.txt) give as the user's words, excluding `exclude_path`
+    itself so verifying a rule file still checks every quotation in that rule file against the prompt histories."""
+    try:
+        excl = Path(exclude_path).resolve() if exclude_path else None
+    except OSError:
+        excl = None
+    roots = []
+    for make in (lambda: Path(__file__).resolve().parents[3], lambda: Path.home() / "AI-management"):
+        try:
+            r = make()
+            if r not in roots:
+                roots.append(r)
+        except Exception:
+            continue
+    for root in roots:
+        rl = root / "general" / "rules" / "mandatory-repo-read" / "reading-list.txt"
+        try:
+            listed = rl.read_text(encoding="utf-8").split("\n")
+        except OSError:
+            continue
+        found = []
+        for raw in listed:
+            rel = raw.strip()
+            if not rel or rel.startswith("#"):
+                continue
+            fp = root / rel.split()[-1]
+            try:
+                if excl is not None and fp.resolve() == excl:
+                    continue
+                body = fp.read_text(encoding="utf-8", errors="replace")
+                found.extend(as_written(q, True) for _, q, _, _ in quotations(body) if q)
+            except Exception:
+                continue
+        if found:
+            return [q for q in found if q]
+    return []
+
+
 def verify(files, workspaces, out=sys.stdout):
     prompts, status = collect(workspaces)
     bad = checked = 0
@@ -654,6 +802,7 @@ def verify(files, workspaces, out=sys.stdout):
             written = int(os.path.getmtime(name) * 1000) + 300_000      # five minutes of slack
         except OSError:
             written = None
+        rule_quotes = None
         for line_no, quote, st, hit, note, n in check_text(text, prompts, written):
             show = loose(quote)
             show = show if len(show) <= 90 else show[:90] + "..."
@@ -661,6 +810,13 @@ def verify(files, workspaces, out=sys.stdout):
             if st == "SHORT":
                 out.write("NOT CHECKED %s: fewer than %d words and not the whole of a prompt: \"%s\"\n" % (where, MIN_WORDS, show))
                 continue
+            if st in ("NOT_FOUND", "NOT_USERS"):
+                if rule_quotes is None:
+                    rule_quotes = standing_rule_quotes(name)
+                q_norm = as_written(quote, True)
+                if q_norm and any(q_norm in rq for rq in rule_quotes):
+                    out.write("RULE QUOTE  %s: from the standing rules (not checked here): \"%s\"\n" % (where, show))
+                    continue
             checked += 1
             more = "" if n < 2 else " (%d prompts hold these words; this is the %s)" % (
                 n, "last one before the file was written" if hit["ms"] <= (written or 0) else "first one after the file was written")
@@ -701,9 +857,14 @@ def selftest():
 
     with tempfile.TemporaryDirectory() as tmp:
         t = Path(tmp)
-        c, a, x = t / "claude", t / "agy", t / "codex"
+        c, a, x, g = t / "claude", t / "agy", t / "codex", t / "gemini"
         (c / "paste-cache").mkdir(parents=True)
         (c / "paste-cache" / "abc123.txt").write_text("pasted line one\npasted line two")
+        (c / "sessions").mkdir(parents=True)
+        (c / "sessions" / "101.json").write_text(
+            json.dumps({"pid": 101, "sessionId": "c2", "name": "alpha named", "nameSource": "user"}))
+        (c / "sessions" / "102.json").write_text(
+            json.dumps({"pid": 102, "sessionId": "c3", "name": "auto-slug", "nameSource": "derived"}))
         base = 1_800_000_000_000
         rows = [
             {"display": "/rename alpha planner", "timestamp": base + 1000, "project": ws, "sessionId": "c1", "pastedContents": {}},
@@ -720,9 +881,21 @@ def selftest():
             {"display": "Go.", "timestamp": base + 6000, "project": ws, "sessionId": "c1", "pastedContents": {}},
             {"display": "go back to this line: \"key = \"/usr/bin/tool\",\" why? must?", "timestamp": base + 7000,
              "project": ws, "sessionId": "c1", "pastedContents": {}},
+            {"display": "/model", "timestamp": base + 7100, "project": ws, "sessionId": "c2", "pastedContents": {}},
+            {"display": "/model", "timestamp": base + 7200, "project": ws, "sessionId": "c3", "pastedContents": {}},
         ]
         (c / "history.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows) + "not json\n")
         a.mkdir()
+        try:
+            import sqlite3 as _sq
+            con = _sq.connect(str(a / "conversation_summaries.db"))
+            con.execute("CREATE TABLE conversation_summaries (conversation_id TEXT, title TEXT)")
+            con.execute("INSERT INTO conversation_summaries VALUES ('a1', 'stale db title'), ('a3', 'alpha summary title')")
+            con.commit()
+            con.close()
+            has_sqlite = True
+        except Exception:
+            has_sqlite = False
         rows = [
             {"display": "/rename alpha executor", "timestamp": base + 500, "workspace": ws, "type": "slash_command"},
             {"display": "/model", "timestamp": base + 600, "workspace": ws, "conversationId": "a1", "type": "slash_command"},
@@ -734,6 +907,7 @@ def selftest():
              "workspace": ws, "conversationId": "a1"},
             {"display": "ls -la", "timestamp": base + 2700, "workspace": ws, "conversationId": "a1", "type": "shell"},
             {"display": "why do you delete here?", "timestamp": base + 2800, "workspace": ws, "conversationId": "a1"},
+            {"display": "/model", "timestamp": base + 650, "workspace": ws, "conversationId": "a3", "type": "slash_command"},
             {"display": "elsewhere", "timestamp": base + 2900, "workspace": "/work/beta", "conversationId": "a2"},
         ]
         (a / "history.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
@@ -746,6 +920,18 @@ def selftest():
         (x / "history.jsonl").write_text(
             json.dumps({"session_id": "t1", "ts": base // 1000 + 9, "text": "audit it \u201cfairly\u201d, both brands"}) + "\n"
             + json.dumps({"session_id": "t2", "ts": base // 1000 + 10, "text": "other project"}) + "\n")
+        (g / "alpha").mkdir(parents=True)
+        (g / "alpha" / ".project_root").write_text(ws + "\n")
+        g_iso = datetime.datetime.fromtimestamp((base + 9500) / 1000, tz=datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+        (g / "alpha" / "logs.json").write_text(json.dumps([
+            {"sessionId": "g1", "messageId": "0", "type": "user", "message": "check gemini store parity too", "timestamp": g_iso},
+            {"sessionId": "g1", "messageId": "1", "type": "user", "message": "/model", "timestamp": g_iso},
+        ]))
+        (g / "beta").mkdir(parents=True)
+        (g / "beta" / ".project_root").write_text("/work/beta\n")
+        (g / "beta" / "logs.json").write_text(json.dumps([
+            {"sessionId": "g2", "messageId": "0", "type": "user", "message": "gemini other project", "timestamp": g_iso},
+        ]))
         doc = [
             "# Handover",                                                                                       # 1
             "",
@@ -780,25 +966,34 @@ def selftest():
         ]
         ho = t / "handover.md"
         ho.write_text("\n".join(doc) + "\n")
-        old = {k: os.environ.get(k) for k in ("CLAUDE_HOME", "AGY_HOME", "CODEX_HOME")}
-        os.environ.update(CLAUDE_HOME=str(c), AGY_HOME=str(a), CODEX_HOME=str(x))
+        old = {k: os.environ.get(k) for k in ("CLAUDE_HOME", "AGY_HOME", "CODEX_HOME", "GEMINI_HOME")}
+        os.environ.update(CLAUDE_HOME=str(c), AGY_HOME=str(a), CODEX_HOME=str(x), GEMINI_HOME=str(g))
         try:
             prompts, status = collect([ws])
             by = {}
             for p in prompts:
                 by[p["kind"]] = by.get(p["kind"], 0) + 1
-            check("kinds", by == {"user": 6, "command": 1, "user+bridge": 1, "bridge": 1, "slash": 4, "shell": 1}, by)
-            check("sibling folder left out", not any(p["text"] in ("a prompt of another project", "elsewhere", "other project")
+            check("kinds", by == {"user": 7, "command": 1, "user+bridge": 1, "bridge": 1, "slash": 8, "shell": 1}, by)
+            check("sibling folder left out", not any(p["text"] in ("a prompt of another project", "elsewhere",
+                                                                   "other project", "gemini other project")
                                                      for p in prompts))
             pasted = [p for p in prompts if "look at this" in p["text"]]
             check("pasted text filled in from the cache",
                   bool(pasted) and "pasted line one\npasted line two" in pasted[0]["text"]
                   and "[Pasted text #2 +9 lines]" in pasted[0]["text"] and "#2" in pasted[0]["note"], pasted)
-            check("titles", {(p["brand"], p["title"]) for p in prompts if p["session"]}
-                  == {("Claude Code", "alpha planner"), ("agy", "alpha executor"), ("Codex", "alpha audit")},
-                  {(p["brand"], p["title"]) for p in prompts})
+            want_titles = {
+                ("Claude Code", "alpha planner"), ("Claude Code", "alpha named"), ("Claude Code", ""),
+                ("agy", "alpha executor"), ("agy", "alpha summary title" if has_sqlite else ""),
+                ("Codex", "alpha audit"), ("Gemini CLI", ""),
+            }
+            check("titles (including Claude sessions/*.json user name, agy conversation_summaries.db and /rename override)",
+                  {(p["brand"], p["title"]) for p in prompts if p["session"]} == want_titles,
+                  {(p["brand"], p["title"]) for p in prompts if p["session"]})
             check("time order", [p["ms"] for p in prompts] == sorted(p["ms"] for p in prompts))
             check("codex seconds read as seconds", any(p["brand"] == "Codex" and p["ms"] == base + 9000 for p in prompts))
+            check("gemini ISO-8601 Z timestamp read as ms",
+                  any(p["brand"] == "Gemini CLI" and p["ms"] == base + 9500 and "gemini store parity" in p["text"]
+                      for p in prompts))
             split = [p for p in prompts if p["kind"] == "user+bridge"][0]
             check("a prompt with a bridge message inside: the two parts", split["mine"] == "for post proces"
                   and split["theirs"].startswith("[from agy:2] FYI"), (split["mine"], split["theirs"]))
@@ -808,14 +1003,15 @@ def selftest():
             text = "".join(buf)
             check("listing: the user's words, whole",
                   "    keep the old versions exactly, change nothing else\n" in text
-                  and "    packages back, nothing more\n" in text and "    why do you delete here?\n" in text, text)
+                  and "    packages back, nothing more\n" in text and "    why do you delete here?\n" in text
+                  and "    check gemini store parity too\n" in text, text)
             check("listing: a bridge message and a bare command are left out",
                   "all checks passed" not in text and "/model" not in text and "ls -la" not in text
-                  and "1 bridge message(s) from other sessions" in text and "4 bare slash command(s)" in text, text)
+                  and "1 bridge message(s) from other sessions" in text and "8 bare slash command(s)" in text, text)
             check("listing: a prompt with a bridge message inside it is printed and marked",
                   "for post proces[from agy:2]" in text and "[user+bridge]" in text, text)
-            check("listing: one line per brand", "Claude Code: 6 prompt(s)" in text and "agy: 7 prompt(s)" in text
-                  and "Codex: 1 prompt(s)" in text, text)
+            check("listing: one line per brand", "Claude Code: 8 prompt(s)" in text and "agy: 8 prompt(s)" in text
+                  and "Codex: 1 prompt(s)" in text and "Gemini CLI: 2 prompt(s)" in text, text)
             buf = Buf()
             listing([ws], base + 2700, base + 2900, "", True, 10, False, out=buf)
             text = "".join(buf)
@@ -885,12 +1081,21 @@ def selftest():
                 "This is not the user's words: \"a sentence of the planner's own\".",                         # 30
                 "",
                 "It gives no quotation as the user's words. `ERROR [X]`: no line begins \"Beyond the label of it\".",  # 32 next sentence
+                "",
+                "**The user's words** (copied verbatim via `user_words.py`, `agy \"alpha planner session\" (a1)`):",  # 34 session title, not user words
+                "- `2027-01-15`: `\"why do you delete here?\"`",                                              # 35 found
+                "- Plain-text user instructions in agy \"alpha planner session\" (2027-01-15): \"check gemini store parity too\"",  # 36 found
+                "- The user said in Claude Code \"alpha committee two\": \"why do you delete here?\"",        # 37 found
+                "- **The user's words** (session: \"alpha planner session\", 2027-01-15): \"why do you delete here?\"",  # 38 found
+                "- Plain-text user instructions in this session: \"why do you delete here?\"",                # 39 found ('in this session:' introduces quote)
+                "- P29 (the user's words at its head, and under \"Beyond the user's words\" what the order adds).",  # 40 heading after 'under', not user words
             ]) + "\n")
             got = {}
             for line_no, quote, st, hit, note, n in check_text(forms.read_text(), prompts):
                 got.setdefault(line_no, []).append(st)
             want = {3: ["FOUND"], 4: ["WHOLE"], 5: ["NOT_FOUND"], 8: ["FOUND"], 9: ["FOUND"], 10: ["WHOLE"],
-                    11: ["FOUND"], 12: ["FOUND"], 17: ["FOUND"], 18: ["NOT_FOUND"], 22: ["WHOLE"], 23: ["FOUND"]}
+                    11: ["FOUND"], 12: ["FOUND"], 17: ["FOUND"], 18: ["NOT_FOUND"], 22: ["WHOLE"], 23: ["FOUND"],
+                    35: ["FOUND"], 36: ["FOUND"], 37: ["FOUND"], 38: ["FOUND"], 39: ["FOUND"]}
             for line_no in sorted(set(got) | set(want)):
                 check("verify: forms, line %d" % line_no, got.get(line_no) == want.get(line_no),
                       "expected %r, got %r" % (want.get(line_no), got.get(line_no)))
@@ -923,6 +1128,16 @@ def selftest():
             check("verify --project: another project's prompt is not found", verify([str(other)], [ws], out=buf) == 1, "".join(buf))
             buf = Buf()
             check("verify without --project: every project is looked in", verify([str(other)], None, out=buf) == 0, "".join(buf))
+            rqs = [q for q in standing_rule_quotes() if len(q.split()) >= 5]
+            if rqs:
+                pasted_ho = t / "pasted_rules_ho.md"
+                pasted_ho.write_text(
+                    "The user's words: \"why do you delete here?\"\n\n"
+                    "22. **E22.** Build it yourself (the user, 2026-11-27: \"%s\").\n" % rqs[0]
+                )
+                buf = Buf()
+                check("verify: a pasted standing-rule quote in a handover is exempted",
+                      verify([str(pasted_ho)], [ws], out=buf) == 0 and "RULE QUOTE" in "".join(buf), "".join(buf))
             none, _ = collect(["/work/zzz"])
             check("a project nobody used reads zero", none == [])
         finally:
@@ -954,7 +1169,7 @@ def selftest():
     check("when(): a bare day as --until is its end", when("2027-01-15", end=True) - when("2027-01-15") == 86_400_000)
     for line in bad:
         print("SELFTEST FAIL: " + line)
-    print("selftest: %s" % ("FAILED" if bad else "ok (3 brands, kinds, pasted text, listing, quotations, --verify)"))
+    print("selftest: %s" % ("FAILED" if bad else "ok (4 brands, titles, kinds, pasted text, listing, quotations, --verify)"))
     return 1 if bad else 0
 
 

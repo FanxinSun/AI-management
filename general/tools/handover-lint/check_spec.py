@@ -882,7 +882,7 @@ USER_CLAIM_RE = re.compile(
     r"\b(?:rulings?|approvals?|confirmations?|decisions?|instructions?|orders?|directives?)\b"
     r"|\buser\s+(?:has\s+)?(?:confirmed|approved|ruled|decided|agreed|authori[sz]ed)\b"
 )
-USER_STORE_ENV = ("CLAUDE_HOME", "AGY_HOME", "CODEX_HOME")
+USER_STORE_ENV = ("CLAUDE_HOME", "AGY_HOME", "CODEX_HOME", "GEMINI_HOME")
 USER_WORDS_REL = "general/rules/user-words/user_words.py"
 # The codes that `handover-lint: allow` does not waive (USER_WORDS_NONE comes from the same check as
 # USER_WORDS_MISSING); USER_CLAIM_UNQUOTED and BEYOND_HANDOVER_MISSING go through the allow marker.
@@ -1682,6 +1682,16 @@ def user_words_selftest(check) -> None:
             got = found("HANDOVER_good.md", good_text)
             check("user words: a handover with the user's words (in the history) and the Beyond section: no finding",
                   got == [], repr(got))
+            stamped = write(
+                "HANDOVER_stamped.md",
+                "# Handover\n\n**The user's words** (copied verbatim via `user_words.py`, `agy \"alpha planner two\" (a1)`):\n"
+                "- `2026-12-01 10:00`: `\"" + typed + "\"`\n\n" + beyond,
+            )
+            check("user words: a quoted 3-word session title in the attribution header does not trigger USER_QUOTE_NOT_FOUND "
+                  "or block the handover gate",
+                  [f.code for f in lint_path(stamped) if f.code in USER_WORDS_CODES] == []
+                  and handover_gate("Carry out %s." % stamped) == (0, []),
+                  repr([lint_path(stamped), handover_gate("Carry out %s." % stamped)]))
             got = found("HANDOVER_nosection.md", "# Handover\n\n" + words + "\nAdd the two packages back.\n")
             got_allow = found("HANDOVER_nosection_allow.md",
                               "# Handover <!-- handover-lint: allow -->\n\n" + words + "\nAdd the two packages back.\n")
