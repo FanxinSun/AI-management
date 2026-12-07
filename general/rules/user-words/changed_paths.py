@@ -209,11 +209,30 @@ def differences(top, sha):
     return changes
 
 
-def history(top):
-    """Every path that any commit on any ref ever touched; None when that could not be read."""
+def history(top, sha=None):
+    """Every path that any commit at or before `sha` (or on another ref not descended from `sha`) ever touched;
+    None when that could not be read."""
+    revs = ["--all"]
+    if sha:
+        try:
+            rc_d, out_d, _ = git(top, "rev-list", "--ancestry-path", "%s.." % sha, "--all", "HEAD",
+                                 timeout=HISTORY_TIMEOUT)
+            rc_h, out_h, _ = git(top, "rev-parse", "--verify", "--quiet", "HEAD^{commit}", timeout=HISTORY_TIMEOUT)
+            head = text_of(out_h).strip() if not rc_h else ""
+            after = {c for c in text_of(out_d).split("\n") if c} if not rc_d else set()
+            if head and head != sha:
+                after.add(head)
+            if after:
+                rc_r, out_r, _ = git(top, "rev-list", "--no-walk", "--all", timeout=HISTORY_TIMEOUT)
+                if rc_r:
+                    return None
+                tips = [c for c in text_of(out_r).split("\n") if c and c not in after]
+                revs = sorted(set(tips) | {sha})
+        except subprocess.TimeoutExpired:
+            return None
     try:
-        rc, out, err = git(top, "log", "--all", "--no-show-signature", "--root", "--pretty=format:",
-                           "--name-only", "-z", timeout=HISTORY_TIMEOUT)
+        rc, out, err = git(top, "log", *(revs + ["--no-show-signature", "--root", "--pretty=format:",
+                           "--name-only", "-z", "--"]), timeout=HISTORY_TIMEOUT)
     except subprocess.TimeoutExpired:
         return None
     if rc:
@@ -355,7 +374,7 @@ def run(repo, rev, files, show_all, tsv):
             raise Problem("cannot read %s: %s" % (name, exc))
     changes = differences(top, sha)
     if any(c["status"] in NOTED for c in changes):
-        annotate(changes, history(top))
+        annotate(changes, history(top, sha))
     rows = rows_of(changes, collapse=not (show_all or tsv))
     if tsv:
         for c in changes:
@@ -626,6 +645,22 @@ def selftest():
             rc, out, err = tool(clean, "--base", "HEAD~1")
             check("clean: a committed deletion shows against the commit before it",
                   rc == 0 and "  deleted     few/g00.txt" in out.split("\n") and "1 path(s): 1 deleted." in out, out)
+            # Committed additions on top of --base (with an annotated tag on HEAD): new files stay 'never in history',
+            # while a re-added path from an earlier ancestor stays 'was in history before'.
+            committed = new_repo(tmp, "committed")
+            put(committed, "ancient.txt", "existed in c1\n")
+            put(committed, "keep.txt", "kept\n")
+            commit(committed, "c1")
+            g(committed, "rm", "-q", "ancient.txt")
+            commit(committed, "c2-accepted-base")
+            put(committed, "ancient.txt", "brought back in c3\n")
+            put(committed, "brand_new.txt", "never existed at or before c2\n")
+            commit(committed, "c3-work")
+            g(committed, "tag", "-a", "-m", "work tag", "v-work")
+            rc, out, err = tool(committed, "--base", "HEAD~1")
+            check("committed additions since --base: brand_new is never in history, ancient was in history before",
+                  rc == 0 and "  added       brand_new.txt  never in this repository's history" in out.split("\n")
+                  and "  added       ancient.txt  was in this repository's history before" in out.split("\n"), out)
             for i in range(11):
                 put(clean, "few/g%02d.txt" % i, "few %d, again\n" % i)
             rc, out, err = tool(clean)

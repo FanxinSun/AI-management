@@ -82,7 +82,7 @@ word inside a commit message, a heredoc or an order to another session is not a 
 - installs: `pip install`, `uv pip|sync`, `conda install|create`, `apt install`, `brew install`;
 - background and detached jobs: a trailing `&`, `nohup`, `setsid`, `screen -d`, `tmux new-session`; in Claude Code
   also `run_in_background`, and a `timeout` above the default 120 s on anything but `git`, `gh`, the bridge,
-  `seat-lock`, `check_spec.py` and `ack-rules.sh`.
+  `seat-lock`, `check_spec.py`, `user_words.py`, `changed_paths.py` and `ack-rules.sh`.
 
 Reading, git, the bridge, the linters, `--version`, `--help` and `-n` pass. So does the writing of plans, orders and
 verdicts. **A hybrid (`+Dirty`) keeps its on-topic jobs:** this lock does not apply to it; Lock 3 does.
