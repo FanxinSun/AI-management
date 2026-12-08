@@ -293,6 +293,17 @@ rows = [{"type": "USER_INPUT", "content": "run them"},
 eq("the proof pairs each command with its own result", ns["results"](rows), [("echo a", "r1"), ("whoami", "r2")])
 eq("the proof checks agy's own deny rule", "command(hostname)" in prove, True)
 
+# ---- section 3: phantom timer stop guard ----
+eq("phantom timer blocks executor claim without timer",
+   bool(E.phantom_timer_reason("agy", E.Named(1, "agy", "vessel-remote-route-runner"), "scheduled a 45s check.", False, False)),
+   True)
+eq("phantom timer allows when real timer/bg task exists",
+   E.phantom_timer_reason("agy", E.Named(1, "agy", "vessel-remote-route-runner"), "scheduled a 45s check.", True, False),
+   None)
+eq("phantom timer allows manager",
+   E.phantom_timer_reason("agy", E.Named(1, "agy", "Zindi vessel Committee"), "scheduled a 45s check.", False, True),
+   None)
+
 print("%d claims checked, %d do not hold" % (count[0], len(bad)))
 for b in bad:
     print("  " + b)

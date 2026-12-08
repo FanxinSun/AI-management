@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+# WSL2 wrapper for chrome_ai_watch.mjs (runs on Windows node.exe with </dev/null).
+# Converts WSL /mnt/<drive>/... paths on --status-file and --until-file to Windows paths.
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
+NODE_EXE="${CHROME_AI_NODE_EXE:-/mnt/c/Program Files/nodejs/node.exe}"
+CMD_EXE="/mnt/c/WINDOWS/System32/cmd.exe"
+
+if [[ ! -x "$NODE_EXE" ]]; then
+  echo "chrome-ai-watch: Windows node.exe not found at $NODE_EXE" >&2
+  exit 1
+fi
+
+if [[ -n "${CHROME_AI_WIN_USER:-}" ]]; then
+  WIN_USER="$CHROME_AI_WIN_USER"
+elif [[ -x "$CMD_EXE" ]]; then
+  WIN_USER="$( (cd /mnt/c && "$CMD_EXE" /d /c "echo %USERNAME%" </dev/null 2>/dev/null) | tr -d '\r\n' || true)"
+  [[ -z "$WIN_USER" || "$WIN_USER" == "%USERNAME%" ]] && WIN_USER="ROG"
+else
+  WIN_USER="ROG"
+fi
+
+LOCAL_MJS="/mnt/c/Users/${WIN_USER}/AppData/Local/chrome-remote-control/chrome_ai_watch.mjs"
+if [[ -f "$LOCAL_MJS" ]]; then
+  MJS_WIN="$(wslpath -w "$LOCAL_MJS")"
+else
+  MJS_WIN="$(wslpath -w "$SCRIPT_DIR/chrome_ai_watch.mjs")"
+fi
+
+to_win_path() {
+  local p="$1"
+  if [[ "$p" == /* ]]; then
+    wslpath -w "$p"
+  else
+    printf '%s' "$p"
+  fi
+}
+
+args=()
+while (($#)); do
+  case "$1" in
+    --status-file|--until-file)
+      [[ $# -ge 2 ]] || { echo "missing value for $1" >&2; exit 2; }
+      args+=("$1" "$(to_win_path "$2")")
+      shift 2
+      ;;
+    *)
+      args+=("$1")
+      shift
+      ;;
+  esac
+done
+
+exec "$NODE_EXE" "$MJS_WIN" "${args[@]}" </dev/null

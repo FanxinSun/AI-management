@@ -98,6 +98,10 @@ once, or says why it has none. Two reminders hold this, each given once, on orde
   comes first. An order that is not from today is named with its date.
 - A manager that is about to stop while executors have reported and have no order since is kept going once, with
   their names. An executor whose state reads as working is left out.
+- **No phantom timer (2026-12-08):** a non-manager session that ends a turn writing that it scheduled a timer,
+  check or poll (or is waiting for a job while idle with no active timer or background task) without actually
+  calling its timer tool (`schedule` / `ScheduleWakeup` / `CronCreate` / `sleep`) or starting a background task
+  is kept going once to start the timer or `~/.local/bin/chrome-ai-watch` first (E32).
 
 ## 4. Lock 3: no timer on the manager
 

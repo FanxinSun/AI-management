@@ -1141,6 +1141,174 @@ def from_bridge(text):
 
 _NOT_TYPED = ("<", "# AGENTS.md", "Stop hook feedback", "Caveat:", "[Request interrupted")
 
+# Phantom timer / wait claims (2026-12-08): non-manager sessions claiming they scheduled a timer or are
+# actively waiting/polling without actually calling a timer tool or starting a background task.
+_PHANTOM_TIMER_RE = re.compile(
+    r"\b(?:scheduled|scheduling|set|setting)\s+(?:a\s+|an\s+)?"
+    r"(?:\d+\s*(?:s|sec|secs|second|seconds|m|min|mins|minute|minutes)\s+)?"
+    r"(?:check|probe|poll|wakeup|wake-up|timer|reminder)\b"
+    r"|\b(?:waiting|wait)\s+\d+\s*(?:s|sec|secs|second|seconds|m|min|mins|minute|minutes)\b"
+    r"|\b(?:probe|probing|poll|polling|check|checking|re-?check|re-?checking)\s+"
+    r"(?:every|in|after)\s+\d+\s*(?:s|sec|secs|second|seconds|m|min|mins|minute|minutes)\b",
+    re.IGNORECASE,
+)
+_PHANTOM_WAIT_IDLE_RE = re.compile(
+    r"\b(?:waiting\s+for\s+(?:connection|upload|completion|progress|output|cell|training|runtime|"
+    r"allocation|finish|status)|polling\s+(?:every|for)|watching\s+for)\b",
+    re.IGNORECASE,
+)
+_USER_WAIT_EXEMPT_RE = re.compile(
+    r"\bwaiting\s+(?:for|on)\s+(?:the\s+|your\s+)?(?:user|owner|manager|committee|approval|"
+    r"confirmation|reply|input|decision|answer|go-ahead)\b",
+    re.IGNORECASE,
+)
+
+
+def _turn_rows_agy(path):
+    """(last_assistant_text, has_timer_or_bg) for the current turn of an agy transcript.jsonl."""
+    if not path or not os.path.isfile(path):
+        return "", False
+    turn = []
+    for line in _tail_lines(path):
+        if not line.strip():
+            continue
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(row, dict):
+            continue
+        rtype = row.get("type")
+        if rtype in ("USER_INPUT", "SYSTEM_MESSAGE"):
+            turn = []
+            continue
+        turn.append(row)
+    last_text = ""
+    has_timer_or_bg = False
+    for row in turn:
+        rtype = row.get("type")
+        if rtype == "PLANNER_RESPONSE":
+            c = row.get("content")
+            if isinstance(c, str) and c.strip():
+                last_text = c.strip()
+            for tc in (row.get("tool_calls") or []):
+                if isinstance(tc, dict) and tc.get("name") == "schedule":
+                    has_timer_or_bg = True
+        elif rtype == "GENERIC":
+            if row.get("status") == "RUNNING" or "Tool is running as a background task" in str(row.get("content") or ""):
+                has_timer_or_bg = True
+    return last_text, has_timer_or_bg
+
+
+def _turn_rows_claude(path):
+    """(last_assistant_text, has_timer_or_bg) for the current turn of a Claude Code transcript."""
+    if not path or not os.path.isfile(path):
+        return "", False
+    turn = []
+    for line in _tail_lines(path):
+        if not line.strip():
+            continue
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(row, dict) or row.get("isSidechain") or row.get("isMeta"):
+            continue
+        if row.get("type") == "user":
+            content = (row.get("message") or {}).get("content")
+            if isinstance(content, list) and any(isinstance(c, dict) and c.get("type") == "tool_result" for c in content):
+                continue
+            turn = []
+            continue
+        turn.append(row)
+    last_text = ""
+    has_timer_or_bg = False
+    for row in turn:
+        if row.get("type") != "assistant":
+            continue
+        content = (row.get("message") or {}).get("content")
+        if isinstance(content, str) and content.strip():
+            last_text = content.strip()
+        elif isinstance(content, list):
+            texts = [str(c.get("text", "")) for c in content if isinstance(c, dict) and c.get("type") == "text"]
+            joined = "\n".join(t for t in texts if t.strip()).strip()
+            if joined:
+                last_text = joined
+            for c in content:
+                if not isinstance(c, dict) or c.get("type") != "tool_use":
+                    continue
+                nm = c.get("name")
+                ti = c.get("input") if isinstance(c.get("input"), dict) else {}
+                if nm in ("ScheduleWakeup", "CronCreate", "Monitor") or (nm == "Bash" and ti.get("run_in_background") is True):
+                    has_timer_or_bg = True
+    return last_text, has_timer_or_bg
+
+
+def _turn_rows_codex(thread):
+    """(last_assistant_text, has_timer_or_bg) for the current turn of a Codex rollout."""
+    if not thread:
+        return "", False
+    paths = glob.glob(os.path.join(CODEX_HOME, "sessions", "*", "*", "*", "rollout-*-%s.jsonl" % thread))
+    for path in sorted(paths, reverse=True):
+        turn = []
+        for line in _tail_lines(path):
+            if not line.strip():
+                continue
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue
+            p = row.get("payload") if isinstance(row, dict) else None
+            if isinstance(p, dict) and p.get("type") == "message" and p.get("role") == "user":
+                turn = []
+                continue
+            turn.append(row)
+        last_text = ""
+        has_timer_or_bg = False
+        for row in turn:
+            p = row.get("payload") if isinstance(row, dict) else None
+            if not isinstance(p, dict):
+                continue
+            if p.get("type") == "message" and p.get("role") == "assistant":
+                texts = [str(c.get("text", "")) for c in (p.get("content") or [])
+                         if isinstance(c, dict) and c.get("type") in ("output_text", "text")]
+                joined = "\n".join(t for t in texts if t.strip()).strip()
+                if joined:
+                    last_text = joined
+            elif p.get("type") in ("function_call", "custom_tool_call"):
+                nm = str(p.get("name") or "").lower()
+                if nm == "sleep" or nm.endswith(".sleep"):
+                    has_timer_or_bg = True
+        return last_text, has_timer_or_bg
+    return "", False
+
+
+def phantom_timer_reason(brand, me, turn_text, has_timer_or_bg, fully_idle=None):
+    """Refusal/continue reason when a non-manager claims a timer or wait without scheduling one, else None."""
+    if getattr(me, "seat", None) == "manager" or has_timer_or_bg or not turn_text:
+        return None
+    m = _PHANTOM_TIMER_RE.search(turn_text)
+    if not m and fully_idle is True:
+        for sent in re.split(r"[.!?\n]+", turn_text):
+            if _USER_WAIT_EXEMPT_RE.search(sent):
+                continue
+            wm = _PHANTOM_WAIT_IDLE_RE.search(sent)
+            if wm:
+                m = wm
+                break
+    if not m:
+        return None
+    matched = re.sub(r"\s+", " ", m.group(0)).strip()
+    if brand == "agy":
+        how = "call schedule(DurationSeconds=..., Prompt=...) or run ~/.local/bin/chrome-ai-watch in a background run_command"
+    elif brand == "claude":
+        how = "call ScheduleWakeup / CronCreate or run a background Bash task (e.g. ~/.local/bin/chrome-ai-watch)"
+    else:
+        how = "call the sleep tool or run a watcher (e.g. ~/.local/bin/chrome-ai-watch)"
+    return ("Seat lock, no phantom timer (2026-12-08; E32): your reply wrote %r, but no timer or background "
+            "task is running from this turn. Do not end your turn silently: %s before stopping. Full text: %s"
+            % (matched, how, RULE_DOC))
+
 
 def claude_last_input(path):
     """The last text typed into a Claude Code session (a bridge message is typed text too), or None."""
@@ -1256,7 +1424,13 @@ def hook_claude(mode, data, me=None):
     elif mode == "stop":
         if data.get("stop_hook_active"):
             return None
-        reason = stop_reason(me, last_input=claude_last_input(data.get("transcript_path")))
+        tp = data.get("transcript_path")
+        turn_text, has_timer_or_bg = _turn_rows_claude(tp)
+        reason = phantom_timer_reason("claude", me, turn_text, has_timer_or_bg)
+        if reason:
+            log_decision("claude", me.pid, me.name, "stop-phantom-timer", reason[:160])
+            return {"decision": "block", "reason": reason}
+        reason = stop_reason(me, last_input=claude_last_input(tp))
         if reason:
             log_decision("claude", me.pid, me.name, "stop", reason[:160])
             return {"decision": "block", "reason": reason}
@@ -1281,6 +1455,16 @@ def hook_agy(mode, data, me=None):
     elif mode == "stop":
         if data.get("continuationActive") or data.get("terminationReason", "NO_TOOL_CALL") != "NO_TOOL_CALL":
             return None
+        tp = data.get("transcriptPath")
+        if not tp and getattr(me, "conv", ""):
+            cand = os.path.join(AGY_HOME, "brain", me.conv, ".system_generated", "logs", "transcript.jsonl")
+            if os.path.isfile(cand):
+                tp = cand
+        turn_text, has_timer_or_bg = _turn_rows_agy(tp)
+        reason = phantom_timer_reason("agy", me, turn_text, has_timer_or_bg, fully_idle=data.get("fullyIdle"))
+        if reason:
+            log_decision("agy", me.pid, me.name, "stop-phantom-timer", reason[:160])
+            return {"decision": "continue", "reason": reason}
         last = data.get("lastUserInput")
         reason = stop_reason(me, last_input=last if isinstance(last, str) and last.strip() else None)
         if reason:
@@ -1309,7 +1493,13 @@ def hook_codex(data, me=None):
     else:
         if data.get("stop_hook_active"):
             return None
-        reason = stop_reason(me, last_input=codex_last_input(getattr(me, "conv", "")))
+        thread = getattr(me, "conv", "")
+        turn_text, has_timer_or_bg = _turn_rows_codex(thread)
+        reason = phantom_timer_reason("codex", me, turn_text, has_timer_or_bg)
+        if reason:
+            log_decision("codex", me.pid, me.name, "stop-phantom-timer", reason[:160])
+            return {"decision": "block", "reason": reason}
+        reason = stop_reason(me, last_input=codex_last_input(thread))
         if reason:
             log_decision("codex", me.pid, me.name, "stop", reason[:160])
             return {"decision": "block", "reason": reason}
@@ -1969,6 +2159,72 @@ def selftest():
         deny = hook_codex({"hook_event_name": "PreToolUse", "tool_name": "sleep", "tool_input": {"duration_ms": 600000}}, me=Fake(5, "codex", "CTO"))
         eq("hook codex deny", (deny or {}).get("hookSpecificOutput", {}).get("permissionDecision"), "deny")
         eq("hook codex other event", hook_codex({"hook_event_name": "SessionStart"}, me=Fake(5, "codex", "CTO")), None)
+
+        # Phantom timer / wait Stop guard (all 5 real runner failure texts + negative checks)
+        runner = Fake(25880, "agy", "vessel-remote-route-runner")
+        for sample in (
+            "Upload of zindi_v12_colab.tar.gz is in progress (5% done). Waiting 60s to check progress.",
+            "Cell [3] is Executing (3m 9s) on A100 (Python 3). Scheduled a 180s check.",
+            "Cell [3] is Executing (8m 4s) on A100 (Python 3); scheduled a 45s check.",
+            "NVIDIA L4 started files.upload() (UPLOAD_TRIGGERED: true). Scheduled a 60s check.",
+            "Tesla T4 is at 91% done. Scheduled a 90s wakeup to launch Model 1 + Model 2.",
+        ):
+            atp = os.path.join(tmp, "agy_phantom.jsonl")
+            with open(atp, "w") as f:
+                f.write(json.dumps({"type": "USER_INPUT", "content": "go"}) + "\n"
+                        + json.dumps({"type": "PLANNER_RESPONSE", "content": sample, "tool_calls": []}) + "\n")
+            res = hook_agy("stop", {"terminationReason": "NO_TOOL_CALL", "continuationActive": False,
+                                    "transcriptPath": atp, "fullyIdle": False}, me=runner)
+            eq("phantom timer agy blocks %r" % sample[:32], (res or {}).get("decision"), "continue")
+        # fullyIdle=True catches "waiting for connection status" without explicit seconds
+        atp_idle = os.path.join(tmp, "agy_idle_wait.jsonl")
+        with open(atp_idle, "w") as f:
+            f.write(json.dumps({"type": "USER_INPUT", "content": "go"}) + "\n"
+                    + json.dumps({"type": "PLANNER_RESPONSE", "content": "Clicked Connect in chrome-ai; waiting for connection status.", "tool_calls": []}) + "\n")
+        eq("phantom wait fullyIdle=True blocks",
+           (hook_agy("stop", {"terminationReason": "NO_TOOL_CALL", "continuationActive": False,
+                              "transcriptPath": atp_idle, "fullyIdle": True}, me=runner) or {}).get("decision"),
+           "continue")
+        # Negative: waiting for user approval is exempt even when fullyIdle=True
+        with open(atp_idle, "w") as f:
+            f.write(json.dumps({"type": "USER_INPUT", "content": "go"}) + "\n"
+                    + json.dumps({"type": "PLANNER_RESPONSE", "content": "Ready to upload; waiting for user approval.", "tool_calls": []}) + "\n")
+        eq("phantom wait exempts user approval",
+           hook_agy("stop", {"terminationReason": "NO_TOOL_CALL", "continuationActive": False,
+                             "transcriptPath": atp_idle, "fullyIdle": True}, me=runner),
+           None)
+        # Negative: real schedule() call or RUNNING background task passes
+        with open(atp_idle, "w") as f:
+            f.write(json.dumps({"type": "USER_INPUT", "content": "go"}) + "\n"
+                    + json.dumps({"type": "PLANNER_RESPONSE", "content": "Scheduled a 45s check.",
+                                  "tool_calls": [{"name": "schedule", "args": {"DurationSeconds": 45}}]}) + "\n")
+        eq("phantom timer passes with real schedule",
+           hook_agy("stop", {"terminationReason": "NO_TOOL_CALL", "continuationActive": False,
+                             "transcriptPath": atp_idle, "fullyIdle": False}, me=runner),
+           None)
+        with open(atp_idle, "w") as f:
+            f.write(json.dumps({"type": "USER_INPUT", "content": "go"}) + "\n"
+                    + json.dumps({"type": "GENERIC", "status": "RUNNING", "content": "Tool is running as a background task"}) + "\n"
+                    + json.dumps({"type": "PLANNER_RESPONSE", "content": "Polling every 30s; waiting for completion.", "tool_calls": []}) + "\n")
+        eq("phantom timer passes with RUNNING task",
+           hook_agy("stop", {"terminationReason": "NO_TOOL_CALL", "continuationActive": False,
+                             "transcriptPath": atp_idle, "fullyIdle": False}, me=runner),
+           None)
+        # Negative: manager seat & continuationActive=True pass
+        eq("phantom timer ignores manager",
+           phantom_timer_reason("agy", Fake(1, "agy", "e1 Committee"), "Scheduled a 45s check.", False, True), None)
+        eq("phantom timer ignores continuationActive",
+           hook_agy("stop", {"terminationReason": "NO_TOOL_CALL", "continuationActive": True,
+                             "transcriptPath": atp, "fullyIdle": True}, me=runner), None)
+        # Claude Code phantom timer stop block
+        ctp = os.path.join(tmp, "claude_phantom.jsonl")
+        with open(ctp, "w") as f:
+            f.write(json.dumps({"type": "user", "message": {"content": "go"}}) + "\n"
+                    + json.dumps({"type": "assistant", "message": {"content": [{"type": "text", "text": "Scheduled a 60s check."}]}}) + "\n")
+        eq("phantom timer claude blocks",
+           (hook_claude("stop", {"transcript_path": ctp, "stop_hook_active": False}, me=Fake(200, "claude", "e1 executor")) or {}).get("decision"),
+           "block")
+
         eq("once", (once("k", "a"), once("k", "a"), once("k", "b"), once("k2", "a")), (True, False, True, True))
         log_decision("claude", 1, "n", "deny x", "why")
         eq("decision log written", os.path.getsize(os.path.join(STATE_DIR, "decisions.log")) > 0, True)

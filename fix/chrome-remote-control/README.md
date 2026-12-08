@@ -51,3 +51,19 @@ When any AI agent needs Chrome remote control on this machine:
 # Example: fetch CDP version from Windows PowerShell without hanging stdin
 powershell.exe -NoProfile -NonInteractive -Command "(Invoke-WebRequest -UseBasicParsing -Uri 'http://127.0.0.1:9223/json/version' -TimeoutSec 2).Content" </dev/null
 ```
+
+## Zero-Gap CDP Watcher (`chrome-ai-watch`)
+
+Instead of hand-chaining LLM `schedule` turns or writing ad-hoc `.mjs` scripts, run `~/.local/bin/chrome-ai-watch` as a background command (`</dev/null` is handled automatically):
+
+```bash
+# One-shot JSON inspection of the matching Colab tab + outputframe.html iframes
+~/.local/bin/chrome-ai-watch --once
+
+# Continuous 30s wall-clock watch (with keepalive + atomic status JSON) until a download file stabilizes or runtime disconnects
+~/.local/bin/chrome-ai-watch --interval 30 --until-file /mnt/c/Users/ROG/Downloads/outputs.tar.gz --fail-on-disconnect --status-file /mnt/d/project/watch.json
+```
+
+Supported flags: `--port N`, `--target-id ID`, `--url-match SUBSTR`, `--interval SEC` (default `30`, min `5`), `--max-seconds SEC` (exit `124`), `--once`, `--status-file PATH`, `--keep-awake` / `--no-keep-awake`, `--until-file PATH`, `--until-upload-done`, `--until-text REGEX`, `--until-idle`, `--fail-on-disconnect` (exit `3`), and `--selftest`.
+
+- **Windows Node 24 `UV_HANDLE_CLOSING` (`exit 9`) pitfall:** Calling `ws.close()` on Node 24's built-in `WebSocket` immediately before `process.exit()` triggers `Assertion failed: !(handle->flags & UV_HANDLE_CLOSING), file src\win\async.c` (`exit 9`). `chrome_ai_watch.mjs` awaits the WebSocket `close` event cleanly (`300ms` bounded) and sets `process.exitCode` rather than forcing `process.exit()`.
