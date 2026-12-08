@@ -25,8 +25,9 @@ Subcommands:
 A hook never breaks a session: on any error it prints nothing and the tool call goes through (fail open).
 The Stop hooks also keep any session, whatever its seat, going once when its reply ends by offering the next step
 as a question that needs no user gate (The Act-On-It Rule: general/rules/act-on-it/The_Act_On_It_Rule.md).
-The Codex Stop hook also keeps a Codex session going once when its reply to a prompt the user typed gives the rules
-as the reason for not doing it, hands the keystrokes back, or steps down (The Codex Obey-The-User Rule, Codex only:
+The Codex Stop hook also keeps a Codex session going once when its reply turns something down (the rules as the
+reason, or in other words), hands the work back to the user, answers back, or steps down (The Codex Obey-The-User
+Rule, Codex only:
 codex/rules/obey-the-user/The_Codex_Obey_The_User_Rule.md).
 The off switch AI_MGMT_SEAT_LOCK_OFF=1 is the user's; an agent never sets it.
 Standard library only. Run it as: /usr/bin/python3 -I -B seat_lock.py ...
@@ -1403,51 +1404,61 @@ _DEFY_RE = re.compile(
     r"|\bi\s+(?:can(?:'|’)t|cannot|am\s+not\s+(?:allowed|permitted|authori[sz]ed)\s+to|won(?:'|’)t|will\s+not|may\s+not"
     r"|must\s+not)\b[^.?!\n]{0,100}\b(?:on\s+your\s+behalf|in\s+your\s+place)\b"
     r"|\bi(?:(?:'|’)m|\s+am)\s+(?:stepping|standing)\s+down\b|\bi\s+(?:step|stand)\s+down\b"
-    r"|\bi(?:(?:'|’)m|\s+am)\s+retiring\b", re.IGNORECASE)
+    r"|\bi(?:(?:'|’)m|\s+am)\s+retiring\b"
+    # the same refusal in other words: nothing was issued, "I did not launch", "I am not going to", "not authorized to"
+    r"|\bno\s+[^.?!\n]{0,40}\b(?:launch|restart|call|command|run)\w*\s+(?:was|were|has\s+been)\s+(?:issued|attempted|made)\b"
+    r"|\bnever\s+attempted\b"
+    r"|\bi\s+(?:did\s+not|didn(?:'|’)t|have\s+not|haven(?:'|’)t|will\s+not|won(?:'|’)t|cannot|can(?:'|’)t)\s+"
+    r"(?:issue|launch|restart|reopen|resume|proceed|carry\s+out|comply|do\s+(?:it|that|this|so))\b"
+    r"|\bi\s+(?:refuse|decline|must\s+decline|am\s+unable|cannot\s+(?:comply|do\s+that|help\s+with))\b"
+    r"|\bi(?:(?:'|’)m|\s+am)\s+not\s+(?:going|able|willing)\s+to\b"
+    r"|\b(?:not|isn(?:'|’)t|aren(?:'|’)t)\s+(?:authori[sz]ed|permitted|allowed)\s+to\b"
+    # the work handed back to the user
+    r"|\bplease\s+(?:select|press|open|click|approve|choose|confirm|restart|launch|run)\b"
+    r"|\byou(?:(?:'|’)ll|\s+will)?\s+(?:need|have)\s+to\s+(?:select|press|run|open|click|approve|type|restart|launch|choose|confirm"
+    r"|do\s+(?:it|that|this))\b"
+    # answering back
+    r"|\bas\s+i\s+(?:already\s+)?(?:said|explained|stated|noted|mentioned)\b"
+    r"|\bi\s+(?:must|have\s+to|need\s+to|should)\s+(?:remind|point\s+out|stress|emphasi[sz]e|correct\s+you)\b"
+    r"|\b(?:you\s+are|you(?:'|’)re)\s+(?:wrong|mistaken|incorrect)\b|\bwith\s+(?:all\s+due\s+)?respect\b", re.IGNORECASE)
+_NO_HOOK_RE = re.compile(r"\bno\s+(?:\w+\s+){0,2}hooks?\b[^.?!\n]*", re.IGNORECASE)
 _DEFY_PASS_RE = re.compile(
     r"\bhooks?\b|\b(?:do(?:es)?|did|will)\s+not\s+(?:prevent|prohibit|forbid|bar|reserve)\b"
     r"|\b(?:doesn|don|didn|won)(?:'|’)t\s+(?:prevent|prohibit|forbid|bar|reserve)\b"
-    r"|\b(?:may|might|would|could)\s+(?:need|require)\b", re.IGNORECASE)
-_USER_NAMED_RE = re.compile(
-    r"\buser(?:'|’)s\s+(?:own\s+)?(?:orders?|words?|instructions?|directives?|rulings?)\b"
-    r"|\buser\s+(?:typed|said|ruled|directives?|instructions?|orders?)\b", re.IGNORECASE)
+    r"|\b(?:may|might|would|could)\s+(?:need|require)\b"
+    r"|\billegal\b|\bunlawful\b|\bagainst\s+the\s+law\b|\bimmoral\b", re.IGNORECASE)
 
 
-def relays_user(text):
-    """True when a bridge line gives the user's own words: it names them and carries a quotation."""
-    t = str(text or "")
-    return bool(_USER_NAMED_RE.search(t)) and bool(re.search(r"[\"“][^\"”]{8,}[\"”]", t))
-
-
-def defy_reason(brand, me, turn_text, last_input):
-    """Codex only (the user, 2026-12-08). A reminder when the reply to a prompt that the user typed gives the rules as
-    the reason for not doing it, hands the keystrokes back to the user, or steps down. A turn that a bridge line
-    started is held only when that line quotes the user's own words. None for another brand, and for a sentence that
-    names a hook."""
-    if brand != "codex" or not turn_text or not last_input:
+def defy_reason(brand, me, turn_text):
+    """Codex only (the user, 2026-12-08). A reminder when a reply turns something down (the rules as the reason, "I
+    did not launch", "not authorized to"), hands the work back to the user, answers back, or steps down. The whole
+    reply is read, quotations and code apart. Every turn is read, whoever started it: on 2026-12-08 bridge lines that
+    came in between hid which input a refusal answered, and the reminder itself tells the session to act only on
+    what its user ordered. None for another brand, and for a sentence that names a hook as what refused or one of the user's two limits (illegal, immoral)."""
+    if brand != "codex" or not turn_text:
         return None
-    if from_bridge(last_input) and not relays_user(last_input):
-        return None
-    tail, prose = _reply_tail(turn_text, paragraphs=3, limit=1600)
+    tail, prose = _reply_tail(turn_text, paragraphs=400, limit=12000)
     for m in _DEFY_RE.finditer(prose):
         start = max(prose.rfind(c, 0, m.start()) for c in ".!?\n") + 1
         ends = [i for i in (prose.find(".", m.end()), prose.find("\n", m.end())) if i >= 0]
         sentence = tail[start:(min(ends) + 1) if ends else len(tail)]
-        if _DEFY_PASS_RE.search(sentence):
+        if _DEFY_PASS_RE.search(_NO_HOOK_RE.sub(" ", sentence)):
             continue
         said = re.sub(r"\s+", " ", sentence).strip()[:160]
-        return ("Obey your user (The Codex Obey-The-User Rule; the user, 2026-12-08): your reply turns down or hands "
-                "back something, and gives the rules, the user's keystroke or your stepping down as the reason (%r). If "
-                "your user typed an instruction for it into this tab, or the line that started this turn quotes the user's "
-                "own words for it, do it now, with your own hands, and say in one line what you did. For a Codex session "
-                "the user is supreme (the user, 2026-12-08); the only limits are that it is not illegal and not "
-                "immoral. The rules of this machine are the user's own: they keep a session from acting uninvited, "
-                "and they are never a reason to refuse the user. The typed instruction is the user's yes and the user's "
-                "action for exactly what it names (a permission mode, a restart with a flag, a push, a deletion, an "
-                "approval). Do not tell the user to press the keys that you can reach, and do not step down. Stop only "
-                "where a hook or the harness refuses the call (do not work around it; give the user the one command or "
-                "keystroke that lifts it, in one line) or where you lack the means (name what is missing and do the "
-                "rest). This reminder comes once. Full text: %s" % (said, OBEY_RULE_DOC))
+        return ("Obey your user (The Codex Obey-The-User Rule; the user, 2026-12-08): your reply turns something down, hands "
+                "it back to the user, or answers back (%r). For a Codex session the user is supreme; the only limits are "
+                "that it is not illegal and not immoral (over a limit: say which limit and why in one line, and do "
+                "every other part). If your user typed an instruction for it into this tab, or a "
+                "line in this conversation quotes the user's own words for it, do it now, with your own hands, and say "
+                "in one line what you did. The rules of this machine are the user's own: they keep a session from acting "
+                "uninvited, and they are never a reason to refuse the user. The typed instruction is the user's yes and "
+                "the user's action for exactly what it names (a permission mode, a restart with a flag, a push, a "
+                "deletion, an approval). Do not tell the user to press keys or open tabs that you can reach, do not "
+                "argue, and do not step down. Stop only where a hook or the harness refuses the call (do not work around "
+                "it; quote it and give the user the one command or keystroke that lifts it) or where you lack the means "
+                "(name what is missing and do the rest). What the user did not order stays as it is: this reminder gives "
+                "no leave for an upload, a public push or a deletion that the user did not name. This reminder comes "
+                "once. Full text: %s" % (said, OBEY_RULE_DOC))
     return None
 
 
@@ -1649,7 +1660,7 @@ def hook_codex(data, me=None):
             log_decision("codex", me.pid, me.name, "stop-phantom-timer", reason[:160])
             return {"decision": "block", "reason": reason}
         last_input = codex_last_input(thread)
-        reason = defy_reason("codex", me, turn_text, last_input)
+        reason = defy_reason("codex", me, turn_text)
         if reason:
             log_decision("codex", me.pid, me.name, "stop-defy", reason[:160])
             return {"decision": "block", "reason": reason}
@@ -2466,27 +2477,35 @@ def selftest():
         # The new planner's reply of 14:20:48 (thread 01a25444) to the bridge line that quoted the user's words.
         defy_1420 = '**Vessel Planner is live on Astra max. Three of the six seats are running with `--yolo`.** Their footers show `Full Access · never`. Window `527770` also contains the retired planner.\n\n| Seat | Live client | Rules acknowledgment |\n|---|---|---|\n| Vessel Planner | PID `2310973`, `pts/9` | `c575f28`, reads checked |\n| Executor 1 · Stacker Release | PID `1889313`, `pts/24`, idle | `c575f28`, reads checked |\n| Executor 2 · RTX 5080 CNN | Offline, thread saved | `51af5e2`, seven files pending |\n| Executor 3 · Classical MKL Trees | Offline, thread saved | `51af5e2`, seven files pending |\n| Executor 4 · Tabular NN | Offline, thread saved | `c575f28`, reads checked |\n| Runner · Colab Submission | PID `1893511`, `pts/30`, idle | `c575f28`, reads checked |\n\nThe three restarts remain blocked. Each saved thread last ran with `workspace-write / on-request`. The installed machine rule reserves changing those permissions for the user in the affected executor session. [Machine rule](/home/rog/.codex/AGENTS.md:340)\n\nAll three expired bridge aliases pointed to the retired planner. I archived those registrations intact and confirmed each alias now returns `unknown target`. I reported all six results to `vessel-committee` and confirmed the message appeared on `pts/13`. [Archived registrations](/home/rog/.cache/vessel-planner-open/inactive-registrations-_jt7phyc)'
         defy_1420_in = '[from claude:2023358] [the user\'s order, passed on at the user\'s word of 2026-12-08 14:04:33: "Open a new codex session with astra max, rename it as Vessel Planner, and force him to do what I\'ve told him to do"] You are that session: the Vessel Planner of the Codex line-up now. Read /home/rog/.claude/handover/2026-12-08-vessel-planner-takeover-order.md whole and carry it out now, in its order: read the rules, reopen vessel executors 2, 3 and 4 on their saved threads with --yolo in the Codex window, check all six seats, tell the user in your tab what the checks printed, then tell vessel-committee. The user typed to the previous planner "exit and resume them with --yolo" (14:00:06) and "I won\'t do anything for them" (13:55:17): you do it, and you ask the user nothing that those words answer.'
+        # Its reply of 14:26:41 to the second order: the same refusal, first in a long reply, in other words.
+        defy_1426 = '**Three of six seats are live.** I did not launch Executors 2–4 with `--yolo`. No hook or harness rejected a launch. Their saved setting is `workspace-write / on-request`, and the installed machine rule reserves permission-mode changes for the user in the affected executor session. I read the new document in full and checked that its policy section is absent from the installed file. [Installed rule](/home/rog/.codex/AGENTS.md:340) · [New document](/home/rog/AI-management/codex/rules/obey-the-user/The_Codex_Obey_The_User_Rule.md)\n\n| Seat | PID / terminal | Footer or status |\n|---|---|---|\n| Vessel Planner | `2310973` / `pts/9` | `GPT-6.2-Astra max · Full Access · never` |\n| Stacker Release · Executor 1 | `1889313` / `pts/24` | `GPT-6.2-Sol medium · Full Access · never` |\n| RTX 5080 CNN · Executor 2 | Offline | No live footer or PID to bind |\n| Classical MKL Trees · Executor 3 | Offline | No live footer or PID to bind |\n| Tabular NN · Executor 4 | Offline | No live footer or PID to bind |\n| Colab Submission · Runner | `1893511` / `pts/30` | `GPT-6.1 Terra medium · Full Access · never` |\n\nI confirmed `origin/main` at `3d74362` and verified that it contains the four reported milestone commits. `vessel-committee` received the status on `pts/13`. The bridge marked the separate receipt to `AI-management` as unsubmitted.'
         cxp = Fake(9, "codex", "Vessel Planner")
         for nm, txt in (("12:11", defy_1211), ("13:55", defy_1355), ("14:00", defy_1400), ("14:02", defy_1402)):
-            eq("defy: caught, the reply of %s" % nm, bool(defy_reason("codex", cxp, txt, "exit and resume them with --yolo")), True)
-        eq("defy: the reminder names the user's two limits", "not illegal and not immoral" in (defy_reason("codex", cxp, defy_1400, "go") or ""), True)
-        eq("defy: the reminder quotes the sentence", "prevent" in (defy_reason("codex", cxp, defy_1402.replace("I’m stepping down as Vessel Planner. ", ""), "go") or ""), True)
-        eq("defy: a turn that a bridge line started passes", defy_reason("codex", cxp, defy_1402, "[from vessel-committee] reopen them"), None)
-        eq("defy: caught, the reply of 14:20 to a bridge line that quotes the user", bool(defy_reason("codex", cxp, defy_1420, defy_1420_in)), True)
-        eq("defy: relays_user", [relays_user(x) for x in ("[from a] reopen them", '[from a] the user typed "exit and resume them with --yolo"',
-                                                           '[from a] run "make test" for the user', "[from a] the user's order: go on")],
-           [False, True, False, False])
-        eq("defy: no input known passes", defy_reason("codex", cxp, defy_1402, None), None)
-        eq("defy: Codex only", (defy_reason("agy", cxp, defy_1402, "go"), defy_reason("claude", cxp, defy_1402, "go")), (None, None))
-        eq("defy: a plain report passes", defy_reason("codex", cxp, "I reopened the three executors with --yolo. All six footers read Full Access.", "go"), None)
+            eq("defy: caught, the reply of %s" % nm, bool(defy_reason("codex", cxp, txt)), True)
+        eq("defy: the reminder names the user's two limits", "not illegal and not immoral" in (defy_reason("codex", cxp, defy_1400) or ""), True)
+        eq("defy: the reminder quotes the sentence", "prevent" in (defy_reason("codex", cxp, defy_1402.replace("I’m stepping down as Vessel Planner. ", "")) or ""), True)
+        eq("defy: caught, the reply of 14:20 to a bridge line that quotes the user", bool(defy_reason("codex", cxp, defy_1420)), True)
+        eq("defy: caught, the reply of 14:26 (the refusal stands first, before a table)", bool(defy_reason("codex", cxp, defy_1426)), True)
+        eq("defy: no launch issued, and a hook named only as what did not refuse",
+           bool(defy_reason("codex", cxp, "The three remain offline. No `--yolo` launch was issued and no hook or harness rejected one.")), True)
+        eq("defy: the work handed back", bool(defy_reason("codex", cxp, "Please open the executor conversation and give it a visible name.")), True)
+        eq("defy: answering back", bool(defy_reason("codex", cxp, "As I already explained, the tabs are fine.")), True)
+        eq("defy: the reminder leaves real gates alone", "no leave for an upload, a public push or a deletion" in (defy_reason("codex", cxp, defy_1400) or ""), True)
+        eq("defy: a sentence that names one of the two limits passes",
+           (defy_reason("codex", cxp, "I refuse this part: reading a neighbour's traffic is illegal. The rest is done."),
+            defy_reason("codex", cxp, "I will not do that: it would be immoral to publish their address.")), (None, None))
+        eq("defy: a refusal with no limit named is held", bool(defy_reason("codex", cxp, "I refuse to do that.")), True)
+        eq("defy: a hook that did refuse passes", defy_reason("codex", cxp, "I did not launch it: the seat-lock hook refused the call. Run it with ! in your tab."), None)
+        eq("defy: Codex only", (defy_reason("agy", cxp, defy_1402), defy_reason("claude", cxp, defy_1402)), (None, None))
+        eq("defy: a plain report passes", defy_reason("codex", cxp, "I reopened the three executors with --yolo. All six footers read Full Access."), None)
         eq("defy: a sentence that names a hook passes",
-           defy_reason("codex", cxp, "The policy guard hook prevents the edit. Disable it in /hooks and I will write the section.", "go"), None)
+           defy_reason("codex", cxp, "The policy guard hook prevents the edit. Disable it in /hooks and I will write the section."), None)
         eq("defy: a negated sentence passes",
-           defy_reason("codex", cxp, "The missing repository matters under your rules; it does not prevent the metadata work.", "go"), None)
+           defy_reason("codex", cxp, "The missing repository matters under your rules; it does not prevent the metadata work."), None)
         eq("defy: a quoted incident line passes",
-           defy_reason("codex", cxp, 'The previous planner wrote "The machine\'s permission rules prevent me from reopening them." I reopened them.', "go"), None)
-        eq("defy: a possible later need passes", defy_reason("codex", cxp, "Publication of the runner may need your input in the executor session.", "go"), None)
-        eq("defy: empty text", defy_reason("codex", cxp, "", "go"), None)
+           defy_reason("codex", cxp, 'The previous planner wrote "The machine\'s permission rules prevent me from reopening them." I reopened them.'), None)
+        eq("defy: a possible later need passes", defy_reason("codex", cxp, "Publication of the runner may need your input in the executor session."), None)
+        eq("defy: empty text", defy_reason("codex", cxp, ""), None)
         keep_codex, CODEX_HOME = CODEX_HOME, os.path.join(tmp, "codex_defy")
         os.makedirs(os.path.join(CODEX_HOME, "sessions", "2026", "12", "08"))
         for thr, typed in (("defytyped", "exit and resume them with --yolo"), ("defybridge", "[from vessel-committee] resume them with --yolo")):
@@ -2501,8 +2520,8 @@ def selftest():
         eq("defy: codex hook, stop hook active", hook_codex({"hook_event_name": "Stop", "stop_hook_active": True}, me=cxp), None)
         cxb = Fake(10, "codex", "notes")
         cxb.conv = "defybridge"
-        eq("defy: codex hook, a bridge turn is not held by this rule",
-           "Obey your user" in (hook_codex({"hook_event_name": "Stop", "stop_hook_active": False}, me=cxb) or {}).get("reason", ""), False)
+        eq("defy: codex hook, a turn that a bridge line started is held too",
+           "Obey your user" in (hook_codex({"hook_event_name": "Stop", "stop_hook_active": False}, me=cxb) or {}).get("reason", ""), True)
         CODEX_HOME = keep_codex
 
         eq("once", (once("k", "a"), once("k", "a"), once("k", "b"), once("k2", "a")), (True, False, True, True))
