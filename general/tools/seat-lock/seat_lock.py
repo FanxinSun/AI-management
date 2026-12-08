@@ -1162,6 +1162,7 @@ _USER_WAIT_EXEMPT_RE = re.compile(
     r"confirmation|reply|input|decision|answer|go-ahead)\b",
     re.IGNORECASE,
 )
+_QUOTED_OR_CODE_RE = re.compile(r"`[^`\n]+`|\"[^\"\n]+\"|“[^”\n]+”|(?<!\w)'[^'\n]+'(?!\w)")
 
 
 def _turn_rows_agy(path):
@@ -1287,9 +1288,10 @@ def phantom_timer_reason(brand, me, turn_text, has_timer_or_bg, fully_idle=None)
     """Refusal/continue reason when a non-manager claims a timer or wait without scheduling one, else None."""
     if getattr(me, "seat", None) == "manager" or has_timer_or_bg or not turn_text:
         return None
-    m = _PHANTOM_TIMER_RE.search(turn_text)
+    prose = _QUOTED_OR_CODE_RE.sub(" ", turn_text)
+    m = _PHANTOM_TIMER_RE.search(prose)
     if not m and fully_idle is True:
-        for sent in re.split(r"[.!?\n]+", turn_text):
+        for sent in re.split(r"[.!?\n]+", prose):
             if _USER_WAIT_EXEMPT_RE.search(sent):
                 continue
             wm = _PHANTOM_WAIT_IDLE_RE.search(sent)
@@ -2216,6 +2218,10 @@ def selftest():
         eq("phantom timer ignores continuationActive",
            hook_agy("stop", {"terminationReason": "NO_TOOL_CALL", "continuationActive": True,
                              "transcriptPath": atp, "fullyIdle": True}, me=runner), None)
+        eq("phantom timer ignores quoted/backticked incident prose",
+           phantom_timer_reason("agy", runner,
+                                'Fixed bug where runner wrote "Scheduled a 45s check" and `waiting 60s`.', False, True),
+           None)
         # Claude Code phantom timer stop block
         ctp = os.path.join(tmp, "claude_phantom.jsonl")
         with open(ctp, "w") as f:
