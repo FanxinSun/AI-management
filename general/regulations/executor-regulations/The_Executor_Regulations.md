@@ -18,7 +18,7 @@ records what was seen of each agent. It makes no rule for one brand: a failure s
 rule for the seat.
 
 **One ID per rule** (2026-12-03). A1 to A34 (with A10a and A20a) are Part A's rules and B1 to B39 Part B's. Their
-short forms are E1 to E34 in [`EXECUTOR_RULES_BLOCK.md`](EXECUTOR_RULES_BLOCK.md) and P1 to P31 in
+short forms are E1 to E35 in [`EXECUTOR_RULES_BLOCK.md`](EXECUTOR_RULES_BLOCK.md) and P1 to P32 in
 [`PLANNER_RULES_BLOCK.md`](PLANNER_RULES_BLOCK.md), each naming the A and B rules it shortens; §1 to §12 are the
 sections of `~/.claude/CLAUDE.md`. Cite a rule by its ID, never by a bare number, which meant a different rule in
 each file. `general/tools/handover-lint/check_spec.py --rules` checks the IDs, their coverage and the handover block.

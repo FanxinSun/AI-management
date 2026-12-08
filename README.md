@@ -68,6 +68,8 @@ The repository is organized at the top level by **target AI brand** (`general/`,
   Set by the user on 2026-12-06: hard locks for the manager/executor team, for every brand. A session's seat is read from its name (Manager, Router, Committee, CEO, CTO or Planner; Audit; Runner; Executor). An audit runs above the normal executor's tier and a runner below it (the bridge refuses a manager's order to one on the wrong tier); a manager-seated session is refused runs, builds, installs and background jobs, and every timer or repeated check on itself; an executor is kept from stopping silently on an unanswered order. Engine, table and report: [`seat_lock.py`](general/tools/seat-lock/seat_lock.py), [`seat-tiers.tsv`](general/tools/seat-lock/seat-tiers.tsv), `seat-lock check`.
 * **[User's Words Rule](general/rules/user-words/The_Users_Words_Rule.md)**  
   Requested by the user on 2026-12-07, after a planner and its sessions had kept adding to a one-sentence order through several corrections: the user's words are the order, and nothing is added to them unseen. A handover opens with the user's words, copied by [`user_words.py`](general/rules/user-words/user_words.py) from every brand's prompt history, and lists under "Beyond the user's words" whatever it adds; an order states no result in advance; a correction is applied to every instance of its kind; "done" is said against the last state the user accepted, from the difference list of [`changed_paths.py`](general/rules/user-words/changed_paths.py). The linter and the bridge refuse a manager's handover without the words or the label.
+* **[Act-On-It Rule](general/rules/act-on-it/The_Act_On_It_Rule.md)**  
+  Requested by the user on 2026-12-08, after a review session acknowledged a relayed viz update without applying it, lost the user's setup in a compaction, opened figures in the tab where the user types, and asked the user to confirm the obvious next step: an update is applied with its own checks in the same turn; after a compaction, where the user views output and what the user has ruled come from the transcript and [`user_words.py`](general/rules/user-words/user_words.py), not from the summary; output goes where the user looks (`showfig --target-pid`); and the next step within the user's words is done, not offered. The Stop hooks of agy, Claude Code and Codex keep a session going once when its reply ends on such an offer ([`seat_lock.py`](general/tools/seat-lock/seat_lock.py), `offer_reason`). Short forms E35 and P32.
 
 ### Templates (`general/templates/`)
 * **[Download UI Template](general/templates/download-ui/README.md)**  
@@ -221,6 +223,7 @@ If Buy Me a Coffee is not convenient, [Alipay](assets/alipay.jpg) is also availa
 │   │   ├── others-repositories/       # The_Others_Repositories_Regulation.md
 │   │   └── real-case-sample-upload/   # The_Real_Case_Sample_Upload_Regulation.md
 │   ├── rules/
+│   │   ├── act-on-it/                 # The_Act_On_It_Rule.md, CLAUDE_md_section15.md
 │   │   ├── brand-neutrality/          # The_Brand_Neutrality_Rule.md, ai_content_inventory.py, CLAUDE_md_section10.md
 │   │   ├── mandatory-repo-read/       # The_Mandatory_Repo_Read_Rule.md, ack-rules.sh, ack_reads.py, reading-list.txt
 │   │   ├── multi-agent-dispatch/      # MULTI_AGENT_DISPATCH_RULES.md

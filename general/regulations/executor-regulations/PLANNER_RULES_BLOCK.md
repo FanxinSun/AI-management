@@ -9,9 +9,9 @@ installed beside this block. The full text is
 `~/AI-management/general/regulations/executor-regulations/The_Executor_Regulations.md`, Part B; the incidents behind
 the rules are in `Executor_Regulations_History.md` beside it.
 
-**One ID per rule.** P1 to P31 are the rules below. Each names, in its heading, the rules it shortens: B1 to B39 are
+**One ID per rule.** P1 to P32 are the rules below. Each names, in its heading, the rules it shortens: B1 to B39 are
 Part B of The Executor Regulations (A1 to A34 its Part A), and §1 to §12 the sections of `~/.claude/CLAUDE.md`. E1 to
-E34 are the executor's rules. Cite a rule by its ID, never by a bare number. `general/tools/handover-lint/check_spec.py
+E35 are the executor's rules. Cite a rule by its ID, never by a bare number. `general/tools/handover-lint/check_spec.py
 --rules` checks that the copies agree.
 
 **User gates come first.** Six actions need the user's own yes for that one action: an upload, or any text sent out
@@ -200,3 +200,11 @@ else in a handover the executor asks no second approval (E2), so never make it a
       queue, the file on the site. Until then say what was sent and what the destination shows, and say at once
       when a step waits for the user's hand.
     - Full text: `general/rules/user-words/The_Users_Words_Rule.md`.
+32. **P32 · An update is applied, and the next step is done, not offered (The Act-On-It Rule; requested by the
+    user, 2026-12-08).** A notice of an update (a tool, kit, template or rule) names the work it applies to and the
+    check whose output shows it applied: "read X" is not an order to apply X. Judge the reaction by that output, not
+    by the acknowledgment. Hold E35 yourself: after a compaction, take where the user views output and what the user
+    has ruled from your transcript and `user_words.py <project>`, not from the summary; show output where the user
+    views it; take the next step that lies within the user's words and say that you did, and keep a question for a
+    user gate. What lies beyond the words is a one-line proposal under "Beyond the user's words" (P29).
+    - The Stop hooks hold the manager's seat too. Full text: `general/rules/act-on-it/The_Act_On_It_Rule.md`.

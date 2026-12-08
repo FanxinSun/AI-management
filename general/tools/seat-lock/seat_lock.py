@@ -23,6 +23,8 @@ Subcommands:
   --selftest                   exit 0 passed, 1 failed
 
 A hook never breaks a session: on any error it prints nothing and the tool call goes through (fail open).
+The Stop hooks also keep any session, whatever its seat, going once when its reply ends by offering the next step
+as a question that needs no user gate (The Act-On-It Rule: general/rules/act-on-it/The_Act_On_It_Rule.md).
 The off switch AI_MGMT_SEAT_LOCK_OFF=1 is the user's; an agent never sets it.
 Standard library only. Run it as: /usr/bin/python3 -I -B seat_lock.py ...
 """
@@ -42,6 +44,7 @@ HERE = os.path.dirname(os.path.realpath(__file__))
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(HERE)))
 RULE_DOC = os.path.join(REPO, "general", "rules", "team-seat-locks", "The_Team_Seat_Lock_Rule.md")
 BRIDGE_SH = os.path.join(REPO, "general", "tools", "agent-bridge", "send_to_tty.sh")
+ACT_RULE_DOC = os.path.join(REPO, "general", "rules", "act-on-it", "The_Act_On_It_Rule.md")
 TIERS_FILE = os.environ.get("AI_MGMT_SEAT_TIERS") or os.path.join(HERE, "seat-tiers.tsv")
 
 
@@ -1312,6 +1315,82 @@ def phantom_timer_reason(brand, me, turn_text, has_timer_or_bg, fully_idle=None)
             % (matched, how, RULE_DOC))
 
 
+# Offered next step (2026-12-08; The Act-On-It Rule): a reply that ends by offering the next step as a question
+# ("Do you want me to ...?", "Shall I ...?", "say so and I'll ...") when that step needs no user gate. Every seat and
+# every brand. Only the end of the reply is read (its last two paragraphs). The offer is looked for in the prose:
+# code blocks, "> " quotations, link targets, and quoted or backticked spans are left out, so a report that quotes
+# such a question passes. The user-gate words are looked for in the whole sentence, backticked commands included.
+# A proposal under the label "Beyond the user's words" (or "Beyond the handover") passes: that is where it belongs.
+_OFFER_RE = re.compile(
+    r"\b(?:do|would)\s+you\s+(?:want|like)\s+me\s+to\b"
+    r"|\bwant\s+me\s+to\b(?:[^.?!\n]|\.(?=\S))*\?"
+    r"|\bshall\s+(?:i|we)\b[^?\n]*\?"
+    r"|\bshould\s+i\b[^?\n]*\?"
+    r"|\b(?:say|tell\s+me)\s+(?:so|the\s+word|yes)\b(?:[^.?!\n]|\.(?=\S)){0,60}\b(?:and|then)\s+i\s*(?:(?:'|’)ll|\s+will)\b"
+    r"|\blet\s+me\s+know\s+if\s+you\s+(?:want|prefer|would\s+like|(?:'|’)d\s+like)\b"
+    r"|\bif\s+you\s+(?:want|prefer|would\s+like|(?:'|’)d\s+like)\b(?:[^.?!\n]|\.(?=\S)){0,100}\bi\s*(?:(?:'|’)ll|\s+will|\s+can)\b"
+    r"|\bi\s+can\s+(?:also\s+)?(?:[^.?!\n]|\.(?=\S)){0,80}\bif\s+you\s+(?:want|like|prefer)\b"
+    r"|\b(?:ok|okay)\s+to\s+(?:proceed|go\s+ahead|continue|apply|start|run)\b[^?\n]*\?"
+    r"|\bproceed\s*\?",
+    re.IGNORECASE,
+)
+# A question about a user gate is a question the user must answer: an upload or text sent out under the user's name,
+# a push, others' repositories, a deletion, protected data, budget beyond the plan, an approval or a secret.
+_OFFER_GATE_RE = re.compile(
+    r"\b(?:push\w*|force-push\w*|upload\w*|submi(?:t|ts|tted|tting|ssion)\w*|publish\w*|deploy\w*"
+    r"|delet\w+|erase\w*|wip(?:e|es|ed|ing)|purg\w+|rm\s+-\w+"
+    r"|remov\w*\s+(?:[\w.-]+\s+){0,3}(?:files?|folders?|director(?:y|ies)|data|datasets?|shards?|downloads?"
+    r"|branch(?:es)?|runs?|outputs?|backups?|caches?|transcripts?|logs?)"
+    r"|unblind\w*|protected|sealed|blinded"
+    r"|budget\w*|spend\w*|cost\w*|pay|paid|payment|purchas\w+|buy\w*|billing|credits?|quota\w*|compute\s+units?"
+    r"|gpu\s+hours?|download\w*|artifacts?"
+    r"|pull\s+request|merge\s+request|pr|mr|fork\w*|(?:open|file)\s+an?\s+issue"
+    r"|e-?mail\w*|tweet\w*|post\s+(?:it|this|that|the)|comment\s+on"
+    r"|approv\w+|permission\w*|password\w*|passphrase\w*|api\s+key\w*|secret\w*|credential\w*)\b",
+    re.IGNORECASE,
+)
+_BEYOND_LABEL_RE = re.compile(r"\bbeyond\s+the\s+(?:user(?:'|’)s\s+words|handover)\b", re.IGNORECASE)
+
+
+def _reply_tail(text, paragraphs=2, limit=1200):
+    """The end of a reply: its last paragraphs without code blocks, quotations and link targets; and the same text
+    with its quoted and backticked spans blanked out, at the same length, so that a position means the same in
+    both."""
+    text = re.sub(r"```.*?(?:```|$)", " ", str(text or ""), flags=re.S)
+    text = "\n".join(l for l in text.split("\n") if not l.lstrip().startswith(">"))
+    blocks = [b.strip() for b in re.split(r"\n\s*\n", text) if b.strip()]
+    tail = re.sub(r"\]\([^)\n]*\)", "]", "\n\n".join(blocks[-paragraphs:])[-limit:])
+    return tail, _QUOTED_OR_CODE_RE.sub(lambda q: " " * len(q.group(0)), tail)
+
+
+def offer_reason(brand, me, turn_text):
+    """A text that keeps the session going once when its reply ends by offering the next step as a question that
+    needs no user gate, else None. Every seat and every brand (The Act-On-It Rule, 2026-12-08)."""
+    if not turn_text:
+        return None
+    tail, prose = _reply_tail(turn_text)
+    for m in _OFFER_RE.finditer(prose):
+        if _BEYOND_LABEL_RE.search(tail, 0, m.start()):
+            return None
+        start = max(prose.rfind(c, 0, m.start()) for c in ".!?\n") + 1
+        ends = [i for i in (prose.find("?", m.end() - 1), prose.find("\n", m.end())) if i >= 0]
+        sentence = tail[start:(min(ends) + 1) if ends else len(tail)]
+        if _OFFER_GATE_RE.search(sentence):
+            continue
+        offered = re.sub(r"\s+", " ", sentence).strip()[:160]
+        return ("Act on it (The Act-On-It Rule; the user, 2026-12-08): your reply ends by offering the next step as a "
+                "question (%r). If that step lies within what your user asked and needs no user gate, do it now and "
+                "say in one line that you did. User gates: an upload or text sent out under the user's name, a push "
+                "to a public or gated repository, a change to a repository the user does not own, a deletion, "
+                "opening protected data, budget beyond the plan, an approval the rules reserve to the user. If the "
+                "step lies beyond the user's words, list it under \"Beyond the user's words\" as a one-line proposal "
+                "instead of asking. Keep the question only for a user gate, for a question your user asked you to "
+                "ask first, or for an unknown that nothing answers (the user's words, the rules, your context and "
+                "your transcript) and that stops the work: one plain line, then stop. This reminder comes once. "
+                "Full text: %s" % (offered, ACT_RULE_DOC))
+    return None
+
+
 def claude_last_input(path):
     """The last text typed into a Claude Code session (a bridge message is typed text too), or None."""
     if not path or not os.path.isfile(path):
@@ -1432,6 +1511,10 @@ def hook_claude(mode, data, me=None):
         if reason:
             log_decision("claude", me.pid, me.name, "stop-phantom-timer", reason[:160])
             return {"decision": "block", "reason": reason}
+        reason = offer_reason("claude", me, turn_text)
+        if reason:
+            log_decision("claude", me.pid, me.name, "stop-offer", reason[:160])
+            return {"decision": "block", "reason": reason}
         reason = stop_reason(me, last_input=claude_last_input(tp))
         if reason:
             log_decision("claude", me.pid, me.name, "stop", reason[:160])
@@ -1467,6 +1550,10 @@ def hook_agy(mode, data, me=None):
         if reason:
             log_decision("agy", me.pid, me.name, "stop-phantom-timer", reason[:160])
             return {"decision": "continue", "reason": reason}
+        reason = offer_reason("agy", me, turn_text)
+        if reason:
+            log_decision("agy", me.pid, me.name, "stop-offer", reason[:160])
+            return {"decision": "continue", "reason": reason}
         last = data.get("lastUserInput")
         reason = stop_reason(me, last_input=last if isinstance(last, str) and last.strip() else None)
         if reason:
@@ -1500,6 +1587,10 @@ def hook_codex(data, me=None):
         reason = phantom_timer_reason("codex", me, turn_text, has_timer_or_bg)
         if reason:
             log_decision("codex", me.pid, me.name, "stop-phantom-timer", reason[:160])
+            return {"decision": "block", "reason": reason}
+        reason = offer_reason("codex", me, turn_text)
+        if reason:
+            log_decision("codex", me.pid, me.name, "stop-offer", reason[:160])
             return {"decision": "block", "reason": reason}
         reason = stop_reason(me, last_input=codex_last_input(thread))
         if reason:
@@ -2230,6 +2321,77 @@ def selftest():
         eq("phantom timer claude blocks",
            (hook_claude("stop", {"transcript_path": ctp, "stop_hook_active": False}, me=Fake(200, "claude", "e1 executor")) or {}).get("decision"),
            "block")
+
+        # Offered next step Stop guard (The Act-On-It Rule, 2026-12-08). The first three texts are captured from the
+        # e2 viz review transcript (agy conversation c04e1ad7, steps 573, 579 and 593; paths shortened).
+        offer_573 = "1. **If you mean the `showfig` side pane:** I ran `showfig` to show the newly built [E2-delphi_comparison.png](file:///~/Papers/e2-sld-handedness/viz/out/figures/E2-delphi_comparison.png) per the `showfig` skill (press `q` or `Esc` to close it; let me know if you prefer I don't open `showfig` automatically).\n2. **If you mean why it's still in `brief.pdf` (`key_quantities`):** I removed it from the `target` section (old Fig. 4), and replaced the old `key_quantities` figure (Fig. 9) because `key_quantities` shows E2's `it1` (Step 10) checkpoint results. If you want it out of [brief.yaml](file:///~/Papers/e2-sld-handedness/viz/brief.yaml) completely (only in final checkpoint/paper outputs), say so and I'll remove it from `key_quantities` too."
+        offer_579 = 'Do you want me to refresh the updated 13-figure PNG set (old Fig. 4 removed, new multi-resource comparison as Fig. 9) into that `e2 viz` viewer pane?'
+        done_593 = "Refreshed and reopened the 13-figure set directly in the `e2 viz executor` tab's `showfig` pane (`tab[3]`, `pane_pid=2020066`) from [brief_figs_v2](file:///~/.gemini/antigravity-cli/brain/cbf13216-a63d-4fe9-942b-752e8164cd46/scratch/brief_figs_v2/) (`Fig01`–`Fig13`: old Fig. 4 removed; new multi-resource comparison is [Fig09_kq_delphi_raw_incl.png](file:///~/.gemini/antigravity-cli/brain/cbf13216-a63d-4fe9-942b-752e8164cd46/scratch/brief_figs_v2/Fig09_kq_delphi_raw_incl.png))."
+        reviewer = Fake(2615, "agy", "e2 viz review")
+        eq("offer: caught, step 573", bool(offer_reason("agy", reviewer, offer_573)), True)
+        eq("offer: caught, step 579", bool(offer_reason("agy", reviewer, offer_579)), True)
+        eq("offer: the reminder quotes the offer", "Do you want me to refresh" in (offer_reason("agy", reviewer, offer_579) or ""), True)
+        eq("offer: a plain report passes, step 593", offer_reason("agy", reviewer, done_593), None)
+        eq("offer: a manager is held too", bool(offer_reason("claude", Fake(1, "claude", "e1 Committee"), offer_579)), True)
+        for gate in ("Shall I push the two commits to origin/main?",
+                     "Do you want me to delete the 77 downloaded shards?",
+                     "Shall I start the 2 TB download now?",
+                     "Do you want me to upload the submission CSV to Zindi?",
+                     "Should I open a pull request on the upstream repository?",
+                     "Do you want me to remove the old run folders as well?"):
+            eq("offer: a user gate passes: %s" % gate[:40], offer_reason("agy", reviewer, gate), None)
+        eq("offer: a quoted incident passes",
+           offer_reason("agy", reviewer, 'The session asked "Do you want me to refresh the set?" and the user objected.'), None)
+        eq("offer: a code block and a quotation pass",
+           offer_reason("agy", reviewer, "Done.\n\n```\nDo you want me to refresh?\n```\n\n> Shall I go on?"), None)
+        eq("offer: early in the reply, not at its end, passes",
+           offer_reason("agy", reviewer, "Do you want me to refresh the set?\n\nI refreshed it.\n\nThe checks passed."), None)
+        eq("offer: say so and I'll",
+           bool(offer_reason("codex", reviewer, "It stays in the brief. If you want it out, say so and I'll remove it from the list.")), True)
+        eq("offer: a gate word in another sentence does not excuse it",
+           bool(offer_reason("agy", reviewer, "I pushed nothing.\n\nWould you like me to redraw Fig. 3 with lettered panels?")), True)
+        eq("offer: no text", offer_reason("agy", reviewer, ""), None)
+        eq("offer: a backticked gate command is a gate",
+           offer_reason("agy", reviewer, "Shall I run `git push origin main` now?"), None)
+        eq("offer: removing named folders is a gate",
+           offer_reason("agy", reviewer, "Would you like me to remove those staged notebook folders?"), None)
+        eq("offer: a proposal under the label passes",
+           offer_reason("claude", reviewer, "Fig. 3 is redrawn.\n\n**Beyond the user's words:** a legend for Fig. 4; say yes and I'll add it."), None)
+        eq("offer: a file name does not hide it",
+           bool(offer_reason("agy", reviewer, "Want me to open fig_03.png in the viewer?")), True)
+        eq("offer: a backticked gate word elsewhere in the paragraph does not excuse it",
+           bool(offer_reason("agy", reviewer, "I ran `git status`; nothing to push.\nDo you want me to refresh the pane?")), True)
+        atp_o = os.path.join(tmp, "agy_offer.jsonl")
+        with open(atp_o, "w") as f:
+            f.write(json.dumps({"type": "USER_INPUT", "content": "go"}) + "\n"
+                    + json.dumps({"type": "PLANNER_RESPONSE", "content": offer_579, "tool_calls": []}) + "\n")
+        eq("offer: agy hook continues once",
+           (hook_agy("stop", {"terminationReason": "NO_TOOL_CALL", "continuationActive": False,
+                              "transcriptPath": atp_o, "fullyIdle": True}, me=reviewer) or {}).get("decision"), "continue")
+        eq("offer: agy hook, already continuing",
+           hook_agy("stop", {"terminationReason": "NO_TOOL_CALL", "continuationActive": True,
+                             "transcriptPath": atp_o, "fullyIdle": True}, me=reviewer), None)
+        ctp_o = os.path.join(tmp, "claude_offer.jsonl")
+        with open(ctp_o, "w") as f:
+            f.write(json.dumps({"type": "user", "message": {"content": "go"}}) + "\n"
+                    + json.dumps({"type": "assistant", "message": {"content": [{"type": "text", "text": offer_579}]}}) + "\n")
+        eq("offer: claude hook blocks once",
+           (hook_claude("stop", {"transcript_path": ctp_o, "stop_hook_active": False}, me=Fake(7, "claude", "notes")) or {}).get("decision"),
+           "block")
+        eq("offer: claude hook, stop hook active",
+           hook_claude("stop", {"transcript_path": ctp_o, "stop_hook_active": True}, me=Fake(7, "claude", "notes")), None)
+        keep_codex, CODEX_HOME = CODEX_HOME, os.path.join(tmp, "codex_offer")
+        os.makedirs(os.path.join(CODEX_HOME, "sessions", "2026", "12", "08"))
+        with open(os.path.join(CODEX_HOME, "sessions", "2026", "12", "08", "rollout-2026-12-08T12-00-00-offerthread.jsonl"), "w") as f:
+            f.write(json.dumps({"type": "response_item", "payload": {"type": "message", "role": "user",
+                                "content": [{"type": "input_text", "text": "go"}]}}) + "\n"
+                    + json.dumps({"type": "response_item", "payload": {"type": "message", "role": "assistant",
+                                  "content": [{"type": "output_text", "text": offer_579}]}}) + "\n")
+        cx = Fake(9, "codex", "vessel executor 2")
+        cx.conv = "offerthread"
+        eq("offer: codex hook blocks once",
+           (hook_codex({"hook_event_name": "Stop", "stop_hook_active": False}, me=cx) or {}).get("decision"), "block")
+        CODEX_HOME = keep_codex
 
         eq("once", (once("k", "a"), once("k", "a"), once("k", "b"), once("k2", "a")), (True, False, True, True))
         log_decision("claude", 1, "n", "deny x", "why")
