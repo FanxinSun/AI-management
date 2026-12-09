@@ -19,6 +19,23 @@ Catches concrete defect classes observed in multi-agent physics/software workflo
     2026-12-03): a rule whose ID differs from its number, an A or B rule with no short form, an ID or § that
     does not exist, a handover block not built from the executor block, a bare rule number in a file on the
     reading list, and a listed file over 45,000 bytes.
+  - USER_WORDS_MISSING, USER_WORDS_NONE, BEYOND_WORDS_MISSING, USER_QUOTE_NOT_FOUND, USER_CLAIM_UNQUOTED,
+    BEYOND_HANDOVER_MISSING (added 2026-12-07; The User's Words Rule,
+    general/rules/user-words/The_Users_Words_Rule.md). A handover is a Markdown file with `handover` as a
+    whole word of its name (not HANDOVER_RULES.md); a report has `report` as a whole word of its name.
+    A handover without a quotation of the user's words, or one that says it has none; a handover without
+    a "Beyond the user's words" label; a quotation given as the user's words that no prompt typed on this
+    machine holds; a sentence that says the user ruled or approved something, with no quotation; a report
+    without a "Beyond the handover" label. The quotations are read and looked up by
+    general/rules/user-words/user_words.py. When that file cannot be loaded, the checks that need it are
+    skipped. The allow marker does not waive the first four codes.
+
+`--gate-message TEXT` is the dispatch gate. TEXT is a message one session is about to send to another.
+Every handover that TEXT names by path (`/...md` or `~/...md`), and that was changed in the last
+HANDOVER_GATE_MAX_AGE_S seconds (default 86400), is checked for USER_WORDS_MISSING, BEYOND_WORDS_MISSING
+and USER_QUOTE_NOT_FOUND. Exit 2 with one `handover gate: <path>:<line>: [<CODE>] <message>` line per
+finding on stderr when there is one; exit 0 and no output otherwise. Any error inside the gate gives
+exit 0 (a `handover gate: not checked: ...` line on stderr), so the gate never breaks the bridge.
 
 `--rules [ROOT]` makes only the RULES_* checks on the AI-management repository at ROOT (default: the one that
 holds this script); exit 0 when there is no finding, 1 when there is one, 2 when a needed file is missing.
@@ -38,10 +55,12 @@ import ast
 import difflib
 import io
 import json
+import math
 import os
 import re
 import sys
 import tempfile
+import time
 import tokenize
 from collections import defaultdict
 from dataclasses import dataclass
@@ -841,6 +860,336 @@ def iter_targets(paths: Iterable[Path]) -> Iterable[Path]:
                         yield fp
 
 
+# ---- The user's words: general/rules/user-words/The_Users_Words_Rule.md (added 2026-12-07) ----
+# A handover carries the user's words, copied from the prompt history, and lists under "Beyond the user's
+# words" what it orders that those words do not ask for. A report lists under "Beyond the handover" what its
+# author did, changed or left out against the order. The quotations are read and looked up by
+# general/rules/user-words/user_words.py, loaded by path. Without it the checks that need it are skipped.
+HANDOVER_NAME_RE = re.compile(r"(^|[^a-z])handover([^a-z]|$)")
+REPORT_NAME_RE = re.compile(r"(^|[^a-z])report([^a-z]|$)")
+BEYOND_WORDS_RE = re.compile(r"(?i)^[\s>#*_\-\d.)]*beyond\s+the\s+user(?:'s|’s)\s+words\b")
+BEYOND_HANDOVER_RE = re.compile(r"(?i)^[\s>#*_\-\d.)]*beyond\s+the\s+handover\b")
+USER_WORDS_NONE_RE = re.compile(r"(?i)(?<!beyond the )\buser(?:'s|’s)\s+words\b.*\bnone\b")
+# The presence test for when user_words.py cannot be loaded: a line that names the user as the source, and a
+# quotation or a ">" line on it or on one of the next three lines.
+USER_SOURCE_FALLBACK_RE = re.compile(
+    r"(?i)\buser(?:'s|’s)?\s+(?:own\s+)?(?:words?|said|asked|wrote|typed|instructed|approved|approval|"
+    r"authori[sz]ation|request|instruction|correction)\b|\bverbatim\b"
+)
+DOUBLE_QUOTED_RE = re.compile(r"\"[^\"\n]+\"|“[^”\n]+”")
+USER_CLAIM_RE = re.compile(
+    r"(?i)\b(?:per|by|under|following)\s+(?:the\s+)?user(?:'s|’s)?\s+[^.;:\n]{0,80}?"
+    r"\b(?:rulings?|approvals?|confirmations?|decisions?|instructions?|orders?|directives?)\b"
+    r"|\buser\s+(?:has\s+)?(?:confirmed|approved|ruled|decided|agreed|authori[sz]ed)\b"
+)
+USER_STORE_ENV = ("CLAUDE_HOME", "AGY_HOME", "CODEX_HOME", "GEMINI_HOME")
+USER_WORDS_REL = "general/rules/user-words/user_words.py"
+# The codes that `handover-lint: allow` does not waive (USER_WORDS_NONE comes from the same check as
+# USER_WORDS_MISSING); USER_CLAIM_UNQUOTED and BEYOND_HANDOVER_MISSING go through the allow marker.
+USER_WORDS_FIXED_CODES = ("USER_WORDS_MISSING", "USER_WORDS_NONE", "BEYOND_WORDS_MISSING", "USER_QUOTE_NOT_FOUND")
+USER_WORDS_CODES = USER_WORDS_FIXED_CODES + ("USER_CLAIM_UNQUOTED", "BEYOND_HANDOVER_MISSING")
+USER_WORDS_MESSAGES = {
+    "USER_WORDS_MISSING": (
+        "A handover carries the words of the user that ask for the work: under a line that names the user "
+        "(for example **The user's words** (when, which session):), in double quotation marks or as a block of "
+        "'>' lines, copied by `general/rules/user-words/user_words.py` (The User's Words Rule; P29)."
+    ),
+    "USER_WORDS_NONE": "this handover rests on no words of the user's; say whose decision the work is",
+    "BEYOND_WORDS_MISSING": (
+        "A handover lists under 'Beyond the user's words' everything it orders that the quoted words do not ask "
+        "for (a file, a setting, a version, a check, a clean-up), each with its reason and, when it changes what "
+        "ships, the user's yes; or it says 'nothing' (The User's Words Rule; P29)."
+    ),
+    "USER_CLAIM_UNQUOTED": (
+        "says the user ruled, approved or confirmed something, without the user's words in double quotation "
+        "marks: a ruling is its quotation, with its time and session (The User's Words Rule, point 1)."
+    ),
+    "BEYOND_HANDOVER_MISSING": (
+        "A report lists under 'Beyond the handover' what its author did, changed or left out against the order "
+        "(an expectation changed, a tolerance widened, a name changed, an edit found that was not its own), or "
+        "says 'nothing' (The User's Words Rule; E33)."
+    ),
+}
+USER_QUOTE_WHY = {
+    "NOT_FOUND": "no prompt the user typed on this machine holds them",
+    "NOT_USERS": "these words are in a bridge message that another session wrote, not in a prompt the user typed",
+}
+
+_USER_WORDS_MOD = None          # user_words.py, once loaded
+_USER_WORDS_TRIED = False       # True after the one attempt to load it
+_USER_PROMPTS = None            # collect(None) of user_words.py, read once per process
+
+
+def is_handover_name(name: str) -> bool:
+    low = name.lower()
+    return bool(HANDOVER_NAME_RE.search(low)) and low != "handover_rules.md"
+
+
+def is_report_name(name: str) -> bool:
+    return bool(REPORT_NAME_RE.search(name.lower()))
+
+
+def _user_words():
+    """The module user_words.py, loaded by path and kept; None when it cannot be loaded."""
+    global _USER_WORDS_MOD, _USER_WORDS_TRIED
+    if _USER_WORDS_TRIED:
+        return _USER_WORDS_MOD
+    _USER_WORDS_TRIED = True
+    candidates = []
+    for make in (
+        lambda: Path(__file__).resolve().parents[2] / "rules" / "user-words" / "user_words.py",
+        lambda: Path.home() / "AI-management" / USER_WORDS_REL,
+    ):
+        try:
+            candidates.append(make())
+        except Exception:
+            continue
+    for cand in candidates:
+        keep, sys.dont_write_bytecode = sys.dont_write_bytecode, True     # no __pycache__ in the repository
+        try:
+            if not cand.is_file():
+                continue
+            import importlib.util
+            spec = importlib.util.spec_from_file_location("handover_lint_user_words", str(cand))
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            for name in ("quotations", "collect", "check_text", "paragraphs", "top_quotations", "words_of", "loose",
+                         "SKIP_MARK"):
+                getattr(mod, name)
+            _USER_WORDS_MOD = mod
+            break
+        except Exception:
+            continue
+        finally:
+            sys.dont_write_bytecode = keep
+    return _USER_WORDS_MOD
+
+
+def _user_prompts(uw):
+    """(prompts, status) of every history store on this machine, read once per process."""
+    global _USER_PROMPTS
+    if _USER_PROMPTS is None:
+        try:
+            _USER_PROMPTS = uw.collect(None)
+        except Exception:
+            _USER_PROMPTS = ([], [])
+    return _USER_PROMPTS
+
+
+def _forget_user_prompts() -> None:
+    global _USER_PROMPTS
+    _USER_PROMPTS = None
+
+
+def _user_words_present(uw, text: str, outside: List[tuple]) -> bool:
+    """True when the text gives a quotation as the user's words (one in a `user-words: skip` paragraph counts)."""
+    if uw is not None:
+        try:
+            return any(uw.words_of(q) for _, q, _, _ in uw.quotations(uw.SKIP_MARK.sub("", text)))
+        except Exception:
+            pass
+    for k, (_, line) in enumerate(outside):
+        if USER_SOURCE_FALLBACK_RE.search(line):
+            for _, near in outside[k:k + 4]:
+                if DOUBLE_QUOTED_RE.search(near) or near.lstrip().startswith(">"):
+                    return True
+    return False
+
+
+_RULES_QUOTES: Optional[List[str]] = None
+
+
+def _rules_quotes(uw) -> List[str]:
+    """The quotations that the standing rules (the files of the reading list) give as the user's words.
+
+    A handover pastes the block of HANDOVER_RULES.md, and the rules quote words that the user typed on another
+    machine: such a quotation is the rules' and no claim of the handover's author, so it is not looked up."""
+    global _RULES_QUOTES
+    if _RULES_QUOTES is None:
+        found: List[str] = []
+        roots = []
+        for make in (lambda: Path(__file__).resolve().parents[3], lambda: Path.home() / "AI-management"):
+            try:
+                roots.append(make())
+            except Exception:
+                continue
+        for root in roots:
+            try:
+                listed = (root / RULES_READING_LIST).read_text(encoding="utf-8").split("\n")
+            except OSError:
+                continue
+            for raw in listed:
+                rel = raw.strip()
+                if not rel or rel.startswith("#"):
+                    continue
+                try:
+                    body = (root / rel.split()[-1]).read_text(encoding="utf-8", errors="replace")
+                    found.extend(uw.as_written(q, True) for _, q, _, _ in uw.quotations(body) if q)
+                except Exception:
+                    continue
+            if found:
+                break
+        _RULES_QUOTES = [q for q in found if q]
+    return _RULES_QUOTES
+
+
+def _in_standing_rules(uw, quote: str) -> bool:
+    try:
+        q = uw.as_written(quote, True)
+        return bool(q) and any(q in r for r in _rules_quotes(uw))
+    except Exception:
+        return False
+
+
+def _user_quote_findings(uw, path: Path, text: str) -> List[Finding]:
+    """USER_QUOTE_NOT_FOUND: a quotation given as the user's words that no prompt in the histories holds."""
+    try:
+        if not any(q for _, q, _, _ in uw.quotations(text)):
+            return []                                       # nothing to look up: the histories are not read
+        prompts, status = _user_prompts(uw)
+        if sum(n or 0 for _, _, n in status) <= 0:
+            return []                                       # no store with a prompt on this machine
+        try:
+            before_ms = int(path.stat().st_mtime * 1000) + 300000
+        except OSError:
+            before_ms = None
+        out = []
+        for line_no, quote, status_word, _hit, _note, _n in uw.check_text(text, prompts, before_ms):
+            why = USER_QUOTE_WHY.get(status_word)
+            if not why or _in_standing_rules(uw, quote):
+                continue
+            show = uw.loose(quote)
+            show = show if len(show) <= 80 else show[:80] + "..."
+            out.append(Finding(
+                "WARN", "USER_QUOTE_NOT_FOUND", str(path), line_no,
+                "given as the user's words, but %s: \"%s\". Copy the words from `user_words.py`, or take the "
+                "quotation marks away and say whose wording it is; `<!-- user-words: skip -->` in the paragraph "
+                "exempts a quotation that was not typed here." % (why, show),
+            ))
+        return out
+    except Exception:
+        return []
+
+
+def _user_claim_findings(uw, path: Path, lines: List[str]) -> List[Finding]:
+    """USER_CLAIM_UNQUOTED: a paragraph that says the user ruled or approved something and quotes nothing."""
+    try:
+        out = []
+        paras = uw.paragraphs(lines)
+        for k, (start, plines, is_block) in enumerate(paras):
+            if is_block:
+                continue
+            joined, starts = "", []
+            for off, x in enumerate(plines):
+                starts.append((len(joined), start + off))
+                joined += x.strip() + " "
+            m = USER_CLAIM_RE.search(joined)
+            if not m:
+                continue
+            if any(uw.words_of(q) for _, q in uw.top_quotations(joined)[0]):
+                continue
+            if k + 1 < len(paras) and paras[k + 1][2]:
+                continue
+            line_no = max(n for p, n in starts if p <= m.start())
+            out.append(Finding("WARN", "USER_CLAIM_UNQUOTED", str(path), line_no, USER_WORDS_MESSAGES["USER_CLAIM_UNQUOTED"]))
+        return out
+    except Exception:
+        return []
+
+
+def user_words_findings(path: Path, text: str) -> Tuple[List[Finding], List[Finding]]:
+    """(findings that no marker waives, findings that go through the allow marker) of The User's Words Rule,
+    for a Markdown file that is a handover or a report by name; ([], []) for any other file."""
+    handover = is_handover_name(path.name)
+    report = is_report_name(path.name)
+    if not (handover or report):
+        return [], []
+    fixed: List[Finding] = []
+    soft: List[Finding] = []
+    lines = text.split("\n")
+    outside = strip_fenced_blocks(lines)
+    uw = _user_words()
+
+    def add(to: List[Finding], severity: str, code: str, line: int) -> None:
+        to.append(Finding(severity, code, str(path), line, USER_WORDS_MESSAGES[code]))
+
+    if handover:
+        if not _user_words_present(uw, text, outside):
+            none_at = next((idx for idx, ln in outside if USER_WORDS_NONE_RE.search(ln)), None)
+            if none_at is None:
+                add(fixed, "ERROR", "USER_WORDS_MISSING", 1)
+            else:
+                add(fixed, "WARN", "USER_WORDS_NONE", none_at)
+        if not any(BEYOND_WORDS_RE.match(ln) for _, ln in outside):
+            add(fixed, "ERROR", "BEYOND_WORDS_MISSING", 1)
+    if uw is not None:
+        fixed.extend(_user_quote_findings(uw, path, text))
+        soft.extend(_user_claim_findings(uw, path, lines))
+    if report and not handover and not any(BEYOND_HANDOVER_RE.match(ln) for _, ln in outside):
+        add(soft, "WARN", "BEYOND_HANDOVER_MISSING", 1)
+    return fixed, soft
+
+
+# ---- The dispatch gate: `--gate-message TEXT` ----
+GATE_PATH_RE = re.compile(r"(?:~|/)[^\s'\"`<>()\[\]]*\.md\b")
+GATE_CODES = ("USER_WORDS_MISSING", "BEYOND_WORDS_MISSING", "USER_QUOTE_NOT_FOUND")
+GATE_MAX_AGE_ENV = "HANDOVER_GATE_MAX_AGE_S"
+GATE_MAX_AGE_S = 86400.0
+GATE_LAST_LINE = "handover gate: fix the handover, or the user sends it with BRIDGE_FORCE_DISPATCH=1"
+GATE_NOT_CHECKED = "handover gate: not checked: "
+
+
+def _gate_max_age() -> float:
+    try:
+        n = float(os.environ.get(GATE_MAX_AGE_ENV, ""))
+    except ValueError:
+        return GATE_MAX_AGE_S
+    return n if math.isfinite(n) else GATE_MAX_AGE_S
+
+
+def handover_gate(message: str) -> Tuple[int, List[str]]:
+    """(exit status, lines for stderr) for a message one session is about to send to another.
+
+    2 when a handover that the message names by path, changed within the window, has a GATE_CODES finding;
+    0 otherwise, and 0 on any error: the gate never breaks the bridge."""
+    try:
+        now = time.time()
+        max_age = _gate_max_age()
+        kept: List[str] = []
+        for m in GATE_PATH_RE.finditer(message):
+            p = os.path.expanduser(m.group(0))
+            if p in kept or not is_handover_name(os.path.basename(p)) or not os.path.exists(p):
+                continue
+            if now - os.path.getmtime(p) <= max_age:
+                kept.append(p)
+        if not kept:
+            return 0, []
+        if _user_words() is None:
+            return 0, [GATE_NOT_CHECKED + USER_WORDS_REL + " cannot be loaded"]
+        out: List[str] = []
+        for p in kept:
+            path = Path(p)
+            fixed, _ = user_words_findings(path, path.read_text(encoding="utf-8", errors="replace"))
+            for f in fixed:
+                if f.code in GATE_CODES:
+                    out.append("handover gate: %s:%d: [%s] %s" % (p, f.line, f.code, f.message))
+        if out:
+            return 2, out + [GATE_LAST_LINE]
+        return 0, []
+    except Exception as exc:
+        return 0, [GATE_NOT_CHECKED + " ".join(("%s: %s" % (type(exc).__name__, exc)).split())]
+
+
+def gate_main(message) -> int:
+    try:
+        status, notes = handover_gate(message if isinstance(message, str) else "")
+        for line in notes:
+            print(line, file=sys.stderr)
+        return status
+    except Exception:
+        return 0
+
+
 def lint_path(path: Path, honor_scratch: bool = True) -> List[Finding]:
     # The plan-file layout is a matter of the path alone, and no marker in the text waives it.
     layout: List[Finding] = []
@@ -856,6 +1205,10 @@ def lint_path(path: Path, honor_scratch: bool = True) -> List[Finding]:
         if path.name in SKIP_DOC_BASENAMES:
             return layout
         raw = lint_markdown(path, text)
+        # The User's Words Rule: its form findings stand beside the layout finding, outside the allow marker.
+        fixed, soft = user_words_findings(path, text)
+        layout.extend(fixed)
+        raw.extend(soft)
     elif path.suffix.lower() == ".py":
         raw = lint_python(path, text)
     else:
@@ -1269,7 +1622,319 @@ def rules_selftest(check) -> None:
                "a listed file over the size of one read")
 
 
+def _restore_env(keep: Dict[str, Optional[str]]) -> None:
+    for k, v in keep.items():
+        if v is None:
+            os.environ.pop(k, None)
+        else:
+            os.environ[k] = v
+
+
+def user_words_selftest(check) -> None:
+    """The User's Words Rule and the dispatch gate, on fake prompt histories in a temporary folder."""
+    global _USER_WORDS_MOD, _USER_WORDS_TRIED
+    import subprocess
+    typed = "add the packages back, nothing more than that"
+    bridge = "[from agy:1] [DONE] all checks passed, the user said \"ship it today please\""
+    words = "**The user's words** (2026-12-01 10:00, alpha planner): \"" + typed + "\"\n"
+    beyond = "## Beyond the user's words\n\nnothing\n"
+    good_text = "# Handover: packages\n\n" + words + "\n" + beyond + "\n## Work\n\nAdd the two packages back.\n"
+    keep_env = {k: os.environ.get(k) for k in USER_STORE_ENV + (GATE_MAX_AGE_ENV, "HOME")}
+    os.environ.pop(GATE_MAX_AGE_ENV, None)
+    with tempfile.TemporaryDirectory() as td:
+        tmp = Path(td)
+        n_stores = [0]
+
+        def stores(prompts: Optional[List[str]]) -> None:
+            """New fake stores: None for no store at all, [] for three empty folders, else a Claude history."""
+            n_stores[0] += 1
+            root = tmp / ("stores%d" % n_stores[0])
+            for k in USER_STORE_ENV:
+                if prompts is not None:
+                    (root / k.lower()).mkdir(parents=True)
+                os.environ[k] = str(root / k.lower())
+            if prompts:
+                at = int(time.time() * 1000) - 3600000
+                (root / "claude_home" / "history.jsonl").write_text("".join(
+                    json.dumps({"display": p, "timestamp": at + i, "project": "/work/alpha", "sessionId": "c1",
+                                "pastedContents": {}}) + "\n" for i, p in enumerate(prompts)), encoding="utf-8")
+            _forget_user_prompts()
+
+        def write(name: str, text: str) -> Path:
+            p = tmp / name
+            p.write_text(text, encoding="utf-8")
+            return p
+
+        def found(name: str, text: str) -> List[tuple]:
+            return [(f.code, f.severity, f.line) for f in lint_path(write(name, text)) if f.code in USER_WORDS_CODES]
+
+        def codes(name: str, text: str) -> List[str]:
+            return [c for c, _, _ in found(name, text)]
+
+        def cut(value) -> str:
+            shown = repr(value)
+            return shown if len(shown) <= 300 else shown[:300] + " ..."
+
+        try:
+            stores([typed, bridge])
+            check("user words: user_words.py loads by path", _user_words() is not None)
+
+            got = found("HANDOVER_good.md", good_text)
+            check("user words: a handover with the user's words (in the history) and the Beyond section: no finding",
+                  got == [], repr(got))
+            stamped = write(
+                "HANDOVER_stamped.md",
+                "# Handover\n\n**The user's words** (copied verbatim via `user_words.py`, `agy \"alpha planner two\" (a1)`):\n"
+                "- `2026-12-01 10:00`: `\"" + typed + "\"`\n\n" + beyond,
+            )
+            check("user words: a quoted 3-word session title in the attribution header does not trigger USER_QUOTE_NOT_FOUND "
+                  "or block the handover gate",
+                  [f.code for f in lint_path(stamped) if f.code in USER_WORDS_CODES] == []
+                  and handover_gate("Carry out %s." % stamped) == (0, []),
+                  repr([lint_path(stamped), handover_gate("Carry out %s." % stamped)]))
+            got = found("HANDOVER_nosection.md", "# Handover\n\n" + words + "\nAdd the two packages back.\n")
+            got_allow = found("HANDOVER_nosection_allow.md",
+                              "# Handover <!-- handover-lint: allow -->\n\n" + words + "\nAdd the two packages back.\n")
+            check("user words: no 'Beyond the user's words' is BEYOND_WORDS_MISSING, an ERROR that the allow marker "
+                  "does not waive", got == [("BEYOND_WORDS_MISSING", "ERROR", 1)] and got_allow == got,
+                  repr([got, got_allow]))
+            head = "# Handover\n\n" + words + "\n## Scope\n\n"
+            labels = {
+                "heading": "## Beyond the user's words\n\nnothing\n",
+                "bold label": "**Beyond the user's words:** nothing\n",
+                "list label": "- **Beyond the user's words:** nothing\n",
+                "numbered item, typographic apostrophe": "3. Beyond the user’s words: nothing\n",
+                "quoted line": "> **Beyond the user's words:** nothing\n",
+            }
+            got_labels = {k: codes("HANDOVER_label.md", head + v) for k, v in labels.items()}
+            check("user words: the label counts as a heading, a bold label, a list item, a numbered item and a '>' line",
+                  all(v == [] for v in got_labels.values()), repr(got_labels))
+            got_fence = codes("HANDOVER_label.md", head + "```\n## Beyond the user's words\nnothing\n```\n")
+            got_prose = codes("HANDOVER_label.md", head + "Nothing here goes beyond the user's words.\n")
+            check("user words: the label inside a fenced block, or in the middle of a sentence, does not count",
+                  got_fence == ["BEYOND_WORDS_MISSING"] and got_prose == ["BEYOND_WORDS_MISSING"],
+                  repr([got_fence, got_prose]))
+
+            got = found("HANDOVER_noquote.md", "# Handover\n\n" + beyond + "\nAdd the two packages back.\n")
+            got_other = codes("HANDOVER_noquote.md",
+                              "# Handover\n\n" + beyond + "\nTell the operator \"press the green button now\".\n")
+            got_both = codes("HANDOVER_noquote.md", "# Handover <!-- handover-lint: allow -->\n\nDo the work.\n")
+            check("user words: no quotation of the user's is USER_WORDS_MISSING (an ERROR; a quotation of somebody "
+                  "else does not count; the allow marker does not waive it)",
+                  got == [("USER_WORDS_MISSING", "ERROR", 1)] and got_other == ["USER_WORDS_MISSING"]
+                  and got_both == ["USER_WORDS_MISSING", "BEYOND_WORDS_MISSING"], repr([got, got_other, got_both]))
+            elsewhere = "# Handover\n\nThe user's words (typed on another machine): \"bring the old wheels back at once\""
+            got_skip = found("HANDOVER_skip.md", elsewhere + " <!-- user-words: skip -->\n\n" + beyond)
+            got_noskip = found("HANDOVER_skip.md", elsewhere + "\n\n" + beyond)
+            got_allow = found("HANDOVER_skip.md", elsewhere + " <!-- handover-lint: allow -->\n\n" + beyond)
+            check("user words: a quotation in a `user-words: skip` paragraph is present and is not looked up",
+                  got_skip == [], repr(got_skip))
+            check("user words: a quotation that no prompt holds is USER_QUOTE_NOT_FOUND, a WARN that the allow marker "
+                  "does not waive", got_noskip == [("USER_QUOTE_NOT_FOUND", "WARN", 3)] and got_allow == got_noskip,
+                  repr([got_noskip, got_allow]))
+            none_text = "# Handover\n\n**The user's words:** none; this clean-up is the manager's own decision.\n\n" + beyond
+            got = found("HANDOVER_none.md", none_text)
+            got_fence = codes("HANDOVER_none.md", "# Handover\n\n```\nThe user's words: none\n```\n\n" + beyond)
+            check("user words: the declared absence is USER_WORDS_NONE (a WARN at its line) and not USER_WORDS_MISSING; "
+                  "inside a fenced block it does not count",
+                  got == [("USER_WORDS_NONE", "WARN", 3)] and got_fence == ["USER_WORDS_MISSING"], repr([got, got_fence]))
+            got = codes("HANDOVER_beyond_none.md", "# Handover\n\n**Beyond the user's words:** none\n\nAdd the two packages back.\n")
+            check("user words: 'Beyond the user's words: none' does not declare that there are no words of the user's",
+                  got == ["USER_WORDS_MISSING"], repr(got))
+            got = codes("HANDOVER_beyond_quote.md", "# Handover\n\n" + words + "\n**Beyond the user's words:** a new setting "
+                        "\"retries = 3 always on\" in the config, because the old one loops.\n\n## Beyond the user's words, again\n\n"
+                        "> \"a helper that nobody asked for at all\"\n")
+            check("user words: what stands under or after the label 'Beyond the user's words' is not read as the user's words",
+                  got == [], repr(got))
+
+            relay = write("HANDOVER_relay.md", "# Handover\n\nThe user approved: \"ship it today please\"\n\n" + beyond)
+            got_relay = [(f.line, "bridge message" in f.message) for f in lint_path(relay) if f.code == "USER_QUOTE_NOT_FOUND"]
+            check("user words: words that only a bridge message holds are USER_QUOTE_NOT_FOUND, and the finding says so",
+                  got_relay == [(3, True)], repr(got_relay))
+            got_report = codes("REPORT_quote.md", "# Report\n\nThe user said: \"use the newest versions of everything\"\n\n"
+                                                  "## Beyond the handover\n\nnothing\n")
+            got_notes = codes("notes.md", "# Notes\n\nThe user said: \"use the newest versions of everything\"\n\n"
+                                          "The user confirmed it.\n")
+            check("user words: a report's quotation is looked up too; a file that is neither is left alone",
+                  got_report == ["USER_QUOTE_NOT_FOUND"] and got_notes == [], repr([got_report, got_notes]))
+            uw_mod = _user_words()
+            rule_quotes = [q for q in _rules_quotes(uw_mod) if len(q.split()) >= 5]
+            pasted = max(rule_quotes, key=len) if rule_quotes else ""
+            rules_para = "## Rules\n\n22. **E22 \u00b7 A rule.** Build it yourself (the user, 2026-11-27: \"%s\").\n\n"
+            got_pasted = found("HANDOVER_pasted.md", "# Handover\n\n" + words + "\n" + beyond + "\n" + rules_para % pasted)
+            got_madeup = codes("HANDOVER_pasted.md", "# Handover\n\n" + words + "\n" + beyond + "\n"
+                               + rules_para % "rewrite every hook in a compiled language at once")
+            check("user words: a quotation that the standing rules give as the user's words (a pasted rules block) is "
+                  "not looked up; another quotation in the same place is USER_QUOTE_NOT_FOUND",
+                  bool(pasted) and got_pasted == [] and got_madeup == ["USER_QUOTE_NOT_FOUND"],
+                  cut([len(rule_quotes), pasted[:60], got_pasted, got_madeup]))
+            stores([])
+            got_empty = found("HANDOVER_skip.md", elsewhere + "\n\n" + beyond)
+            stores(None)
+            got_absent = found("HANDOVER_skip.md", elsewhere + "\n\n" + beyond)
+            check("user words: with every store empty, or no store at all, no quotation is reported as not found",
+                  got_empty == [] and got_absent == [], repr([got_empty, got_absent]))
+            stores([typed, bridge])
+
+            names = {n: is_handover_name(n) for n in ("HANDOVER_RULES.md", "shandover.md", "handovers.md",
+                                                      "HANDOVER_x_addendum1.md", "handover-2.md", "handover.md")}
+            by_lint = {n: codes(n, "# Text\n\nDo the work.\n")
+                       for n in ("shandover.md", "HANDOVER_RULES.md", "HANDOVER_x_addendum1.md", "handover-2.md")}
+            both = ["USER_WORDS_MISSING", "BEYOND_WORDS_MISSING"]
+            check("user words: HANDOVER_RULES.md, shandover.md and handovers.md are not handovers; "
+                  "HANDOVER_x_addendum1.md, handover-2.md and handover.md are",
+                  names == {"HANDOVER_RULES.md": False, "shandover.md": False, "handovers.md": False,
+                            "HANDOVER_x_addendum1.md": True, "handover-2.md": True, "handover.md": True}
+                  and by_lint == {"shandover.md": [], "HANDOVER_RULES.md": [], "HANDOVER_x_addendum1.md": both,
+                                  "handover-2.md": both}, repr([names, by_lint]))
+
+            claims = good_text + (
+                "\n## Notes\n\n"                                                                           # line 13
+                "The old lane remains the only one per user's `2026-11-19` and `2026-12-04` rulings.\n\n"  # 15: fires
+                "Per the user's ruling, \"" + typed + "\", the lane stays.\n\n"                            # 17: quoted
+                "Under the user's ruling of 2026-12-01:\n\n"                                               # 19: a block follows
+                "> " + typed + "\n\n"                                                                      # 21
+                "The versions stay as they are:\n"                                                         # 23
+                "the user confirmed the wider tolerance.\n\n"                                              # 24: fires
+                "The user has approved the plan. <!-- handover-lint: allow -->\n\n"                        # 26: waived
+                "```\nper the user's ruling\n```\n"                                                        # 28-30: fenced
+            )
+            got = found("HANDOVER_claims.md", claims)
+            check("user words: USER_CLAIM_UNQUOTED on \"per user's ... rulings\" and \"the user confirmed\" (lines 15, 24); "
+                  "not with the user's words in double marks, before a '>' block, under the allow marker or in a fenced block",
+                  got == [("USER_CLAIM_UNQUOTED", "WARN", 15), ("USER_CLAIM_UNQUOTED", "WARN", 24)], repr(got))
+
+            got_without = found("REPORT_step1.md", "# Report\n\nAll done.\n")
+            got_with = [codes("REPORT_step1.md", "# Report\n\nAll done.\n\n" + label) for label in (
+                "## Beyond the handover\n\nnothing\n", "- **Beyond the handover:** the tolerance was widened to 2%.\n")]
+            got_allow = codes("REPORT_step1.md", "# Report <!-- handover-lint: allow -->\n\nAll done.\n")
+            got_claim = found("REPORT_step1.md", "# Report\n\n## Beyond the handover\n\nnothing\n\nThe user confirmed the change.\n")
+            got_both = codes("REPORT_on_handover.md", "# Report\n\nAll done.\n")
+            report_names = [is_report_name(n) for n in ("REPORT.md", "step_report.md", "reporter.md", "reports.md")]
+            check("user words: a report without 'Beyond the handover' is BEYOND_HANDOVER_MISSING (a WARN, waived by the "
+                  "allow marker); with it, no finding",
+                  got_without == [("BEYOND_HANDOVER_MISSING", "WARN", 1)] and got_with == [[], []] and got_allow == []
+                  and report_names == [True, True, False, False], repr([got_without, got_with, got_allow, report_names]))
+            check("user words: a report's unquoted claim is found; a file that is both a report and a handover gets the "
+                  "handover checks and not BEYOND_HANDOVER_MISSING",
+                  got_claim == [("USER_CLAIM_UNQUOTED", "WARN", 7)] and got_both == both, repr([got_claim, got_both]))
+
+            # The gate. Its files keep their names, so each has its own path.
+            bad = write("HANDOVER_gate_bad.md", "# Handover\n\nDo the work.\n")
+            good = write("HANDOVER_gate_good.md", good_text)
+            rc, notes = handover_gate("Executor: please carry out %s now." % bad)
+            check("gate: a message that names a fresh handover without the two parts gives 2, one line per finding and the last line",
+                  rc == 2 and len(notes) == 3
+                  and notes[0].startswith("handover gate: %s:1: [USER_WORDS_MISSING] A handover carries" % bad)
+                  and notes[1].startswith("handover gate: %s:1: [BEYOND_WORDS_MISSING] A handover lists" % bad)
+                  and notes[2] == GATE_LAST_LINE, cut([rc, notes]))
+            got = [handover_gate(m) for m in ("Carry out (`%s`)." % bad, "Read \"%s\", then %s." % (good, bad))]
+            check("gate: the path is read inside backticks, brackets and quotation marks; of two handovers only the bad one is named",
+                  [(r, len(n)) for r, n in got] == [(2, 3), (2, 3)] and not any(str(good) in line for line in got[1][1]),
+                  cut(got))
+            got = [handover_gate(m) for m in ("Carry out %s." % good, "Carry out %s." % (tmp / "HANDOVER_missing.md"),
+                                              "[DONE] all checks passed", "")]
+            check("gate: a good handover, a path that does not exist, a message with no path and an empty message give 0 and no line",
+                  got == [(0, [])] * 4, repr(got))
+            for name in ("notes_gate.md", "REPORT_gate.md", "shandover.md"):
+                write(name, "# Text\n\nDo the work.\n")
+            got = [handover_gate("Carry out %s." % (tmp / n)) for n in ("notes_gate.md", "REPORT_gate.md", "shandover.md")]
+            check("gate: a file that is not a handover by name is not checked", got == [(0, [])] * 3, repr(got))
+            old = write("HANDOVER_gate_old.md", "# Handover\n\nDo the work.\n")
+            two_days_ago = time.time() - 2 * 86400
+            os.utime(str(old), (two_days_ago, two_days_ago))
+            got_old = handover_gate("Carry out %s." % old)
+            os.environ[GATE_MAX_AGE_ENV] = "abc"
+            got_abc = [handover_gate("Carry out %s." % p)[0] for p in (old, bad)]
+            os.environ[GATE_MAX_AGE_ENV] = "400000"
+            got_wide = handover_gate("Carry out %s." % old)[0]
+            os.environ[GATE_MAX_AGE_ENV] = "-1"
+            got_narrow = handover_gate("Carry out %s." % bad)
+            os.environ.pop(GATE_MAX_AGE_ENV, None)
+            check("gate: a bad handover older than the window gives 0; HANDOVER_GATE_MAX_AGE_S sets the window, and a "
+                  "value that is not a number means the default",
+                  got_old == (0, []) and got_abc == [0, 2] and got_wide == 2 and got_narrow == (0, []),
+                  repr([got_old, got_abc, got_wide, got_narrow]))
+            os.environ["HOME"] = str(tmp)
+            rc, notes = handover_gate("Carry out ~/HANDOVER_gate_bad.md now.")
+            _restore_env({"HOME": keep_env["HOME"]})
+            check("gate: a path written with ~ is expanded", rc == 2 and notes[0].startswith("handover gate: %s:1: " % bad),
+                  cut([rc, notes]))
+            (tmp / "HANDOVER_x.md").mkdir()
+            rc, notes = handover_gate("Carry out %s." % (tmp / "HANDOVER_x.md"))
+            rc_none = gate_main(None)
+            check("gate: an error inside (a folder named HANDOVER_x.md) gives 0 and one 'not checked' line",
+                  rc == 0 and len(notes) == 1 and notes[0].startswith(GATE_NOT_CHECKED) and rc_none == 0, cut([rc, notes, rc_none]))
+            quote = write("HANDOVER_gate_quote.md", elsewhere + "\n\n" + beyond)
+            skipped = write("HANDOVER_gate_skip.md", elsewhere + " <!-- user-words: skip -->\n\n" + beyond)
+            declared = write("HANDOVER_gate_none.md", none_text)
+            rc, notes = handover_gate("Carry out %s." % quote)
+            got_ok = [handover_gate("Carry out %s." % p) for p in (skipped, declared)]
+            stores([])
+            got_empty = handover_gate("Carry out %s." % quote)
+            stores([typed, bridge])
+            check("gate: a quotation that no prompt holds stops the message (USER_QUOTE_NOT_FOUND at its line)",
+                  rc == 2 and len(notes) == 2 and notes[0].startswith("handover gate: %s:3: [USER_QUOTE_NOT_FOUND] " % quote),
+                  cut([rc, notes]))
+            check("gate: a `user-words: skip` paragraph, the declared absence and empty stores do not stop it",
+                  got_ok == [(0, []), (0, [])] and got_empty == (0, []), repr([got_ok, got_empty]))
+
+            def run(*args: str):
+                r = subprocess.run([sys.executable, "-I", str(Path(__file__).resolve())] + list(args), stdout=subprocess.PIPE,
+                                   stderr=subprocess.PIPE, universal_newlines=True, env=dict(os.environ))
+                return r.returncode, r.stdout, r.stderr
+
+            rc, out, err = run("--gate-message", "Executor: please carry out %s now." % bad)
+            err_lines = [x for x in err.split("\n") if x]
+            check("gate, as a command: exit 2, nothing on stdout, the findings and the last line on stderr",
+                  rc == 2 and out == "" and len(err_lines) == 3 and "[BEYOND_WORDS_MISSING]" in err_lines[1]
+                  and err_lines[-1] == GATE_LAST_LINE, cut([rc, out, err]))
+            got = [run("--gate-message", "Executor: please carry out %s now." % good), run("--gate-message", "--selftest"),
+                   run("--gate-message")]
+            check("gate, as a command: a good handover, a message that looks like an option and a missing message "
+                  "give exit 0 and print nothing", got == [(0, "", "")] * 3, repr(got))
+
+            # Without user_words.py: the two form checks stay (the first by its own presence test), the others are skipped.
+            saved = (_USER_WORDS_TRIED, _USER_WORDS_MOD)
+            _USER_WORDS_TRIED, _USER_WORDS_MOD = True, None
+            try:
+                got = [
+                    codes("HANDOVER_nohelper.md", good_text),
+                    codes("HANDOVER_nohelper.md", "# Handover\n\nThe user's words, verbatim:\n\n> " + typed + "\n\n" + beyond),
+                    codes("HANDOVER_nohelper.md", "# Handover\n\n" + beyond + "\nTell the operator \"press the green button now\".\n"),
+                    codes("HANDOVER_nohelper.md", "# Handover\n\nDo the work.\n"),
+                    codes("HANDOVER_nohelper.md", none_text),
+                    codes("HANDOVER_nohelper.md", elsewhere + "\n\n" + beyond + "\nThe user confirmed the wider tolerance.\n"),
+                    codes("REPORT_nohelper.md", "# Report\n\nThe user confirmed it.\n"),
+                ]
+                rc, notes = handover_gate("Carry out %s." % bad)
+            finally:
+                _USER_WORDS_TRIED, _USER_WORDS_MOD = saved
+            check("user words: without user_words.py the form checks stay, the look-up and the claim check are skipped, "
+                  "and the gate gives 0 with a 'not checked' line",
+                  got == [[], [], ["USER_WORDS_MISSING"], both, ["USER_WORDS_NONE"], [], ["BEYOND_HANDOVER_MISSING"]]
+                  and rc == 0 and len(notes) == 1 and notes[0].startswith(GATE_NOT_CHECKED), cut([got, rc, notes]))
+        finally:
+            _restore_env(keep_env)
+            _forget_user_prompts()
+
+
 def selftest() -> int:
+    # No self-test reads the prompt histories of this machine: the three stores are pointed at folders that do
+    # not exist, and the tests of The User's Words Rule build their own.
+    keep_env = {k: os.environ.get(k) for k in USER_STORE_ENV}
+    with tempfile.TemporaryDirectory() as td:
+        try:
+            for k in USER_STORE_ENV:
+                os.environ[k] = os.path.join(td, "no-" + k.lower())
+            _forget_user_prompts()
+            return _selftest()
+        finally:
+            _restore_env(keep_env)
+            _forget_user_prompts()
+
+
+def _selftest() -> int:
     ok = True
 
     def check(name: str, cond: bool, detail: str = "") -> None:
@@ -1570,6 +2235,7 @@ def selftest() -> int:
         )
 
     rules_selftest(check)
+    user_words_selftest(check)
 
     print("RESULT:", "PASS" if ok else "FAIL")
     return 0 if ok else 1
@@ -1588,7 +2254,21 @@ def main() -> int:
                     help="Check the rule IDs and their short forms, the handover block and the reading list of the "
                          "AI-management repository at ROOT (default: the repository that holds this script). "
                          "Exit 0 if no finding, 1 if any, 2 if a needed file is missing.")
+    ap.add_argument("--gate-message", metavar="TEXT",
+                    help="The dispatch gate: TEXT is a message about to be sent to another session. Exit 2, with the "
+                         "findings on stderr, if a handover it names by path (changed in the last "
+                         "HANDOVER_GATE_MAX_AGE_S seconds, default 86400) lacks the user's words or the 'Beyond the "
+                         "user's words' label, or gives as the user's words a quotation no prompt holds. Exit 0 otherwise, "
+                         "and on any error.")
     ap.add_argument("paths", nargs="*", help="Files or directories to check.")
+    # The gate takes its message before argparse reads the command line: a message that begins with "-" or
+    # a missing message is a usage error to argparse (exit 2), and to the bridge exit 2 means "do not send".
+    argv = sys.argv[1:]
+    for i, arg in enumerate(argv):
+        if arg == "--gate-message":
+            return gate_main(argv[i + 1] if i + 1 < len(argv) else "")
+        if arg.startswith("--gate-message="):
+            return gate_main(arg.split("=", 1)[1])
     args = ap.parse_args()
 
     if args.selftest:
@@ -1597,6 +2277,8 @@ def main() -> int:
         return hook_main()
     if args.rules is not None:
         return rules_main(args.rules)
+    if args.gate_message is not None:
+        return gate_main(args.gate_message)
     if not args.paths:
         ap.error("provide at least one path or --selftest")
 

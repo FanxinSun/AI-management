@@ -25,5 +25,9 @@ general/tools/handover-lint/README.md
 general/rules/project-planning/The_Project_Planning_Rule.md
 general/rules/brand-neutrality/The_Brand_Neutrality_Rule.md
 general/rules/script-delivery/The_Script_Delivery_Rule.md
+agy/rules/model-tier-setup/The_Agy_Model_Tier_Rule.md
+general/rules/team-seat-locks/The_Team_Seat_Lock_Rule.md
+general/rules/user-words/The_Users_Words_Rule.md
+general/rules/act-on-it/The_Act_On_It_Rule.md
 linux general/guides/agent-control-wsl/How_to_Control_Agent_Sessions_WSL.md
 darwin general/guides/agent-control-macos/How_to_Control_Agent_Sessions_macOS.md

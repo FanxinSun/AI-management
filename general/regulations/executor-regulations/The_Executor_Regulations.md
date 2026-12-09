@@ -18,7 +18,7 @@ records what was seen of each agent. It makes no rule for one brand: a failure s
 rule for the seat.
 
 **One ID per rule** (2026-12-03). A1 to A34 (with A10a and A20a) are Part A's rules and B1 to B39 Part B's. Their
-short forms are E1 to E30 in [`EXECUTOR_RULES_BLOCK.md`](EXECUTOR_RULES_BLOCK.md) and P1 to P25 in
+short forms are E1 to E35 in [`EXECUTOR_RULES_BLOCK.md`](EXECUTOR_RULES_BLOCK.md) and P1 to P32 in
 [`PLANNER_RULES_BLOCK.md`](PLANNER_RULES_BLOCK.md), each naming the A and B rules it shortens; §1 to §12 are the
 sections of `~/.claude/CLAUDE.md`. Cite a rule by its ID, never by a bare number, which meant a different rule in
 each file. `general/tools/handover-lint/check_spec.py --rules` checks the IDs, their coverage and the handover block.
@@ -251,11 +251,9 @@ standing rules: for Claude Code, `~/.claude/CLAUDE.md`.
 34. **A34 · Real-case sample upload (user, 2026-12-02):** every AI session on every machine has the standing obligation to
     assist collecting and uploading AI-draft + owner-feedback cases into `FanxinSun/ownvoice-real-cases`
     (`~/ownvoice-private/ownvoice-real-cases` on macOS/Linux, `/mnt/d/ownvoice-real-cases` on WSL).
-    - On user request (or once non-intrusively after a multi-round prose revision is approved/sent, uploading ONLY with
-      the user's explicit yes), follow `AGENT_SUBMISSION_GUIDE.md`: copy drafts/transcripts/photos verbatim by script
-      into `incoming/<YYYYMMDD>_<machine>_<source_id>_r<round>/`, preserve `source_id` across rounds, record typed
-      `owner_approval`, run `python3 tools/validate_submission.py`, verify `isPrivate == true`, and push with
-      `bash tools/upload_case.sh`.
+    - On user request, or once non-intrusively after a multi-round prose revision is approved or sent; uploading
+      ONLY with the user's explicit yes. The steps (`AGENT_SUBMISSION_GUIDE.md`, typed `owner_approval`,
+      `tools/validate_submission.py`, `isPrivate == true`, `tools/upload_case.sh`) are written out in E30.
     - Never put raw drafts or case prose into public repos or bridge messages (counts, hashes, IDs only). See
       [The Real-Case Sample Upload Regulation](../real-case-sample-upload/The_Real_Case_Sample_Upload_Regulation.md).
 
@@ -286,6 +284,11 @@ The quotation is the rule. Where the points below seem to differ from it, the qu
 Its standing form is P1 of [`PLANNER_RULES_BLOCK.md`](PLANNER_RULES_BLOCK.md), installed for every brand, and
 for Claude Code §1 of `~/.claude/CLAUDE.md`. The paste-in form of 2026-11-17 is kept in
 [the history](Executor_Regulations_History.md#the-main-sessions-seat-its-paste-in-form-of-2026-11-17).
+
+**Held by locks since 2026-12-06** (the user: "add some hard locks to the manager/executor team working
+combination setup"): seats and tiers, the manager's least labour, no idle executor, no timer on the manager. The
+harness refuses what breaks them: [The Team Seat Lock Rule](../../rules/team-seat-locks/The_Team_Seat_Lock_Rule.md)
+(P26 to P28, E31, E32).
 
 ### Rules from the manager's own mistakes
 
@@ -354,10 +357,11 @@ These are suggestions from the manager's own mistakes. Several executor failures
     - Keep nudges to two or three lines (B1). After each one, look within about a minute for a sign of work: a reply,
       a commit or a new file. If there is none, ask the user to look at the tab. See
       [How to Control Agent Sessions (WSL)](../../guides/agent-control-wsl/How_to_Control_Agent_Sessions_WSL.md).
-22. **B22 · Codex usage limits: automated auto-resume and supervisor monitoring** (user, 2026-11-17; automated
-    2026-11-28).
-    - Codex cannot resume itself after its usage limit resets. `codex-auto-resume` (a systemd user timer, every 30 s)
-      reads each session's reset time and sends the resume prompt through `send_to_tty.sh` once quota resets;
+22. **B22 · Codex and agy usage limits: automated auto-resume and supervisor monitoring** (user, 2026-11-17;
+    automated 2026-11-28).
+    - Codex and agy cannot resume themselves after a usage limit resets. `codex-auto-resume` (every 30 s: a systemd
+      timer, on macOS a LaunchAgent) reads each session's reset time (agy: from its own log, since 2026-12-03) and
+      sends the resume prompt through `send_to_tty.sh` once quota resets;
       `codex-auto-resume --status` shows the countdowns.
     - On resuming, the executor checks the files it was writing for half-made edits, repairs or reports them, and
       logs the interruption before it goes on.
@@ -489,15 +493,14 @@ These are suggestions from the manager's own mistakes. Several executor failures
       word for word and sent only after the user's yes for that text (A32).
     - A yes to upload a file is not a yes to text added to it. No handover orders such a send without that yes
       quoted.
-    - **No external file upload or submission without explicit user permission (user, 2026-12-02):** No handover or `/goal` loop may upload or submit any file to an external site/platform under the user's account without the user's explicit yes for that upload, even after submission slots reopen or offline checks pass.
+    - **No external file upload or submission without the user's explicit yes for that upload (user, 2026-12-02;
+      A32):** no handover and no `/goal` loop orders one, even after submission slots reopen or offline checks pass.
 38. **B38 · On WSL, data goes on a Windows drive (user, 2026-11-30).**
     - A handover or plan step that downloads or writes large data on WSL names its folder under `/mnt/<drive>/`, never
       the WSL disk, and the commands for the user name that folder (A33).
     - Check the drive's free space against the size before you order it.
-39. **B39 · Real-case sample upload (user, 2026-12-02).**
-    - Every AI session on every machine has the standing obligation to assist collecting and uploading AI-draft +
-      owner-feedback cases into `FanxinSun/ownvoice-real-cases` following `AGENT_SUBMISSION_GUIDE.md` (with explicit
-      owner approval and typed `owner_approval`, A34).
-    - Never put raw drafts or case prose into public repos, handovers in public repos, or bridge messages (counts,
-      hashes, IDs only). See
-      [The Real-Case Sample Upload Regulation](../real-case-sample-upload/The_Real_Case_Sample_Upload_Regulation.md).
+39. **B39 · Real-case sample upload (user, 2026-12-02).** The planner's part of A34: assist the collection and
+    upload into `FanxinSun/ownvoice-real-cases`, order no upload without the owner's explicit approval (typed
+    `owner_approval`), and keep raw drafts and case prose out of public repos, handovers in public repos and bridge
+    messages (counts, hashes, IDs only). See
+    [The Real-Case Sample Upload Regulation](../real-case-sample-upload/The_Real_Case_Sample_Upload_Regulation.md).

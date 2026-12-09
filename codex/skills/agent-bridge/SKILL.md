@@ -77,6 +77,20 @@ complete report path and outcome in the final notice. `send_to_tty.sh` inspects
 Claude transcripts and console buffers before sending so Enter will not answer an
 open picker dialog (`D89`/`D90`).
 
+Seat gate (2026-12-06): a manager's order to a session seated as `audit` or `runner` is refused with
+`exit 2` while that session's model and effort are not on its seat's tier (an audit strictly above the
+normal executor's, a runner strictly below it). A `--raw` send passes, so the tier can be switched.
+`seat-lock check` shows every session's seat and tier; the rule is
+`~/AI-management/general/rules/team-seat-locks/The_Team_Seat_Lock_Rule.md`.
+
+Handover gate (2026-12-07): a manager-seated session's message that names a handover by its path (a
+Markdown file with `handover` in its name, changed in the last 24 hours) is refused with `exit 2`
+when that handover gives no quotation of the user's words, has no line that begins with the label
+`Beyond the user's words`, or gives as the user's words what the user did not type. The refusal
+prints the findings: fix the handover and send again. A `--raw` send and an executor's report are
+not checked. `BRIDGE_FORCE_DISPATCH=1` is the user's switch. The rule is
+`~/AI-management/general/rules/user-words/The_Users_Words_Rule.md`.
+
 On WSL, if the user explicitly asks you to open or resume a Windows Terminal tab via
 `wt.exe`, never put an unescaped `;` (such as `bash -lc '<cmd>; exec bash'`) in the
 command — `wt.exe` treats `;` as its own subcommand delimiter and spawns a broken

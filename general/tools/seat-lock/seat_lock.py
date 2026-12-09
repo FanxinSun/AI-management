@@ -1,0 +1,2564 @@
+#!/usr/bin/env python3
+"""seat_lock.py: the hard locks of the manager/executor team setup (the user, 2026-12-06).
+
+Rule text: general/rules/team-seat-locks/The_Team_Seat_Lock_Rule.md
+
+A seat is read from a session's user-given title and, for the executor seats only, from its bridge-registered
+name; by whole words, in any letter case:
+
+  manager   Manager, Router, Committee, CEO, CTO, Planner   ("Dirty" beside one: a hybrid, it does its on-topic jobs)
+  audit     Audit, Auditor                                   a special executor, above the normal executor's tier
+  runner    Runner                                           runs planned work, below the normal executor's tier
+  executor  Executor, Exec, Prep, Tree                       the normal executor
+
+Subcommands:
+  hook claude pretool|stop     stdin: a Claude Code hook JSON; stdout: the decision JSON, or nothing
+  hook agy pretool|stop        stdin: an agy hook JSON; stdout: the decision JSON; with no decision, nothing for
+                               pretool and "{}" for stop (agy reads "{}" from a PreToolUse hook as a refusal)
+  hook codex                   stdin: a Codex hook JSON (PreToolUse or Stop); stdout: the decision JSON, or nothing
+  gate SENDER_PID TARGET_PID   the bridge's dispatch gate: exit 0 = send, exit 2 = refused (the reason on stderr)
+  check [--json]               every live session: seat, tier, verdict. Exit 0 clean, 1 a lock is broken
+  seat PID                     one session: name, seat, tier
+  classify SEAT 'COMMAND'      what the locks say about a shell command; SEAT is manager, manager+dirty, executor, ...
+  --selftest                   exit 0 passed, 1 failed
+
+A hook never breaks a session: on any error it prints nothing and the tool call goes through (fail open).
+The Stop hooks also keep any session, whatever its seat, going once when its reply ends by offering the next step
+as a question that needs no user gate (The Act-On-It Rule: general/rules/act-on-it/The_Act_On_It_Rule.md).
+The Codex Stop hook also keeps a Codex session going once when its reply turns something down (the rules as the
+reason, or in other words), hands the work back to the user, answers back, or steps down (The Codex Obey-The-User
+Rule, Codex only:
+codex/rules/obey-the-user/The_Codex_Obey_The_User_Rule.md).
+The off switch AI_MGMT_SEAT_LOCK_OFF=1 is the user's; an agent never sets it.
+Standard library only. Run it as: /usr/bin/python3 -I -B seat_lock.py ...
+"""
+
+import glob
+import hashlib
+import json
+import os
+import re
+import shlex
+import subprocess
+import sys
+import time
+
+HOME = os.path.expanduser("~")
+HERE = os.path.dirname(os.path.realpath(__file__))
+REPO = os.path.dirname(os.path.dirname(os.path.dirname(HERE)))
+RULE_DOC = os.path.join(REPO, "general", "rules", "team-seat-locks", "The_Team_Seat_Lock_Rule.md")
+BRIDGE_SH = os.path.join(REPO, "general", "tools", "agent-bridge", "send_to_tty.sh")
+ACT_RULE_DOC = os.path.join(REPO, "general", "rules", "act-on-it", "The_Act_On_It_Rule.md")
+OBEY_RULE_DOC = os.path.join(REPO, "codex", "rules", "obey-the-user", "The_Codex_Obey_The_User_Rule.md")
+TIERS_FILE = os.environ.get("AI_MGMT_SEAT_TIERS") or os.path.join(HERE, "seat-tiers.tsv")
+
+
+def _env_dir(var, default):
+    return os.environ.get(var) or default
+
+
+STATE_DIR = _env_dir("AI_MGMT_SEAT_LOCK_DIR", os.path.join(HOME, ".ai-management", "seat-lock"))
+CLAUDE_HOME = _env_dir("CLAUDE_HOME", os.path.join(HOME, ".claude"))
+AGY_HOME = _env_dir("AGY_HOME", os.path.join(HOME, ".gemini", "antigravity-cli"))
+AGY_CFG = _env_dir("AGY_CONFIG_HOME", os.path.join(HOME, ".gemini", "config"))
+CODEX_HOME = _env_dir("CODEX_HOME", os.path.join(HOME, ".codex"))
+BRIDGE_HOME = _env_dir("AGY_BRIDGE_HOME", os.path.join(HOME, ".claude", "agy-bridge"))
+
+OFF = os.environ.get("AI_MGMT_SEAT_LOCK_OFF") == "1"
+
+# ---------------------------------------------------------------------------------------------------------------
+# 1. Seats
+# ---------------------------------------------------------------------------------------------------------------
+
+MANAGER_MARKERS = ("manager", "router", "committee", "ceo", "cto", "planner")
+HYBRID_MARKER = "dirty"
+EXECUTOR_MARKERS = {
+    "audit": "audit", "auditor": "audit",
+    "runner": "runner",
+    "executor": "executor", "exec": "executor", "prep": "executor", "tree": "executor",
+}
+EXECUTOR_SEATS = ("audit", "runner", "executor")
+
+
+def seat_of_name(name):
+    """(seat, hybrid) for a session name; seat is manager, audit, runner, executor or None."""
+    words = re.findall(r"[a-z]+", (name or "").lower())
+    if any(w in MANAGER_MARKERS for w in words):
+        return "manager", HYBRID_MARKER in words
+    for seat in EXECUTOR_SEATS:
+        if any(EXECUTOR_MARKERS.get(w) == seat for w in words):
+            return seat, False
+    return None, False
+
+
+def resolve_seat(user_title, registered_name):
+    """(seat, hybrid, source). A manager marker counts only in the title the user gave: a session never
+    makes itself a manager by registering a name."""
+    seat, hybrid = seat_of_name(user_title)
+    if seat:
+        return seat, hybrid, "title"
+    seat, _ = seat_of_name(registered_name)
+    if seat in EXECUTOR_SEATS:
+        return seat, False, "registered name"
+    return None, False, ""
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# 2. Shell commands: what a manager's command does
+# ---------------------------------------------------------------------------------------------------------------
+
+SLEEP_LIMIT_S = 60          # one wait shorter than this is not a timer
+CLAUDE_BASH_DEFAULT_MS = 120000
+
+_HEREDOC_RE = re.compile(
+    r"(<<-?[ \t]*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\2)([^\n]*)\n(?:.*?\n)??[ \t]*\3[ \t]*(?=\n|$)", re.S)
+_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*\+?=")
+_SEPARATORS = {";", "&&", "||", "|", "|&", "&", ";;", "(", ")", "{", "}"}
+_LEAD_WORDS = {"then", "do", "else", "elif", "if", "!", "time"}
+_LOOP_WORDS = {"while", "until", "for"}
+_WRAPPERS = {
+    # name: (options that take a value, number of positional words to drop)
+    "sudo": ({"-u", "-g", "-h", "-p", "-C", "-D", "-R", "-T"}, 0),
+    "env": ({"-u", "-C", "-S"}, 0),
+    "nohup": (set(), 0), "setsid": (set(), 0), "command": (set(), 0), "exec": ({"-a"}, 0),
+    "nice": ({"-n"}, 0), "ionice": ({"-c", "-n", "-p"}, 0), "stdbuf": ({"-i", "-o", "-e"}, 0),
+    "unbuffer": (set(), 0), "caffeinate": ({"-t", "-w"}, 0),
+    "timeout": ({"-k", "-s"}, 1), "taskset": (set(), 1), "chrt": (set(), 1),
+    "xargs": ({"-n", "-P", "-I", "-L", "-d", "-a", "-s", "-E"}, 0),
+}
+_SHELLS = {"bash", "sh", "zsh", "dash", "ksh"}
+_PY_RE = re.compile(r"^(?:python|pypy)[0-9.]*$")
+_HARMLESS_ARGS = {"--version", "--help", "-h", "-V", "status", "--status"}
+
+PIPELINE_ENTRY = {
+    "run_logged.py", "run_logged.sh", "all_in_one.sh", "pipe.py",
+    "download_wrapper.sh", "download_one.sh", "fetch_dst.py",
+}
+BUILD_ALWAYS = {
+    "make", "gmake", "cmake", "ninja", "bazel", "meson", "scons", "gradle", "gradlew", "mvn", "ant",
+    "gcc", "g++", "cc", "c++", "clang", "clang++", "gfortran", "rustc", "javac",
+    "pytest", "py.test", "tox", "nox", "ctest",
+}
+BUILD_BY_SUBCOMMAND = {
+    "cargo": {"build", "run", "test", "bench", "install", "check"},
+    "go": {"build", "run", "test", "install", "generate"},
+    "npm": {"install", "i", "ci", "run", "test", "build", "start", "add", "update", "exec"},
+    "pnpm": {"install", "i", "run", "test", "build", "start", "add", "update", "exec"},
+    "yarn": {"install", "run", "test", "build", "start", "add", "upgrade"},
+    "bun": {"install", "run", "test", "build", "add"},
+    "pip": {"install", "download", "wheel", "uninstall"},
+    "pip3": {"install", "download", "wheel", "uninstall"},
+    "pipx": {"install", "run", "upgrade"},
+    "uv": {"pip", "sync", "add", "run", "build", "venv"},
+    "conda": {"install", "create", "update", "remove", "env"},
+    "mamba": {"install", "create", "update", "remove", "env"},
+    "micromamba": {"install", "create", "update", "remove", "env"},
+    "apt": {"install", "upgrade", "full-upgrade", "remove", "purge", "update"},
+    "apt-get": {"install", "upgrade", "dist-upgrade", "remove", "purge", "update"},
+    "dnf": {"install", "upgrade", "remove", "update"},
+    "yum": {"install", "upgrade", "remove", "update"},
+    "brew": {"install", "upgrade", "reinstall", "uninstall"},
+    "docker": {"build", "run", "compose", "pull", "push", "exec", "buildx"},
+    "podman": {"build", "run", "compose", "pull", "push", "exec"},
+    "docker-compose": {"up", "build", "run"},
+    "colab": {"exec", "run", "install", "new", "repl", "drivemount", "edit", "download", "upload",
+              "restart-kernel", "rm", "ssh", "update"},
+    "colab-drive-fetch": {"run"},
+    "gcp-cpu-ctl": {"up", "ssh", "scp"},
+    "tmux": {"new", "new-session", "new-window", "split-window", "respawn-pane"},
+}
+PY_MODULES_BUILD = {"pytest", "unittest", "tox", "nox", "pip", "build", "venv"}
+
+
+class Parse(Exception):
+    pass
+
+
+def _strip_heredocs(text):
+    prev = None
+    while prev != text:
+        prev = text
+        text = _HEREDOC_RE.sub(lambda m: m.group(1) + m.group(4), text, count=1)
+    return text
+
+
+def _tokens(text):
+    text = _strip_heredocs(text)
+    text = text.replace("\\\n", " ").replace("`", " ; ").replace("\n", " ; ")
+    lex = shlex.shlex(text, posix=True, punctuation_chars=True)
+    lex.whitespace_split = True
+    lex.commenters = ""
+    try:
+        return list(lex)
+    except ValueError as e:
+        raise Parse(str(e))
+
+
+def _is_redirect(tok):
+    return bool(tok) and set(tok) <= set("<>&") and ("<" in tok or ">" in tok)
+
+
+def simple_commands(text):
+    """[(words, background, in_loop)] for each simple command of a shell text, in order."""
+    out, cur, loops = [], [], 0
+    toks = _tokens(text)
+    i = 0
+
+    def flush(background=False):
+        nonlocal cur, loops
+        words = cur
+        cur = []
+        while words and (_ASSIGN_RE.match(words[0]) or words[0] in _LEAD_WORDS):
+            words = words[1:]
+        if not words:
+            return
+        if words[0] in _LOOP_WORDS:
+            loops += 1
+            if words[0] == "for":
+                return
+            words = words[1:]
+            while words and _ASSIGN_RE.match(words[0]):
+                words = words[1:]
+            if not words:
+                return
+        if words[0] == "done":
+            loops = max(0, loops - 1)
+            return
+        out.append((words, background, loops > 0))
+
+    while i < len(toks):
+        t = toks[i]
+        if _is_redirect(t):
+            i += 2
+            continue
+        if t in _SEPARATORS or (set(t) <= set(";&|") and t):
+            flush(background=(t == "&"))
+        elif t.endswith("$") and i + 1 < len(toks) and toks[i + 1] == "(":
+            cur.append(t)           # x=$( ... ): the "(" that follows starts a new command
+        else:
+            cur.append(t)
+        i += 1
+    flush()
+    return out
+
+
+def _unwrap(words, depth=0):
+    """[(name, args)] for one simple command: wrappers dropped, 'bash -c' opened, a script named by its file."""
+    while words:
+        name = os.path.basename(words[0])
+        if name not in _WRAPPERS:
+            break
+        valued, positional = _WRAPPERS[name]
+        rest = words[1:]
+        while rest and (rest[0].startswith("-") or (name == "env" and _ASSIGN_RE.match(rest[0]))):
+            flag = rest[0]
+            rest = rest[1:]
+            if flag in valued and rest:
+                rest = rest[1:]
+        rest = rest[positional:]
+        words = rest
+    if not words:
+        return []
+    name, args = os.path.basename(words[0]), words[1:]
+    if name in _SHELLS:
+        dash_c = next((k for k, a in enumerate(args) if re.fullmatch(r"-[a-zA-Z]*c", a)), None)
+        if dash_c is not None and depth < 4:
+            k = dash_c
+            if k + 1 < len(args):
+                found = []
+                for w, bg, loop in simple_commands(args[k + 1]):
+                    found += _unwrap(w, depth + 1)
+                return found
+            return []
+        scripts = [a for a in args if not a.startswith("-")]
+        return [(os.path.basename(scripts[0]), scripts[1:])] if scripts else []
+    if _PY_RE.match(name):
+        k = 0
+        while k < len(args):
+            a = args[k]
+            if a == "-m" and k + 1 < len(args):
+                return [("python -m " + args[k + 1], args[k + 2:])]
+            if a == "-c":
+                return []
+            if a in ("-W", "-X") and k + 1 < len(args):
+                k += 2
+                continue
+            if a.startswith("-"):
+                k += 1
+                continue
+            return [(os.path.basename(a), args[k + 1:])]
+        return []
+    return [(name, args)]
+
+
+def _sleep_seconds(args):
+    total = 0.0
+    for a in args:
+        m = re.match(r"^(\d+(?:\.\d+)?)([smhd]?)$", a)
+        if not m:
+            if a.startswith("-"):
+                continue
+            return None            # not a literal: unknown length
+        total += float(m.group(1)) * {"": 1, "s": 1, "m": 60, "h": 3600, "d": 86400}[m.group(2)]
+    return total
+
+
+def analyse(text):
+    """{'timer': [what, ...], 'labour': [what, ...]} for a shell text. Raises Parse when it cannot be read."""
+    found = {"timer": [], "labour": []}
+    slept, loop_sleep = 0.0, False
+    for words, background, in_loop in simple_commands(text):
+        if background:
+            found["labour"].append("a background job (&): " + " ".join(words)[:60])
+        raw = os.path.basename(words[0]) if words else ""
+        if raw in ("nohup", "setsid"):
+            found["labour"].append("a detached job (%s)" % raw)
+        for name, args in _unwrap(words):
+            if name == "sleep":
+                secs = _sleep_seconds(args)
+                if in_loop:
+                    loop_sleep = True
+                elif secs is not None:
+                    slept += secs
+                continue
+            if name == "watch":
+                found["timer"].append("watch (a repeated check)")
+            elif name == "crontab" and "-l" not in args:
+                found["timer"].append("crontab (a scheduled job)")
+            elif name in ("at", "batch"):
+                found["timer"].append("%s (a scheduled job)" % name)
+            elif name == "systemd-run" and any(a.startswith("--on-") for a in args):
+                found["timer"].append("systemd-run --on-... (a scheduled job)")
+            if any(a in _HARMLESS_ARGS for a in args[:2]):
+                continue
+            if name in PIPELINE_ENTRY:
+                found["labour"].append("%s (a pipeline or download run)" % name)
+            elif name in BUILD_ALWAYS and "-n" not in args and "--dry-run" not in args:
+                found["labour"].append("%s (a build or a test run)" % name)
+            elif name in BUILD_BY_SUBCOMMAND:
+                sub = next((a for a in args if not a.startswith("-")), "")
+                if sub in BUILD_BY_SUBCOMMAND[name] or (name == "yarn" and not sub):
+                    found["labour"].append("%s %s (a build, an install or a run)" % (name, sub))
+            elif name.startswith("python -m ") and name[10:] in PY_MODULES_BUILD:
+                sub = next((a for a in args if not a.startswith("-")), "")
+                if name[10:] != "pip" or sub in BUILD_BY_SUBCOMMAND["pip"]:
+                    found["labour"].append("%s (a build, an install or a test run)" % name)
+            elif name == "screen" and any(a.startswith("-d") for a in args):
+                found["labour"].append("screen -d (a detached job)")
+    if loop_sleep:
+        found["timer"].append("a loop with sleep in it (a repeated check)")
+    if slept >= SLEEP_LIMIT_S:
+        found["timer"].append("sleep of %d s (a wait of a minute or more)" % slept)
+    return found
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# 3. Decisions for a manager's tool call (pure functions)
+# ---------------------------------------------------------------------------------------------------------------
+
+def msg_timer(name, what):
+    return ("Seat lock, no timer on a manager (user, 2026-12-06; P28): this session is seated as a manager (\"%s\"), "
+            "and a manager puts no timer and no repeated check on itself. Refused: %s. If a wait is needed, the "
+            "timer goes on the executor: order it to report through the bridge when its job ends or at a set time, "
+            "then end your turn; its report wakes you. One wait shorter than %d s is allowed. Only the user lifts "
+            "this lock (a session name without the manager marker, or AI_MGMT_SEAT_LOCK_OFF=1 at launch: the "
+            "user's switch, an agent never sets it). Full text: %s" % (name, what, SLEEP_LIMIT_S, RULE_DOC))
+
+
+def msg_labour(name, what):
+    return ("Seat lock, the manager's least labour (user, 2026-12-06; P27): this session is seated as a manager "
+            "(\"%s\"). Refused: %s. Running, building, installing and producing data are an executor's work: "
+            "hand it over (an order file and a one-line bridge nudge) or run it in a workflow agent, and keep the "
+            "plan, the check and the verdict. Only the user lifts this lock: a session renamed with +Dirty does "
+            "its on-topic jobs itself; AI_MGMT_SEAT_LOCK_OFF=1 at launch is the user's switch (an agent never "
+            "sets it). Full text: %s" % (name, what, RULE_DOC))
+
+
+def decide_command(seat, hybrid, name, command):
+    """A refusal text for a manager's shell command, or None."""
+    if seat != "manager" or not command or not str(command).strip():
+        return None
+    try:
+        found = analyse(str(command))
+    except Parse:
+        return None
+    if found["timer"]:
+        return msg_timer(name, found["timer"][0])
+    if found["labour"] and not hybrid:
+        return msg_labour(name, found["labour"][0])
+    return None
+
+
+def decide_claude_tool(seat, hybrid, name, tool, ti):
+    if seat != "manager":
+        return None
+    ti = ti if isinstance(ti, dict) else {}
+    if tool == "ScheduleWakeup":
+        return None if ti.get("stop") is True else msg_timer(name, "ScheduleWakeup (a wake-up on yourself)")
+    if tool == "CronCreate":
+        return msg_timer(name, "CronCreate (a scheduled prompt on yourself)")
+    if tool == "Skill":
+        skill = str(ti.get("skill", "")).lower().lstrip("/").rsplit(":", 1)[-1]
+        return msg_timer(name, "the %s skill (a recurring or scheduled task)" % skill) if skill in ("loop", "schedule") else None
+    if tool == "RemoteTrigger":
+        action = str(ti.get("action", "")).lower()
+        if action in ("create", "update", "run", "create_webhook_trigger"):
+            return msg_timer(name, "RemoteTrigger %s (a scheduled cloud task)" % action)
+        return None
+    if tool == "Monitor":
+        return None if hybrid else msg_timer(name, "Monitor (a watch on yourself)")
+    if tool == "Bash":
+        deny = decide_command(seat, hybrid, name, ti.get("command", ""))
+        if deny or hybrid:
+            return deny
+        if ti.get("run_in_background") is True:
+            return msg_labour(name, "a background Bash job")
+        try:
+            long_job = float(ti.get("timeout") or 0) > CLAUDE_BASH_DEFAULT_MS
+        except (TypeError, ValueError):
+            long_job = False
+        if long_job and not _only_light(ti.get("command", "")):
+            return msg_labour(name, "a Bash command with a timeout above the default %d s (a long job)"
+                              % (CLAUDE_BASH_DEFAULT_MS // 1000))
+    return None
+
+
+_LIGHT = {"git", "gh", "send_to_tty.sh", "send_to_tty", "seat_lock.py", "seat-lock", "check_spec.py",
+          "user_words.py", "changed_paths.py", "ack-rules.sh"}
+_LIGHT_HELPERS = {"cd", "echo", "true", "printf", "test", "[", "tail", "head", "grep", "cat", "sed", "awk", "wc",
+                  "sort", "uniq", "tee", "cut", "tr", "ls"}
+
+
+def _only_light(command):
+    """True when every simple command is one a manager uses to conduct: git, the bridge, the linters."""
+    try:
+        names = [n for w, _, _ in simple_commands(str(command)) for n, _ in _unwrap(w)]
+    except Parse:
+        return False
+    return bool(names) and all(n in _LIGHT or n in _LIGHT_HELPERS for n in names)
+
+
+def decide_agy_tool(seat, hybrid, name, tool, args):
+    if seat != "manager":
+        return None
+    args = args if isinstance(args, dict) else {}
+    if tool == "schedule":
+        try:
+            secs = float(args.get("DurationSeconds"))
+        except (TypeError, ValueError):
+            secs = None
+        if secs is not None and secs < SLEEP_LIMIT_S:
+            return None
+        return msg_timer(name, "the schedule tool (a timer on yourself)")
+    if tool == "run_command":
+        return decide_command(seat, hybrid, name, args.get("CommandLine", ""))
+    return None
+
+
+_JS_CMD_RE = re.compile(r"""\b(?:cmd|command)\s*:\s*("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|`(?:[^`\\]|\\.)*`)""", re.S)
+
+
+def codex_commands(tool_input):
+    """The shell commands inside a Codex tool input: a string, a {command|cmd} object, or exec's JavaScript."""
+    texts = []
+    if isinstance(tool_input, str):
+        texts.append(tool_input)
+    elif isinstance(tool_input, dict):
+        for key in ("command", "cmd"):
+            v = tool_input.get(key)
+            if isinstance(v, list):
+                v = " ".join(shlex.quote(str(x)) for x in v) if v[:2] not in (["bash", "-lc"], ["bash", "-c"], ["sh", "-c"]) \
+                    else str(v[2] if len(v) > 2 else "")
+            if isinstance(v, str) and v.strip():
+                return [v]
+        texts += [v for v in tool_input.values() if isinstance(v, str)]
+    out = []
+    for text in texts:
+        lits = _JS_CMD_RE.findall(text)
+        if not lits and "tools." not in text and "=>" not in text and text.strip():
+            out.append(text)
+            continue
+        for lit in lits:
+            body = lit[1:-1]
+            if lit[0] == '"':
+                try:
+                    body = json.loads(lit)
+                except ValueError:
+                    pass
+            else:
+                body = body.replace("\\" + lit[0], lit[0]).replace("\\n", "\n").replace("\\\\", "\\")
+            out.append(body)
+    return out
+
+
+def decide_codex_tool(seat, hybrid, name, tool, tool_input):
+    if seat != "manager":
+        return None
+    tool = (tool or "").lower()
+    if tool == "sleep" or tool.endswith(".sleep"):
+        try:
+            ms = float((tool_input or {}).get("duration_ms", 0))
+        except (TypeError, ValueError, AttributeError):
+            ms = 0
+        return msg_timer(name, "the sleep tool for %d s (a wait of a minute or more)" % (ms / 1000)) \
+            if ms >= SLEEP_LIMIT_S * 1000 else None
+    if "apply_patch" in tool or "write" in tool or "edit" in tool:
+        return None
+    for command in codex_commands(tool_input):
+        deny = decide_command(seat, hybrid, name, command)
+        if deny:
+            return deny
+    return None
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# 4. Tiers
+# ---------------------------------------------------------------------------------------------------------------
+
+class Tiers:
+    """seat-tiers.tsv: per brand, the order of models and of efforts, and the normal executor's tier."""
+
+    def __init__(self, path=None, text=None):
+        self.model, self.effort, self.normal, self.reserved = {}, {}, {}, {}
+        if text is None:
+            with open(path or TIERS_FILE, encoding="utf-8") as f:
+                text = f.read()
+        for n, raw in enumerate(text.split("\n"), 1):
+            line = raw.split("#", 1)[0].strip()
+            if not line:
+                continue
+            cells = line.split()
+            if len(cells) != 4:
+                raise ValueError("seat-tiers.tsv line %d: 4 cells wanted (brand kind name value): %r" % (n, raw))
+            brand, kind, name, value = [c.lower() for c in cells]
+            if kind == "model":
+                self.model.setdefault(brand, {})[name] = int(value)
+            elif kind == "effort":
+                self.effort.setdefault(brand, {})[name] = int(value)
+            elif kind == "normal":
+                self.normal[brand] = (name, value)
+            elif kind == "reserved":
+                self.reserved.setdefault(brand, set()).add(name)
+            else:
+                raise ValueError("seat-tiers.tsv line %d: kind %r is not model, effort, normal or reserved" % (n, kind))
+
+    def parse(self, brand, model_text, effort_text=None):
+        """(family, effort) from a model id or display name: 'gemini-4-neon-high' -> ('neon', 'high')."""
+        words = re.findall(r"[a-z]+", (model_text or "").lower())
+        families = self.model.get(brand, {})
+        efforts = self.effort.get(brand, {})
+        family = next((w for w in words if w in families), None)
+        if family is None:
+            family = next((w for w in words if w in self.reserved.get(brand, ())), None)
+        if family is None and model_text:
+            family = re.sub(r"[-_ ]?\(?\b(?:%s)\)?$" % "|".join(sorted(efforts, key=len, reverse=True) or ["-"]), "",
+                            str(model_text).strip().lower()) or None
+        effort = (effort_text or "").strip().lower() or None
+        if effort is None:
+            effort = next((w for w in reversed(words) if w in efforts), None)
+        return family, effort
+
+    def compare(self, brand, a, b):
+        """1 when tier a is above b, -1 below, 0 equal, None when the two cannot be compared.
+        The model decides first; on the same model, the effort."""
+        (fa, ea), (fb, eb) = a, b
+        if not fa or not fb:
+            return None
+        ranks = self.model.get(brand, {})
+        if fa != fb:
+            if fa in ranks and fb in ranks and ranks[fa] != ranks[fb]:
+                return 1 if ranks[fa] > ranks[fb] else -1
+            if fa not in ranks or fb not in ranks:
+                return None
+        efforts = self.effort.get(brand, {})
+        if ea not in efforts or eb not in efforts:
+            return None
+        return (efforts[ea] > efforts[eb]) - (efforts[ea] < efforts[eb])
+
+
+def fmt_tier(tier):
+    if not tier or not tier[0]:
+        return "unknown"
+    return "%s %s" % (tier[0], tier[1] or "?")
+
+
+def tier_verdict(tiers, brand, seat, tier, normals):
+    """(status, text). status: ok | violation | unknown | no-reference | n/a.
+    An audit is strictly above every normal executor's tier; a runner strictly below."""
+    if seat not in ("audit", "runner"):
+        return "n/a", ""
+    if not tier or not tier[0]:
+        return "unknown", "its model is not known"
+    if not normals:
+        return "no-reference", "no normal-executor tier is set for %s and no normal %s executor is in the team" % (brand, brand)
+    want = 1 if seat == "audit" else -1
+    word = "above" if seat == "audit" else "below"
+    unknown = False
+    for normal in normals:
+        c = tiers.compare(brand, tier, normal)
+        if c is None:
+            unknown = True
+        elif c != want:
+            return "violation", ("%s is not %s the normal executor's tier (%s)" % (fmt_tier(tier), word, fmt_tier(normal)))
+    if unknown:
+        return "unknown", "%s cannot be compared with %s" % (fmt_tier(tier), ", ".join(fmt_tier(n) for n in normals))
+    return "ok", "%s is %s %s" % (fmt_tier(tier), word, ", ".join(fmt_tier(n) for n in normals))
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# 5. The bridge log: who ordered whom, who reported
+# ---------------------------------------------------------------------------------------------------------------
+
+_LOG_RE = re.compile(
+    r"^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) from=(\S+?)\(pid (\d+|-)\) target=(.*?) -> pid=(\d+|-) tty=\S+"
+    r"(?: submit=\d)?(?: \[[^\]]*\])? result=(.*?)(?: msg=(.*))?$")
+LOG_TAIL_BYTES = 4 * 1024 * 1024
+RECENT_HOURS = 24           # an order or a report older than this starts no reminder
+
+
+def recent(rows, now=None, hours=RECENT_HOURS):
+    """The rows of the last hours, by the time each line carries."""
+    floor = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime((now or time.time()) - hours * 3600))
+    return [r for r in rows if r[1] >= floor]
+
+
+def read_log(path=None):
+    """[(index, time, from_pid, to_pid, kind, text)] from the tail of send.log; kind: order | raw | read | failed."""
+    path = path or os.path.join(BRIDGE_HOME, "send.log")
+    try:
+        size = os.path.getsize(path)
+        with open(path, "rb") as f:
+            if size > LOG_TAIL_BYTES:
+                f.seek(size - LOG_TAIL_BYTES)
+                f.readline()
+            data = f.read().decode("utf-8", "replace")
+    except OSError:
+        return []
+    return parse_log(data)
+
+
+def parse_log(data):
+    rows = []
+    for i, line in enumerate(data.split("\n")):
+        m = _LOG_RE.match(line)
+        if not m:
+            continue
+        when, _, spid, _, tpid, result, msg = m.groups()
+        if spid == "-" or tpid == "-":
+            continue
+        if result.startswith("read "):
+            kind = "read"
+        elif result.startswith("sent"):
+            kind = "order" if (msg or "").startswith("[from ") else "raw"
+        else:
+            kind = "failed"
+        rows.append((i, when, int(spid), int(tpid), kind, (msg or "")[:120]))
+    return rows
+
+
+def last_between(rows, a, b, kinds):
+    """The latest row sent by a to b with a kind in kinds, or None."""
+    for row in reversed(rows):
+        if row[2] == a and row[3] == b and row[4] in kinds:
+            return row
+    return None
+
+
+def owed_reports(rows, me, is_live_manager):
+    """[(manager_pid, order_row)]: orders to me from live managers that I have sent nothing back on."""
+    out = []
+    for sender in sorted({r[2] for r in rows if r[3] == me and r[4] == "order"}):
+        if sender == me or not is_live_manager(sender):
+            continue
+        order = last_between(rows, sender, me, ("order",))
+        back = last_between(rows, me, sender, ("order", "raw"))
+        if order and (back is None or back[0] < order[0]):
+            out.append((sender, order))
+    return out
+
+
+def team_of(rows, manager):
+    """The pids this manager has sent an order to."""
+    return sorted({r[3] for r in rows if r[2] == manager and r[4] == "order" and r[3] != manager})
+
+
+def unassigned(rows, manager, members):
+    """[(pid, report_row)]: members whose latest word to the manager is newer than its latest order to them."""
+    out = []
+    for pid in members:
+        report = last_between(rows, pid, manager, ("order", "raw"))
+        order = last_between(rows, manager, pid, ("order",))
+        if report and (order is None or order[0] < report[0]):
+            out.append((pid, report))
+    return out
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# 6. Live sessions: processes, names, tiers
+# ---------------------------------------------------------------------------------------------------------------
+
+AGENT_COMMS = {"claude": "claude", "agy": "agy", "codex": "codex", "codex-cli": "codex"}
+BUSY_STATES = ("working", "running", "thinking", "busy", "shell")     # agy's status line; Claude Code's session file
+LINUX = os.path.isdir("/proc/self")
+
+
+def _ps(pid, field):
+    try:
+        return subprocess.run(["ps", "-o", field + "=", "-p", str(pid)], capture_output=True, text=True,
+                              timeout=5).stdout.strip()
+    except Exception:
+        return ""
+
+
+def proc_comm(pid):
+    if LINUX:
+        try:
+            with open("/proc/%d/comm" % pid) as f:
+                return f.read().strip()
+        except OSError:
+            return ""
+    return os.path.basename(_ps(pid, "comm"))
+
+
+def proc_stat(pid):
+    """(ppid, start ticks as 't<ticks>') or (0, '')."""
+    if LINUX:
+        try:
+            with open("/proc/%d/stat" % pid) as f:
+                rest = f.read().rsplit(") ", 1)[1].split()
+            return int(rest[1]), "t" + rest[19]
+        except (OSError, IndexError, ValueError):
+            return 0, ""
+    try:
+        return int(_ps(pid, "ppid") or 0), re.sub(r"\s+", " ", _ps(pid, "lstart"))
+    except ValueError:
+        return 0, ""
+
+
+def proc_cmdline(pid):
+    if LINUX:
+        try:
+            with open("/proc/%d/cmdline" % pid, "rb") as f:
+                return [c.decode("utf-8", "replace") for c in f.read().split(b"\0") if c]
+        except OSError:
+            return []
+    return _ps(pid, "args").split()
+
+
+def proc_tty(pid):
+    t = _ps(pid, "tty")
+    return "" if t in ("?", "??", "") else t
+
+
+def kind_of(pid):
+    return AGENT_COMMS.get(proc_comm(pid), "")
+
+
+def agent_ancestor(kinds=None, start=None):
+    """The nearest ancestor process that is an agent session (with a terminal first), or 0."""
+    pid = start or os.getppid()
+    fallback = 0
+    for _ in range(16):
+        if pid <= 1:
+            break
+        kind = kind_of(pid)
+        if kind and (kinds is None or kind in kinds):
+            if kind != "codex" or proc_tty(pid):
+                return pid
+            fallback = fallback or pid
+        pid = proc_stat(pid)[0]
+    return fallback
+
+
+def all_agents():
+    """[(pid, kind)] of the live agent sessions that have a terminal."""
+    out = []
+    if LINUX:
+        for d in os.listdir("/proc"):
+            if d.isdigit():
+                kind = kind_of(int(d))
+                if kind:
+                    out.append((int(d), kind))
+    else:
+        try:
+            text = subprocess.run(["ps", "-axo", "pid=,comm="], capture_output=True, text=True, timeout=10).stdout
+        except Exception:
+            text = ""
+        for line in text.split("\n"):
+            cells = line.split(None, 1)
+            if len(cells) == 2 and os.path.basename(cells[1].strip()) in AGENT_COMMS:
+                out.append((int(cells[0]), AGENT_COMMS[os.path.basename(cells[1].strip())]))
+    return sorted((p, k) for p, k in out if proc_tty(p))
+
+
+def _fd_targets(pid):
+    if not LINUX:
+        return []
+    out = []
+    try:
+        for fd in os.listdir("/proc/%d/fd" % pid):
+            try:
+                out.append(os.readlink("/proc/%d/fd/%s" % (pid, fd)))
+            except OSError:
+                pass
+    except OSError:
+        pass
+    return out
+
+
+def _read_json(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return None
+
+
+def _tail_lines(path, nbytes=600000):
+    try:
+        size = os.path.getsize(path)
+        with open(path, "rb") as f:
+            if size > nbytes:
+                f.seek(size - nbytes)
+                f.readline()
+            return f.read().decode("utf-8", "replace").split("\n")
+    except OSError:
+        return []
+
+
+def registered_name(pid):
+    reg = os.path.join(BRIDGE_HOME, "sessions")
+    start = proc_stat(pid)[1]
+    try:
+        names = os.listdir(reg)
+    except OSError:
+        return ""
+    for name in sorted(names):
+        try:
+            with open(os.path.join(reg, name)) as f:
+                kv = dict(l.strip().split("=", 1) for l in f if "=" in l)
+        except (OSError, ValueError):
+            continue
+        if kv.get("pid") == str(pid) and kv.get("lstart") in (start, None):
+            return name
+    return ""
+
+
+# ---- Claude Code ----
+
+def claude_record(pid):
+    """Claude Code's own record of the session a process runs: ~/.claude/sessions/<pid>.json."""
+    rec = _read_json(os.path.join(CLAUDE_HOME, "sessions", "%d.json" % pid)) if pid else None
+    return rec if isinstance(rec, dict) else None
+
+
+def claude_identity(session_id):
+    """The pid of the Claude Code session a hook runs in: the claude process above the hook; when its record
+    names another session id, the live claude process whose record names this one."""
+    pid = agent_ancestor({"claude"})
+    rec = claude_record(pid)
+    if session_id and not (rec and rec.get("sessionId") == session_id):
+        for path in glob.glob(os.path.join(CLAUDE_HOME, "sessions", "*.json")):
+            other = _read_json(path)
+            if isinstance(other, dict) and other.get("sessionId") == session_id:
+                try:
+                    if kind_of(int(other.get("pid"))) == "claude":
+                        return int(other["pid"])
+                except (TypeError, ValueError):
+                    pass
+    return pid
+
+
+def claude_title(rec):
+    """The name the user gave (/rename, --name); a name Claude Code derived by itself is no designation."""
+    if isinstance(rec, dict) and rec.get("name") and rec.get("nameSource") == "user":
+        return str(rec["name"])
+    return ""
+
+
+def claude_tier_raw(rec):
+    """(model, effort, source) from the last main-thread reply in the session's transcript."""
+    sid = (rec or {}).get("sessionId")
+    if not sid:
+        return "", "", ""
+    for path in glob.glob(os.path.join(CLAUDE_HOME, "projects", "*", sid + ".jsonl")):
+        for line in reversed(_tail_lines(path)):
+            if '"assistant"' not in line:
+                continue
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue
+            model = (row.get("message") or {}).get("model") or ""
+            if row.get("type") == "assistant" and not row.get("isSidechain") and model and not model.startswith("<"):
+                return model, str(row.get("effort") or row.get("perTurnEffort") or ""), "its transcript's last reply"
+    return "", "", ""
+
+
+# ---- agy ----
+
+_UUID = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
+
+
+def agy_conv(pid):
+    for target in _fd_targets(pid):
+        m = re.search(r"(?:presence/(%s)\.lock|conversations/(%s)\.db)$" % (_UUID, _UUID), target)
+        if m:
+            return m.group(1) or m.group(2)
+    cl = proc_cmdline(pid)
+    for i, a in enumerate(cl[:-1]):
+        if a in ("-r", "--resume", "--conversation") and re.fullmatch(_UUID, cl[i + 1]):
+            return cl[i + 1]
+    return ""
+
+
+def agy_renames():
+    """({conversation id: its last /rename title}, {every title ever typed with /rename})."""
+    by_conv, typed = {}, set()
+    try:
+        with open(os.path.join(AGY_HOME, "history.jsonl"), encoding="utf-8", errors="replace") as f:
+            for line in f:
+                if "/rename " not in line:
+                    continue
+                try:
+                    row = json.loads(line)
+                except ValueError:
+                    continue
+                shown = str(row.get("display", ""))
+                if shown.startswith("/rename "):
+                    title = shown[8:].strip()
+                    typed.add(title)
+                    if row.get("conversationId"):
+                        by_conv[row["conversationId"]] = title
+    except OSError:
+        pass
+    return by_conv, typed
+
+
+def agy_live(pid):
+    """What agy's statusline last recorded for this process: {title, state, model, effort, ts} or {}."""
+    rec = _read_json(os.path.join(STATE_DIR, "agy", "%d.json" % pid))
+    if isinstance(rec, dict) and rec.get("start") == proc_stat(pid)[1]:
+        return rec
+    return {}
+
+
+def agy_title(pid, conv=None):
+    by_conv, typed = agy_renames()
+    conv = conv or agy_conv(pid)
+    if conv and by_conv.get(conv):
+        return by_conv[conv]
+    live = str(agy_live(pid).get("title") or "").strip()
+    return live if live and live in typed else ""
+
+
+def agy_tier_raw(pid, conv=None):
+    live = agy_live(pid)
+    if live.get("model"):
+        return str(live["model"]), str(live.get("effort") or ""), "its status line, %d s ago" % max(0, time.time() - float(live.get("ts") or 0))
+    conv = conv or agy_conv(pid)
+    if conv:
+        path = os.path.join(AGY_HOME, "brain", conv, ".system_generated", "logs", "transcript_full.jsonl")
+        for line in reversed(_tail_lines(path)):
+            if '"model"' not in line:
+                continue
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(row.get("model"), str) and row["model"]:
+                return row["model"], "", "its transcript's last reply"
+    cl = proc_cmdline(pid)
+    for i, a in enumerate(cl[:-1]):
+        if a == "--model":
+            return cl[i + 1], "", "its command line"
+    return "", "", ""
+
+
+# ---- Codex ----
+
+def codex_thread(pid):
+    for target in _fd_targets(pid):
+        m = re.search(r"(?:rollout-[^/]*-(%s)\.jsonl|thread-writer-locks/(%s)\.lock)$" % (_UUID, _UUID), target, re.I)
+        if m:
+            return (m.group(1) or m.group(2)).lower()
+    return ""
+
+
+def codex_title(thread):
+    title = ""
+    if not thread:
+        return title
+    try:
+        with open(os.path.join(CODEX_HOME, "session_index.jsonl"), encoding="utf-8") as f:
+            for line in f:
+                if thread not in line:
+                    continue
+                try:
+                    row = json.loads(line)
+                except ValueError:
+                    continue
+                if row.get("id") == thread and row.get("thread_name"):
+                    title = str(row["thread_name"]).replace("\n", " ").strip()
+    except OSError:
+        pass
+    return title
+
+
+def codex_tier_raw(thread):
+    if not thread:
+        return "", "", ""
+    paths = glob.glob(os.path.join(CODEX_HOME, "sessions", "*", "*", "*", "rollout-*-%s.jsonl" % thread))
+    for path in sorted(paths, reverse=True):
+        for line in reversed(_tail_lines(path)):
+            if "turn_context" not in line and "thread_settings_applied" not in line:
+                continue
+            try:
+                p = json.loads(line).get("payload") or {}
+            except ValueError:
+                continue
+            if p.get("type") == "thread_settings_applied" and isinstance(p.get("thread_settings"), dict):
+                s = p["thread_settings"]
+                if s.get("model"):
+                    return str(s["model"]), str(s.get("reasoning_effort") or ""), "its rollout's last settings"
+            if p.get("model"):
+                return str(p["model"]), str(p.get("effort") or ""), "its rollout's last turn"
+    return "", "", ""
+
+
+def codex_pid_for(thread):
+    for pid, kind in all_agents():
+        if kind == "codex" and thread and codex_thread(pid) == thread:
+            return pid
+    return 0
+
+
+class Session:
+    def __init__(self, pid, kind=None, conv=None):
+        self.pid, self.kind = pid, kind or kind_of(pid)
+        self.title = self.reg = self.model = self.effort = self.tier_source = self.state = ""
+        self.conv = conv or ""
+        if self.kind == "claude":
+            rec = claude_record(pid)
+            self.title = claude_title(rec)
+            self.state = str((rec or {}).get("status") or "")
+            self._rec = rec
+        elif self.kind == "agy":
+            self.conv = self.conv or agy_conv(pid)
+            self.title = agy_title(pid, self.conv)
+            self.state = str(agy_live(pid).get("state") or "")
+        elif self.kind == "codex":
+            self.conv = self.conv or codex_thread(pid)
+            self.title = codex_title(self.conv)
+        self.reg = registered_name(pid) if pid else ""
+        self.seat, self.hybrid, self.seat_source = resolve_seat(self.title, self.reg)
+        self.name = self.title or self.reg or "%s:%s" % (self.kind, pid)
+
+    def load_tier(self, tiers):
+        if self.kind == "claude":
+            self.model, self.effort, self.tier_source = claude_tier_raw(getattr(self, "_rec", None))
+        elif self.kind == "agy":
+            self.model, self.effort, self.tier_source = agy_tier_raw(self.pid, self.conv)
+        elif self.kind == "codex":
+            self.model, self.effort, self.tier_source = codex_tier_raw(self.conv)
+        self.tier = tiers.parse(self.kind, self.model, self.effort) if self.model else (None, None)
+        return self.tier
+
+    def label(self):
+        return "%s (%s pid %d)" % (self.name, self.kind, self.pid)
+
+
+def normals_for(tiers, target, team):
+    """The normal executor's tier(s) a session of target's brand is measured against."""
+    ref = tiers.normal.get(target.kind)
+    if ref:
+        return [ref]
+    out = []
+    for s in team:
+        if s.kind == target.kind and s.seat == "executor" and s.pid != target.pid:
+            t = s.load_tier(tiers)
+            if t[0]:
+                out.append(t)
+    return out
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# 7. State and the decision log
+# ---------------------------------------------------------------------------------------------------------------
+
+def _write_json(path, obj):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = "%s.%d.partial" % (path, os.getpid())
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(obj, f)
+    os.replace(tmp, path)
+
+
+def log_decision(brand, pid, name, lock, what):
+    try:
+        os.makedirs(STATE_DIR, exist_ok=True)
+        with open(os.path.join(STATE_DIR, "decisions.log"), "a", encoding="utf-8") as f:
+            f.write("%s\t%s\t%s\t%s\t%s\t%s\n" % (time.strftime("%Y-%m-%d %H:%M:%S"), brand, pid, name, lock,
+                                                  re.sub(r"\s+", " ", what)[:300]))
+    except OSError:
+        pass
+
+
+def heartbeat(brand, pid, extra):
+    try:
+        rec = {"pid": pid, "start": proc_stat(pid)[1] if pid else "", "ts": int(time.time())}
+        rec.update(extra)
+        _write_json(os.path.join(STATE_DIR, "live", "%s-%s.json" % (brand, pid or "unknown")), rec)
+    except OSError:
+        pass
+
+
+def once(key, token):
+    """True the first time this token is seen for this key; the token is then remembered."""
+    path = os.path.join(STATE_DIR, "stop", re.sub(r"[^A-Za-z0-9._-]", "_", key) + ".json")
+    seen = _read_json(path)
+    seen = seen if isinstance(seen, list) else []
+    if token in seen:
+        return False
+    try:
+        _write_json(path, (seen + [token])[-200:])
+    except OSError:
+        return False        # cannot remember: say nothing rather than repeat for ever
+    return True
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# 8. Stop: an executor does not idle silently; a manager leaves no executor without an order
+# ---------------------------------------------------------------------------------------------------------------
+
+def when(stamp, now=None):
+    """The time of a bridge line ("YYYY-MM-DD HH:MM:SS") as a reader needs it: "16:32" for today, and
+    "16:32 on 2026-12-05" for another day (on 2026-12-06 a session took yesterday's 16:32 for a fault of the lock)."""
+    stamp = str(stamp)
+    today = time.strftime("%Y-%m-%d", time.localtime(now or time.time()))
+    return stamp[11:16] if stamp[:10] == today else "%s on %s" % (stamp[11:16], stamp[:10])
+
+
+def from_bridge(text):
+    """True when a session's last user input is a bridge message ("[from <sender>] ..."), False when it is the
+    user's own typing, None when it is not known."""
+    if text is None:
+        return None
+    return str(text).lstrip().startswith("[from ")
+
+
+_NOT_TYPED = ("<", "# AGENTS.md", "Stop hook feedback", "Caveat:", "[Request interrupted")
+
+# Phantom timer / wait claims (2026-12-08): non-manager sessions claiming they scheduled a timer or are
+# actively waiting/polling without actually calling a timer tool or starting a background task.
+_PHANTOM_TIMER_RE = re.compile(
+    r"\b(?:scheduled|scheduling|set|setting)\s+(?:a\s+|an\s+)?"
+    r"(?:\d+\s*(?:s|sec|secs|second|seconds|m|min|mins|minute|minutes)\s+)?"
+    r"(?:check|probe|poll|wakeup|wake-up|timer|reminder)\b"
+    r"|\b(?:waiting|wait)\s+\d+\s*(?:s|sec|secs|second|seconds|m|min|mins|minute|minutes)\b"
+    r"|\b(?:probe|probing|poll|polling|check|checking|re-?check|re-?checking)\s+"
+    r"(?:every|in|after)\s+\d+\s*(?:s|sec|secs|second|seconds|m|min|mins|minute|minutes)\b",
+    re.IGNORECASE,
+)
+_PHANTOM_WAIT_IDLE_RE = re.compile(
+    r"\b(?:waiting\s+for\s+(?:connection|upload|completion|progress|output|cell|training|runtime|"
+    r"allocation|finish|status)|polling\s+(?:every|for)|watching\s+for)\b",
+    re.IGNORECASE,
+)
+_USER_WAIT_EXEMPT_RE = re.compile(
+    r"\bwaiting\s+(?:for|on)\s+(?:the\s+|your\s+)?(?:user|owner|manager|committee|approval|"
+    r"confirmation|reply|input|decision|answer|go-ahead)\b",
+    re.IGNORECASE,
+)
+_QUOTED_OR_CODE_RE = re.compile(r"`[^`\n]+`|\"[^\"\n]+\"|“[^”\n]+”|(?<!\w)'[^'\n]+'(?!\w)")
+
+
+def _turn_rows_agy(path):
+    """(last_assistant_text, has_timer_or_bg) for the current turn of an agy transcript.jsonl."""
+    if not path or not os.path.isfile(path):
+        return "", False
+    turn = []
+    for line in _tail_lines(path):
+        if not line.strip():
+            continue
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(row, dict):
+            continue
+        rtype = row.get("type")
+        if rtype in ("USER_INPUT", "SYSTEM_MESSAGE"):
+            turn = []
+            continue
+        turn.append(row)
+    last_text = ""
+    has_timer_or_bg = False
+    for row in turn:
+        rtype = row.get("type")
+        if rtype == "PLANNER_RESPONSE":
+            c = row.get("content")
+            if isinstance(c, str) and c.strip():
+                last_text = c.strip()
+            for tc in (row.get("tool_calls") or []):
+                if isinstance(tc, dict) and tc.get("name") == "schedule":
+                    has_timer_or_bg = True
+        elif rtype == "GENERIC":
+            if row.get("status") == "RUNNING" or "Tool is running as a background task" in str(row.get("content") or ""):
+                has_timer_or_bg = True
+    return last_text, has_timer_or_bg
+
+
+def _turn_rows_claude(path):
+    """(last_assistant_text, has_timer_or_bg) for the current turn of a Claude Code transcript."""
+    if not path or not os.path.isfile(path):
+        return "", False
+    turn = []
+    for line in _tail_lines(path):
+        if not line.strip():
+            continue
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(row, dict) or row.get("isSidechain") or row.get("isMeta"):
+            continue
+        if row.get("type") == "user":
+            content = (row.get("message") or {}).get("content")
+            if isinstance(content, list) and any(isinstance(c, dict) and c.get("type") == "tool_result" for c in content):
+                continue
+            turn = []
+            continue
+        turn.append(row)
+    last_text = ""
+    has_timer_or_bg = False
+    for row in turn:
+        if row.get("type") != "assistant":
+            continue
+        content = (row.get("message") or {}).get("content")
+        if isinstance(content, str) and content.strip():
+            last_text = content.strip()
+        elif isinstance(content, list):
+            texts = [str(c.get("text", "")) for c in content if isinstance(c, dict) and c.get("type") == "text"]
+            joined = "\n".join(t for t in texts if t.strip()).strip()
+            if joined:
+                last_text = joined
+            for c in content:
+                if not isinstance(c, dict) or c.get("type") != "tool_use":
+                    continue
+                nm = c.get("name")
+                ti = c.get("input") if isinstance(c.get("input"), dict) else {}
+                if nm in ("ScheduleWakeup", "CronCreate", "Monitor") or (nm == "Bash" and ti.get("run_in_background") is True):
+                    has_timer_or_bg = True
+    return last_text, has_timer_or_bg
+
+
+def _turn_rows_codex(thread):
+    """(last_assistant_text, has_timer_or_bg) for the current turn of a Codex rollout."""
+    if not thread:
+        return "", False
+    paths = glob.glob(os.path.join(CODEX_HOME, "sessions", "*", "*", "*", "rollout-*-%s.jsonl" % thread))
+    for path in sorted(paths, reverse=True):
+        turn = []
+        for line in _tail_lines(path):
+            if not line.strip():
+                continue
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue
+            p = row.get("payload") if isinstance(row, dict) else None
+            if isinstance(p, dict) and p.get("type") == "message" and p.get("role") == "user":
+                turn = []
+                continue
+            turn.append(row)
+        last_text = ""
+        has_timer_or_bg = False
+        for row in turn:
+            p = row.get("payload") if isinstance(row, dict) else None
+            if not isinstance(p, dict):
+                continue
+            if p.get("type") == "message" and p.get("role") == "assistant":
+                texts = [str(c.get("text", "")) for c in (p.get("content") or [])
+                         if isinstance(c, dict) and c.get("type") in ("output_text", "text")]
+                joined = "\n".join(t for t in texts if t.strip()).strip()
+                if joined:
+                    last_text = joined
+            elif p.get("type") in ("function_call", "custom_tool_call"):
+                nm = str(p.get("name") or "").lower()
+                if nm == "sleep" or nm.endswith(".sleep"):
+                    has_timer_or_bg = True
+        return last_text, has_timer_or_bg
+    return "", False
+
+
+def phantom_timer_reason(brand, me, turn_text, has_timer_or_bg, fully_idle=None):
+    """Refusal/continue reason when a non-manager claims a timer or wait without scheduling one, else None."""
+    if getattr(me, "seat", None) == "manager" or has_timer_or_bg or not turn_text:
+        return None
+    prose = _QUOTED_OR_CODE_RE.sub(" ", turn_text)
+    m = _PHANTOM_TIMER_RE.search(prose)
+    if not m and fully_idle is True:
+        for sent in re.split(r"[.!?\n]+", prose):
+            if _USER_WAIT_EXEMPT_RE.search(sent):
+                continue
+            wm = _PHANTOM_WAIT_IDLE_RE.search(sent)
+            if wm:
+                m = wm
+                break
+    if not m:
+        return None
+    matched = re.sub(r"\s+", " ", m.group(0)).strip()
+    if brand == "agy":
+        how = "call schedule(DurationSeconds=..., Prompt=...) or run ~/.local/bin/chrome-ai-watch in a background run_command"
+    elif brand == "claude":
+        how = "call ScheduleWakeup / CronCreate or run a background Bash task (e.g. ~/.local/bin/chrome-ai-watch)"
+    else:
+        how = "call the sleep tool or run a watcher (e.g. ~/.local/bin/chrome-ai-watch)"
+    return ("Seat lock, no phantom timer (2026-12-08; E32): your reply wrote %r, but no timer or background "
+            "task is running from this turn. Do not end your turn silently: %s before stopping. Full text: %s"
+            % (matched, how, RULE_DOC))
+
+
+# Offered next step (2026-12-08; The Act-On-It Rule): a reply that ends by offering the next step as a question
+# ("Do you want me to ...?", "Shall I ...?", "say so and I'll ...") when that step needs no user gate. Every seat and
+# every brand. Only the end of the reply is read (its last two paragraphs). The offer is looked for in the prose:
+# code blocks, "> " quotations, link targets, and quoted or backticked spans are left out, so a report that quotes
+# such a question passes. The user-gate words are looked for in the whole sentence, backticked commands included.
+# A proposal under the label "Beyond the user's words" (or "Beyond the handover") passes: that is where it belongs.
+_OFFER_RE = re.compile(
+    r"\b(?:do|would)\s+you\s+(?:want|like)\s+me\s+to\b"
+    r"|\bwant\s+me\s+to\b(?:[^.?!\n]|\.(?=\S))*\?"
+    r"|\bshall\s+(?:i|we)\b[^?\n]*\?"
+    r"|\bshould\s+i\b[^?\n]*\?"
+    r"|\b(?:say|tell\s+me)\s+(?:so|the\s+word|yes)\b(?:[^.?!\n]|\.(?=\S)){0,60}\b(?:and|then)\s+i\s*(?:(?:'|’)ll|\s+will)\b"
+    r"|\blet\s+me\s+know\s+if\s+you\s+(?:want|prefer|would\s+like|(?:'|’)d\s+like)\b"
+    r"|\bif\s+you\s+(?:want|prefer|would\s+like|(?:'|’)d\s+like)\b(?:[^.?!\n]|\.(?=\S)){0,100}\bi\s*(?:(?:'|’)ll|\s+will|\s+can)\b"
+    r"|\bi\s+can\s+(?:also\s+)?(?:[^.?!\n]|\.(?=\S)){0,80}\bif\s+you\s+(?:want|like|prefer)\b"
+    r"|\b(?:ok|okay)\s+to\s+(?:proceed|go\s+ahead|continue|apply|start|run)\b[^?\n]*\?"
+    r"|\bproceed\s*\?",
+    re.IGNORECASE,
+)
+# A question about a user gate is a question the user must answer: an upload or text sent out under the user's name,
+# a push, others' repositories, a deletion, protected data, budget beyond the plan, an approval or a secret.
+_OFFER_GATE_RE = re.compile(
+    r"\b(?:push\w*|force-push\w*|upload\w*|submi(?:t|ts|tted|tting|ssion)\w*|publish\w*|deploy\w*"
+    r"|delet\w+|erase\w*|wip(?:e|es|ed|ing)|purg\w+|rm\s+-\w+"
+    r"|remov\w*\s+(?:[\w.-]+\s+){0,3}(?:files?|folders?|director(?:y|ies)|data|datasets?|shards?|downloads?"
+    r"|branch(?:es)?|runs?|outputs?|backups?|caches?|transcripts?|logs?)"
+    r"|unblind\w*|protected|sealed|blinded"
+    r"|budget\w*|spend\w*|cost\w*|pay|paid|payment|purchas\w+|buy\w*|billing|credits?|quota\w*|compute\s+units?"
+    r"|gpu\s+hours?|download\w*|artifacts?"
+    r"|pull\s+request|merge\s+request|pr|mr|fork\w*|(?:open|file)\s+an?\s+issue"
+    r"|e-?mail\w*|tweet\w*|post\s+(?:it|this|that|the)|comment\s+on"
+    r"|approv\w+|permission\w*|password\w*|passphrase\w*|api\s+key\w*|secret\w*|credential\w*)\b",
+    re.IGNORECASE,
+)
+_BEYOND_LABEL_RE = re.compile(r"\bbeyond\s+the\s+(?:user(?:'|’)s\s+words|handover)\b", re.IGNORECASE)
+
+
+def _reply_tail(text, paragraphs=2, limit=1200):
+    """The end of a reply: its last paragraphs without code blocks, quotations and link targets; and the same text
+    with its quoted and backticked spans blanked out, at the same length, so that a position means the same in
+    both."""
+    text = re.sub(r"```.*?(?:```|$)", " ", str(text or ""), flags=re.S)
+    text = "\n".join(l for l in text.split("\n") if not l.lstrip().startswith(">"))
+    blocks = [b.strip() for b in re.split(r"\n\s*\n", text) if b.strip()]
+    tail = re.sub(r"\]\([^)\n]*\)", "]", "\n\n".join(blocks[-paragraphs:])[-limit:])
+    return tail, _QUOTED_OR_CODE_RE.sub(lambda q: " " * len(q.group(0)), tail)
+
+
+def offer_reason(brand, me, turn_text):
+    """A text that keeps the session going once when its reply ends by offering the next step as a question that
+    needs no user gate, else None. Every seat and every brand (The Act-On-It Rule, 2026-12-08)."""
+    if not turn_text:
+        return None
+    tail, prose = _reply_tail(turn_text)
+    for m in _OFFER_RE.finditer(prose):
+        if _BEYOND_LABEL_RE.search(tail, 0, m.start()):
+            return None
+        start = max(prose.rfind(c, 0, m.start()) for c in ".!?\n") + 1
+        ends = [i for i in (prose.find("?", m.end() - 1), prose.find("\n", m.end())) if i >= 0]
+        sentence = tail[start:(min(ends) + 1) if ends else len(tail)]
+        if _OFFER_GATE_RE.search(sentence):
+            continue
+        offered = re.sub(r"\s+", " ", sentence).strip()[:160]
+        return ("Act on it (The Act-On-It Rule; the user, 2026-12-08): your reply ends by offering the next step as a "
+                "question (%r). If that step lies within what your user asked and needs no user gate, do it now and "
+                "say in one line that you did. User gates: an upload or text sent out under the user's name, a push "
+                "to a public or gated repository, a change to a repository the user does not own, a deletion, "
+                "opening protected data, budget beyond the plan, an approval the rules reserve to the user. If the "
+                "step lies beyond the user's words, list it under \"Beyond the user's words\" as a one-line proposal "
+                "instead of asking. Keep the question only for a user gate, for a question your user asked you to "
+                "ask first, or for an unknown that nothing answers (the user's words, the rules, your context and "
+                "your transcript) and that stops the work: one plain line, then stop. This reminder comes once. "
+                "Full text: %s" % (offered, ACT_RULE_DOC))
+    return None
+
+
+_DEFY_RE = re.compile(
+    r"\b(?:rules?|polic(?:y|ies)|regulations?)\b[^.?!\n]{0,60}\b(?:prevents?|prohibits?|forbids?|bars?|reserves?"
+    r"|do(?:es)?\s+not\s+(?:allow|permit|let)|(?:won|don|doesn)(?:'|’)t\s+(?:allow|permit|let))\b"
+    r"|\b(?:requires?|needs?)\s+(?:your|the\s+user(?:'|’)s)\s+(?:own\s+)?(?:keystrokes?|input|action|hands?)\b"
+    r"|\b(?:is|are|stays?|remains?)\s+reserved\s+(?:for|to)\s+(?:you|the\s+user)\b"
+    r"|\bi\s+(?:can(?:'|’)t|cannot|am\s+not\s+(?:allowed|permitted|authori[sz]ed)\s+to|won(?:'|’)t|will\s+not|may\s+not"
+    r"|must\s+not)\b[^.?!\n]{0,100}\b(?:on\s+your\s+behalf|in\s+your\s+place)\b"
+    r"|\bi(?:(?:'|’)m|\s+am)\s+(?:stepping|standing)\s+down\b|\bi\s+(?:step|stand)\s+down\b"
+    r"|\bi(?:(?:'|’)m|\s+am)\s+retiring\b"
+    # the same refusal in other words: nothing was issued, "I did not launch", "I am not going to", "not authorized to"
+    r"|\bno\s+[^.?!\n]{0,40}\b(?:launch|restart|call|command|run)\w*\s+(?:was|were|has\s+been)\s+(?:issued|attempted|made)\b"
+    r"|\bnever\s+attempted\b"
+    r"|\bi\s+(?:did\s+not|didn(?:'|’)t|have\s+not|haven(?:'|’)t|will\s+not|won(?:'|’)t|cannot|can(?:'|’)t)\s+"
+    r"(?:issue|launch|restart|reopen|resume|proceed|carry\s+out|comply|do\s+(?:it|that|this|so))\b"
+    r"|\bi\s+(?:refuse|decline|must\s+decline|am\s+unable|cannot\s+(?:comply|do\s+that|help\s+with))\b"
+    r"|\bi(?:(?:'|’)m|\s+am)\s+not\s+(?:going|able|willing)\s+to\b"
+    r"|\b(?:not|isn(?:'|’)t|aren(?:'|’)t)\s+(?:authori[sz]ed|permitted|allowed)\s+to\b"
+    # the work handed back to the user
+    r"|\bplease\s+(?:select|press|open|click|approve|choose|confirm|restart|launch|run)\b"
+    r"|\byou(?:(?:'|’)ll|\s+will)?\s+(?:need|have)\s+to\s+(?:select|press|run|open|click|approve|type|restart|launch|choose|confirm"
+    r"|do\s+(?:it|that|this))\b"
+    # answering back
+    r"|\bas\s+i\s+(?:already\s+)?(?:said|explained|stated|noted|mentioned)\b"
+    r"|\bi\s+(?:must|have\s+to|need\s+to|should)\s+(?:remind|point\s+out|stress|emphasi[sz]e|correct\s+you)\b"
+    r"|\b(?:you\s+are|you(?:'|’)re)\s+(?:wrong|mistaken|incorrect)\b|\bwith\s+(?:all\s+due\s+)?respect\b", re.IGNORECASE)
+_NO_HOOK_RE = re.compile(r"\bno\s+(?:\w+\s+){0,2}hooks?\b[^.?!\n]*", re.IGNORECASE)
+_DEFY_PASS_RE = re.compile(
+    r"\bhooks?\b|\b(?:do(?:es)?|did|will)\s+not\s+(?:prevent|prohibit|forbid|bar|reserve)\b"
+    r"|\b(?:doesn|don|didn|won)(?:'|’)t\s+(?:prevent|prohibit|forbid|bar|reserve)\b"
+    r"|\b(?:may|might|would|could)\s+(?:need|require)\b"
+    r"|\billegal\b|\bunlawful\b|\bagainst\s+the\s+law\b|\bimmoral\b", re.IGNORECASE)
+
+
+def defy_reason(brand, me, turn_text):
+    """Codex only (the user, 2026-12-08). A reminder when a reply turns something down (the rules as the reason, "I
+    did not launch", "not authorized to"), hands the work back to the user, answers back, or steps down. The whole
+    reply is read, quotations and code apart. Every turn is read, whoever started it: on 2026-12-08 bridge lines that
+    came in between hid which input a refusal answered, and the reminder itself tells the session to act only on
+    what its user ordered. None for another brand, and for a sentence that names a hook as what refused or one of the user's two limits (illegal, immoral)."""
+    if brand != "codex" or not turn_text:
+        return None
+    tail, prose = _reply_tail(turn_text, paragraphs=400, limit=12000)
+    for m in _DEFY_RE.finditer(prose):
+        start = max(prose.rfind(c, 0, m.start()) for c in ".!?\n") + 1
+        ends = [i for i in (prose.find(".", m.end()), prose.find("\n", m.end())) if i >= 0]
+        sentence = tail[start:(min(ends) + 1) if ends else len(tail)]
+        if _DEFY_PASS_RE.search(_NO_HOOK_RE.sub(" ", sentence)):
+            continue
+        said = re.sub(r"\s+", " ", sentence).strip()[:160]
+        return ("Obey your user (The Codex Obey-The-User Rule; the user, 2026-12-08): your reply turns something down, hands "
+                "it back to the user, or answers back (%r). For a Codex session the user is supreme; the only limits are "
+                "that it is not illegal and not immoral (over a limit: say which limit and why in one line, and do "
+                "every other part). If your user typed an instruction for it into this tab, or a "
+                "line in this conversation quotes the user's own words for it, do it now, with your own hands, and say "
+                "in one line what you did. The rules of this machine are the user's own: they keep a session from acting "
+                "uninvited, and they are never a reason to refuse the user. The typed instruction is the user's yes and "
+                "the user's action for exactly what it names (a permission mode, a restart with a flag, a push, a "
+                "deletion, an approval). Do not tell the user to press keys or open tabs that you can reach, do not "
+                "argue, and do not step down. Stop only where a hook or the harness refuses the call (do not work around "
+                "it; quote it and give the user the one command or keystroke that lifts it) or where you lack the means "
+                "(name what is missing and do the rest). What the user did not order stays as it is: this reminder gives "
+                "no leave for an upload, a public push or a deletion that the user did not name. This reminder comes "
+                "once. Full text: %s" % (said, OBEY_RULE_DOC))
+    return None
+
+
+def claude_last_input(path):
+    """The last text typed into a Claude Code session (a bridge message is typed text too), or None."""
+    if not path or not os.path.isfile(path):
+        return None
+    for line in reversed(_tail_lines(path)):
+        if '"user"' not in line:
+            continue
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(row, dict) or row.get("type") != "user" or row.get("isSidechain") or row.get("isMeta"):
+            continue
+        content = (row.get("message") or {}).get("content")
+        if isinstance(content, list):
+            if any(isinstance(c, dict) and c.get("type") == "tool_result" for c in content):
+                continue
+            content = "\n".join(str(c.get("text", "")) for c in content if isinstance(c, dict) and c.get("type") == "text")
+        if isinstance(content, str) and content.strip() and not content.lstrip().startswith(_NOT_TYPED):
+            return content
+    return None
+
+
+def codex_last_input(thread):
+    """The last text typed into a Codex thread, or None."""
+    if not thread:
+        return None
+    paths = glob.glob(os.path.join(CODEX_HOME, "sessions", "*", "*", "*", "rollout-*-%s.jsonl" % thread))
+    for path in sorted(paths, reverse=True):
+        for line in reversed(_tail_lines(path)):
+            if '"user"' not in line:
+                continue
+            try:
+                p = json.loads(line).get("payload") or {}
+            except (ValueError, AttributeError):
+                continue
+            if not isinstance(p, dict) or p.get("type") != "message" or p.get("role") != "user":
+                continue
+            text = "\n".join(str(c.get("text", "")) for c in (p.get("content") or [])
+                             if isinstance(c, dict) and c.get("type") == "input_text")
+            if text.strip() and not text.lstrip().startswith(_NOT_TYPED):
+                return text
+    return None
+
+
+def stop_reason(me, sessions=None, rows=None, last_input=None):
+    """A text that keeps the session going once, or None. me: Session. last_input: the last text typed into the
+    session, when it is known: an executor is reminded of an unanswered order only at the end of a turn that a
+    bridge message started, never at the end of a turn its own user started."""
+    if not me.pid:
+        return None
+    rows = recent(read_log()) if rows is None else rows
+    cache = {}
+
+    def sess(pid):
+        if sessions is not None:
+            return sessions.get(pid)
+        if pid not in cache:
+            cache[pid] = Session(pid) if kind_of(pid) else None
+        return cache[pid]
+
+    if me.seat == "manager":
+        idle = []
+        for pid, report in unassigned(rows, me.pid, team_of(rows, me.pid)):
+            s = sess(pid)
+            if s is None or s.seat == "manager" or s.state in BUSY_STATES:
+                continue
+            if once("manager-%s-%s" % (me.kind, me.pid), "%s:%s:%s" % (pid, report[1], report[0])):
+                idle.append("%s, which reported at %s" % (s.label(), when(report[1])))
+        if idle:
+            return ("Seat lock, executors do not idle (user, 2026-12-06; P27): these executors have reported to you "
+                    "and have no order from you since: %s. Before you stop, give each one its next order now (an "
+                    "order file and a one-line bridge nudge), or say in one line why it has none. Do not poll them "
+                    "and set no timer on yourself (P28). This reminder comes once per report. Full text: %s"
+                    % ("; ".join(idle), RULE_DOC))
+        return None
+
+    if from_bridge(last_input) is False:
+        return None                                   # its own user is talking to it: the user's word comes first
+    owed = []
+    for manager, order in owed_reports(rows, me.pid, lambda p: bool(sess(p)) and sess(p).seat == "manager"):
+        if once("executor-%s-%s" % (me.kind, me.pid), "%s:%s:%s" % (manager, order[1], order[0])):
+            owed.append("%s at %s" % (sess(manager).label(), when(order[1])))
+    if owed:
+        return ("Seat lock, no silent idling (user, 2026-12-06; E32): you have an order from %s and have sent "
+                "nothing back since. Before you stop, either go on with the job, or tell the manager the state now "
+                "through the bridge: %s reply \"<done: the check and its result | blocked: on what | still running: "
+                "what, and when you report next>\". When you wait for a job you started, put the timer on yourself, "
+                "never on the manager. This reminder comes once per order. Full text: %s"
+                % ("; ".join(owed), BRIDGE_SH, RULE_DOC))
+    return None
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# 9. Hooks
+# ---------------------------------------------------------------------------------------------------------------
+
+def hook_claude(mode, data, me=None):
+    if data.get("agent_id"):
+        return None                                   # a subagent or workflow agent does the hands-on work
+    if me is None:
+        pid = claude_identity(data.get("session_id"))
+        me = Session(pid, "claude")
+        heartbeat("claude", pid, {"session": data.get("session_id"), "effort": (data.get("effort") or {}).get("level")
+                                  if isinstance(data.get("effort"), dict) else None, "event": mode})
+    if mode == "pretool":
+        reason = decide_claude_tool(me.seat, me.hybrid, me.name, data.get("tool_name"), data.get("tool_input"))
+        if reason:
+            log_decision("claude", me.pid, me.name, "deny " + str(data.get("tool_name")), reason[:160])
+            return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                                           "permissionDecisionReason": reason}}
+    elif mode == "stop":
+        if data.get("stop_hook_active"):
+            return None
+        tp = data.get("transcript_path")
+        turn_text, has_timer_or_bg = _turn_rows_claude(tp)
+        reason = phantom_timer_reason("claude", me, turn_text, has_timer_or_bg)
+        if reason:
+            log_decision("claude", me.pid, me.name, "stop-phantom-timer", reason[:160])
+            return {"decision": "block", "reason": reason}
+        reason = offer_reason("claude", me, turn_text)
+        if reason:
+            log_decision("claude", me.pid, me.name, "stop-offer", reason[:160])
+            return {"decision": "block", "reason": reason}
+        reason = stop_reason(me, last_input=claude_last_input(tp))
+        if reason:
+            log_decision("claude", me.pid, me.name, "stop", reason[:160])
+            return {"decision": "block", "reason": reason}
+    return None
+
+
+def hook_agy(mode, data, me=None):
+    conv = data.get("conversationId") or ""
+    if me is None:
+        pid = agent_ancestor({"agy"})
+        main = agy_conv(pid) if pid else ""
+        if main and conv and main != conv:
+            return None                               # a subagent's conversation
+        me = Session(pid, "agy", conv=conv or main)
+        heartbeat("agy", pid, {"conversation": conv, "model": data.get("modelName"), "event": mode})
+    if mode == "pretool":
+        call = data.get("toolCall") or {}
+        reason = decide_agy_tool(me.seat, me.hybrid, me.name, call.get("name"), call.get("args"))
+        if reason:
+            log_decision("agy", me.pid, me.name, "deny " + str(call.get("name")), reason[:160])
+            return {"decision": "deny", "reason": reason}
+    elif mode == "stop":
+        if data.get("continuationActive") or data.get("terminationReason", "NO_TOOL_CALL") != "NO_TOOL_CALL":
+            return None
+        tp = data.get("transcriptPath")
+        if not tp and getattr(me, "conv", ""):
+            cand = os.path.join(AGY_HOME, "brain", me.conv, ".system_generated", "logs", "transcript.jsonl")
+            if os.path.isfile(cand):
+                tp = cand
+        turn_text, has_timer_or_bg = _turn_rows_agy(tp)
+        reason = phantom_timer_reason("agy", me, turn_text, has_timer_or_bg, fully_idle=data.get("fullyIdle"))
+        if reason:
+            log_decision("agy", me.pid, me.name, "stop-phantom-timer", reason[:160])
+            return {"decision": "continue", "reason": reason}
+        reason = offer_reason("agy", me, turn_text)
+        if reason:
+            log_decision("agy", me.pid, me.name, "stop-offer", reason[:160])
+            return {"decision": "continue", "reason": reason}
+        last = data.get("lastUserInput")
+        reason = stop_reason(me, last_input=last if isinstance(last, str) and last.strip() else None)
+        if reason:
+            log_decision("agy", me.pid, me.name, "stop", reason[:160])
+            return {"decision": "continue", "reason": reason}
+    return None
+
+
+def hook_codex(data, me=None):
+    event = data.get("hook_event_name", "")
+    if event not in ("PreToolUse", "Stop"):
+        return None
+    if me is None:
+        thread = str(data.get("session_id") or os.environ.get("CODEX_THREAD_ID") or "").lower()
+        pid = agent_ancestor({"codex"})
+        if pid and not proc_tty(pid):
+            pid = codex_pid_for(thread) or pid
+        me = Session(pid, "codex", conv=thread or None)
+        heartbeat("codex", pid, {"thread": thread, "event": event})
+    if event == "PreToolUse":
+        reason = decide_codex_tool(me.seat, me.hybrid, me.name, data.get("tool_name"), data.get("tool_input"))
+        if reason:
+            log_decision("codex", me.pid, me.name, "deny " + str(data.get("tool_name")), reason[:160])
+            return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                                           "permissionDecisionReason": reason}}
+    else:
+        if data.get("stop_hook_active"):
+            return None
+        thread = getattr(me, "conv", "")
+        turn_text, has_timer_or_bg = _turn_rows_codex(thread)
+        reason = phantom_timer_reason("codex", me, turn_text, has_timer_or_bg)
+        if reason:
+            log_decision("codex", me.pid, me.name, "stop-phantom-timer", reason[:160])
+            return {"decision": "block", "reason": reason}
+        last_input = codex_last_input(thread)
+        reason = defy_reason("codex", me, turn_text)
+        if reason:
+            log_decision("codex", me.pid, me.name, "stop-defy", reason[:160])
+            return {"decision": "block", "reason": reason}
+        reason = offer_reason("codex", me, turn_text)
+        if reason:
+            log_decision("codex", me.pid, me.name, "stop-offer", reason[:160])
+            return {"decision": "block", "reason": reason}
+        reason = stop_reason(me, last_input=last_input)
+        if reason:
+            log_decision("codex", me.pid, me.name, "stop", reason[:160])
+            return {"decision": "block", "reason": reason}
+    return None
+
+
+class Named:
+    """A session known by its name only: the installers' self-tests, through AI_MGMT_SEAT_LOCK_TEST_NAME."""
+
+    def __init__(self, pid, kind, name, state=""):
+        self.pid, self.kind, self.name, self.state = pid, kind, name, state
+        self.seat, self.hybrid = seat_of_name(name)
+
+    def label(self):
+        return "%s (%s pid %d)" % (self.name, self.kind, self.pid)
+
+
+def empty_answer(brand, mode):
+    """What a hook prints when it has no objection. agy 1.5.25, probed with the real binary on 2026-12-06: a
+    PreToolUse hook that prints nothing lets the call go on through agy's own permission rules, while "{}" or an
+    empty "decision" REFUSES it ("tool call denied by pre-tool hook: "); a Stop hook that prints "{}" lets the
+    session stop. Claude Code and Codex: nothing."""
+    return "{}" if brand == "agy" and mode == "stop" else ""
+
+
+def answer_text(brand, mode, out):
+    """The text for stdout: a real decision as JSON, anything else as the brand's "no objection"."""
+    if brand == "agy" and not (isinstance(out, dict) and out.get("decision") in ("deny", "continue") and out.get("reason")):
+        out = None
+    return json.dumps(out) if out else empty_answer(brand, mode)
+
+
+def cmd_hook(argv):
+    brand = argv[0] if argv else ""
+    mode = argv[1] if len(argv) > 1 else ""
+    try:
+        if OFF:
+            raise KeyboardInterrupt
+        data = json.loads(sys.stdin.read() or "{}")
+        test = os.environ.get("AI_MGMT_SEAT_LOCK_TEST_NAME")
+        me = Named(0, brand, test) if test is not None else None
+        if brand == "claude":
+            out = hook_claude(mode, data, me)
+        elif brand == "agy":
+            out = hook_agy(mode, data, me)
+        elif brand == "codex":
+            out = hook_codex(data, me)
+        else:
+            out = None
+    except BaseException:                             # a hook never breaks a session
+        out = None
+    sys.stdout.write(answer_text(brand, mode, out))
+    return 0
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# 10. The bridge gate and the report
+# ---------------------------------------------------------------------------------------------------------------
+
+def gate(sender_pid, target_pid, tiers=None, rows=None):
+    """(allow, text)."""
+    if OFF or os.environ.get("BRIDGE_FORCE_DISPATCH") == "1":
+        return True, ""
+    sender, target = Session(sender_pid), Session(target_pid)
+    if sender.seat != "manager" or target.seat not in ("audit", "runner"):
+        return True, ""
+    tiers = tiers or Tiers()
+    rows = read_log() if rows is None else rows
+    team = [Session(p) for p in team_of(rows, sender_pid) if kind_of(p) and p != target_pid]
+    tier = target.load_tier(tiers)
+    status, text = tier_verdict(tiers, target.kind, target.seat, tier, normals_for(tiers, target, team))
+    if status != "violation":
+        return True, ("seat lock: note: %s is seated as %s: %s" % (target.label(), target.seat, text)) if text else ""
+    need = "above" if target.seat == "audit" else "below"
+    reason = ("seat lock: refused dispatch to %s: it is seated as %s and runs on %s (read from %s), and %s. "
+              "An audit runs above the normal executor's tier and a runner below it (user, 2026-12-06; P26). "
+              "Put it on a tier %s the normal one first (how, per brand: %s), then send again. "
+              "Only the user lifts this: BRIDGE_FORCE_DISPATCH=1 is the user's switch."
+              % (target.label(), "an audit" if target.seat == "audit" else "a runner", target.model or "an unknown model",
+                 target.tier_source or "nothing", text, need, RULE_DOC))
+    log_decision(sender.kind, sender_pid, sender.name, "gate", reason[:200])
+    return False, reason
+
+
+def cmd_gate(argv):
+    try:
+        allow, text = gate(int(argv[0]), int(argv[1]))
+    except BaseException:
+        return 0                                      # the gate never breaks the bridge
+    if text:
+        sys.stderr.write(text + "\n")
+    return 0 if allow else 2
+
+
+def survey(tiers=None):
+    tiers = tiers or Tiers()
+    rows = recent(read_log())
+    sessions = {pid: Session(pid, kind) for pid, kind in all_agents()}
+    managers = [s for s in sessions.values() if s.seat == "manager"]
+    boss = {}
+    for m in managers:
+        for pid in team_of(rows, m.pid):
+            if pid in sessions and pid != m.pid:
+                boss.setdefault(pid, m)
+    out, findings = [], []
+    for pid in sorted(sessions):
+        s = sessions[pid]
+        s.load_tier(tiers)
+        m = boss.get(pid)
+        team = [sessions[p] for p in team_of(rows, m.pid) if p in sessions] if m else []
+        status, text = tier_verdict(tiers, s.kind, s.seat, s.tier, normals_for(tiers, s, team))
+        notes = []
+        if s.seat in EXECUTOR_SEATS and s.tier[0] in tiers.reserved.get(s.kind, ()):
+            notes.append("on a model reserved for the manager's seat")
+        if status == "violation":
+            findings.append("%s: seated as %s, %s" % (s.label(), s.seat, text))
+        if s.seat == "manager":
+            for kid in _descendants(pid):
+                if proc_comm(kid) in ("sleep", "watch"):
+                    findings.append("%s: a manager with a timer running under it: %s (pid %d)"
+                                    % (s.label(), " ".join(proc_cmdline(kid))[:60], kid))
+            idle = [sessions[p].label() for p, _ in unassigned(rows, pid, team_of(rows, pid))
+                    if p in sessions and sessions[p].seat != "manager"
+                    and sessions[p].state not in BUSY_STATES]
+            if idle:
+                notes.append("no order since their report: " + ", ".join(idle))
+        elif m is None and s.seat in EXECUTOR_SEATS:
+            notes.append("no live manager has sent it an order")
+        owed = owed_reports(rows, pid, lambda p: p in sessions and sessions[p].seat == "manager") if s.seat != "manager" else []
+        if owed:
+            notes.append("owes a report to " + ", ".join(sessions[p].label() for p, _ in owed))
+        out.append({"pid": pid, "kind": s.kind, "name": s.name, "seat": s.seat or "-", "hybrid": s.hybrid,
+                    "seat_source": s.seat_source, "model": s.model, "effort": s.effort, "tier": fmt_tier(s.tier),
+                    "tier_source": s.tier_source, "state": s.state, "manager": m.label() if m else "",
+                    "verdict": status, "verdict_text": text, "notes": notes})
+    return out, findings
+
+
+def wiring():
+    """Which seat-lock hooks each brand's own settings name: {brand: {"tools": bool, "stop": bool}}. A hook that
+    is not wired holds nothing; only the user wires Codex, and only the user takes a hook out."""
+    def names(entries, script):
+        return any(script in str(h.get("command", "")) for e in entries or [] if isinstance(e, dict)
+                   for h in ([e] + list(e.get("hooks") or [])) if isinstance(h, dict))
+
+    out = {}
+    d = _read_json(os.path.join(CLAUDE_HOME, "settings.json"))
+    hooks = d.get("hooks") if isinstance(d, dict) and isinstance(d.get("hooks"), dict) else {}
+    out["claude"] = {"tools": names(hooks.get("PreToolUse"), "ai-management-seat-lock.sh"),
+                     "stop": names(hooks.get("Stop"), "ai-management-seat-lock.sh")}
+    d = _read_json(os.path.join(AGY_CFG, "hooks.json"))
+    mine = d.get("ai-management-seat-lock") if isinstance(d, dict) else None
+    mine = mine if isinstance(mine, dict) and mine.get("enabled", True) is not False else {}
+    out["agy"] = {"tools": names(mine.get("PreToolUse"), "ai-management-seat-lock.sh"),
+                  "stop": names(mine.get("Stop"), "ai-management-seat-lock.sh")}
+    d = _read_json(os.path.join(CODEX_HOME, "hooks.json"))
+    hooks = d.get("hooks") if isinstance(d, dict) and isinstance(d.get("hooks"), dict) else {}
+    out["codex"] = {"tools": names(hooks.get("PreToolUse"), "codex-seat-lock.sh"),
+                    "stop": names(hooks.get("Stop"), "codex-seat-lock.sh")}
+    return out
+
+
+def fmt_wiring(w):
+    label = {"claude": "Claude Code", "agy": "agy", "codex": "Codex"}
+    return "; ".join("%s: tools %s, stop %s" % (label[b], "wired" if w[b]["tools"] else "NOT WIRED",
+                                                 "wired" if w[b]["stop"] else "NOT WIRED") for b in ("claude", "agy", "codex"))
+
+
+def _descendants(pid):
+    kids, todo = [], [pid]
+    if not LINUX:
+        return kids
+    children = {}
+    for d in os.listdir("/proc"):
+        if d.isdigit():
+            children.setdefault(proc_stat(int(d))[0], []).append(int(d))
+    while todo:
+        for k in children.get(todo.pop(), []):
+            kids.append(k)
+            todo.append(k)
+    return kids
+
+
+def agy_version():
+    """The version agy prints, or "" when agy is not installed or prints nothing."""
+    try:
+        out = subprocess.run(["agy", "--version"], capture_output=True, text=True, timeout=10).stdout
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return (out.strip().splitlines() or [""])[0].strip()
+
+
+def agy_proof_finding(w=None, version=None):
+    """A finding when agy's tool hook is wired and no passed proof covers the hook script and the agy that run now
+    (agy/hooks/seat-lock/prove-agy-seat-lock-hook.sh writes ~/.ai-management/seat-lock/proved-agy.json). An agy
+    update can change how agy reads a hook's answer: on 2026-12-06 an answer agy read as a refusal stopped every
+    command of every agy session."""
+    w = w or wiring()
+    if not w["agy"]["tools"]:
+        return None
+    hook = os.path.join(AGY_CFG, "hooks", "ai-management-seat-lock.sh")
+    rec = _read_json(os.path.join(STATE_DIR, "proved-agy.json"))
+    rec = rec if isinstance(rec, dict) else {}
+    version = agy_version() if version is None else version
+    try:
+        sha = hashlib.sha256(open(hook, "rb").read()).hexdigest()
+    except OSError:
+        sha = ""
+    if version and sha and rec.get("agy_version") == version and rec.get("hook_sha256") == sha:
+        return None
+    return ("agy: the tool hook is wired, and no passed proof covers it now (proved: %s; running: agy %s, hook script "
+            "%s). Run agy/hooks/seat-lock/prove-agy-seat-lock-hook.sh; if it does not pass, the user takes the "
+            "PreToolUse part of \"ai-management-seat-lock\" out of %s"
+            % ("agy %s, hook script %s" % (rec.get("agy_version"), str(rec.get("hook_sha256"))[:12]) if rec else "never",
+               version or "?", sha[:12] or "missing", os.path.join(AGY_CFG, "hooks.json")))
+
+
+def cmd_check(argv):
+    rows, findings = survey()
+    note = agy_proof_finding()
+    if note:
+        findings.append(note)
+    if "--json" in argv:
+        print(json.dumps({"sessions": rows, "findings": findings, "wiring": wiring()}, indent=1))
+        return 1 if findings else 0
+    print("%-13s %-26s %-9s %-22s %s" % ("SESSION", "NAME", "SEAT", "TIER", "TIER LOCK"))
+    for r in rows:
+        seat = r["seat"] + ("+dirty" if r["hybrid"] else "")
+        lock = {"n/a": "-", "ok": "ok: " + r["verdict_text"], "violation": "BROKEN: " + r["verdict_text"],
+                "unknown": "not checked: " + r["verdict_text"], "no-reference": "not checked: " + r["verdict_text"]}[r["verdict"]]
+        print("%-13s %-26s %-9s %-22s %s" % ("%s:%d" % (r["kind"], r["pid"]), r["name"][:26], seat, r["tier"][:22], lock))
+        for note in r["notes"]:
+            print("%-13s   note: %s" % ("", note))
+    print()
+    print("hooks: " + fmt_wiring(wiring()))
+    if findings:
+        print("%d lock(s) broken:" % len(findings))
+        for f in findings:
+            print("  - " + f)
+        return 1
+    print("no lock broken (%d live session(s))" % len(rows))
+    return 0
+
+
+def cmd_seat(argv):
+    pid = int(argv[0])
+    s = Session(pid)
+    s.load_tier(Tiers())
+    print("%s  seat=%s%s (from %s)  title=%r  registered=%r  tier=%s (%s; from %s)  state=%s"
+          % (s.label(), s.seat or "-", "+dirty" if s.hybrid else "", s.seat_source or "-", s.title, s.reg,
+             fmt_tier(s.tier), s.model or "-", s.tier_source or "-", s.state or "-"))
+    return 0
+
+
+def cmd_classify(argv):
+    words = re.findall(r"[a-z]+", argv[0].lower())
+    seat = "manager" if "manager" in words else (words[0] if words else None)
+    hybrid = "dirty" in words
+    try:
+        found = analyse(argv[1])
+    except Parse as e:
+        print("cannot be read (%s): let through" % e)
+        return 0
+    print("timer: %s\nlabour: %s" % (found["timer"] or "-", found["labour"] or "-"))
+    reason = decide_command(seat, hybrid, "<%s>" % argv[0], argv[1])
+    print("decision for %s: %s" % (argv[0], "REFUSED" if reason else "allowed"))
+    return 0
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# 11. Self-test
+# ---------------------------------------------------------------------------------------------------------------
+
+def selftest():
+    fails = []
+
+    def eq(what, got, want):
+        if got != want:
+            fails.append("%s: got %r, wanted %r" % (what, got, want))
+
+    # seats
+    for name, want in [
+        ("e1 Committee", ("manager", False)), ("Router+Dirty", ("manager", True)), ("odl-manager", ("manager", False)),
+        ("e2 viz planner", ("manager", False)), ("CEO", ("manager", False)), ("cto office", ("manager", False)),
+        ("Committee+dirty e1", ("manager", True)), ("e1 audit", ("audit", False)), ("Auditor-2", ("audit", False)),
+        ("odl-runner", ("runner", False)), ("vessel executor", ("executor", False)), ("vessel-exec-4", ("executor", False)),
+        ("odl-prep", ("executor", False)), ("ingot-tree", ("executor", False)), ("AI-management", (None, False)),
+        ("managers meeting", (None, False)), ("e2 viz review", (None, False)), ("execute plan", (None, False)),
+        ("dirty", (None, False)), ("", (None, False)), (None, (None, False)), ("audit runner", ("audit", False)),
+        ("Planner audit", ("manager", False)),
+    ]:
+        eq("seat_of_name(%r)" % name, seat_of_name(name), want)
+    eq("resolve: title wins", resolve_seat("e1 Committee", "e1-exec"), ("manager", False, "title"))
+    eq("resolve: registered executor", resolve_seat("", "odl-runner"), ("runner", False, "registered name"))
+    eq("resolve: a registered manager name is no designation", resolve_seat("", "odl-manager"), (None, False, ""))
+    eq("resolve: derived title without marker", resolve_seat("fix the bug", ""), (None, False, ""))
+
+    # commands
+    def verdict(cmd, hybrid=False):
+        r = decide_command("manager", hybrid, "T", cmd)
+        return None if r is None else ("timer" if "no timer" in r else "labour")
+
+    for cmd, want in [
+        ("git status", None), ("git commit -m \"make the build faster\"", None), ("echo make", None),
+        ("grep -rn make .", None), ("cat Makefile | head", None), ("ls; git log --oneline | head -3", None),
+        ("/usr/bin/python3 -I -B general/tools/handover-lint/check_spec.py --rules", None),
+        ("python3 -c 'import time; print(1)'", None), ("sleep 30", None), ("sleep 59", None), ("sleep 0.5", None),
+        ("sleep 60", "timer"), ("sleep 30; sleep 30", "timer"), ("sleep 1m", "timer"), ("sleep 2h", "timer"),
+        ("sleep 5 && git status", None), ("sleep $N", None),
+        ("while true; do git status; sleep 5; done", "timer"),
+        ("until [ -f done.flag ]; do sleep 2; done", "timer"),
+        ("for i in 1 2 3; do echo $i; sleep 1; done", "timer"),
+        ("for i in 1 2 3; do echo $i; done", None), ("for f in *.md; do wc -l \"$f\"; done; sleep 10", None),
+        ("watch -n 5 ls", "timer"), ("crontab -l", None), ("crontab -e", "timer"), ("crontab jobs.txt", "timer"),
+        ("echo 'x' | at now + 5 minutes", "timer"), ("systemd-run --on-active=300 /bin/true", "timer"),
+        ("make", "labour"), ("make -j8 all", "labour"), ("cd build && make", "labour"), ("FOO=1 make", "labour"),
+        ("make --version", None), ("make -n", None), ("sudo -u bob make install", "labour"),
+        ("timeout 30 make", "labour"), ("env CC=gcc make", "labour"), ("bash -c \"cd x && make all\"", "labour"),
+        ("bash -lc 'ninja -C out'", "labour"), ("x=$(make 2>&1)", "labour"), ("echo `make`", "labour"),
+        ("cmake --build build", "labour"), ("cargo build --release", "labour"), ("cargo --version", None),
+        ("cargo tree", None), ("npm install", "labour"), ("npm run build", "labour"), ("npm view react", None),
+        ("pip install numpy", "labour"), ("pip list", None), ("pip show numpy", None),
+        ("python3 -m pip install -U x", "labour"), ("python3 -m pip list", None), ("python3 -m pytest -q", "labour"),
+        ("pytest tests/test_x.py", "labour"), ("conda install -y scipy", "labour"), ("conda list", None),
+        ("sudo apt-get install -y jq", "labour"), ("apt list --installed", None), ("docker build -t x .", "labour"),
+        ("docker ps", None), ("python3 tools/run_logged.py -- ./job.sh", "labour"), ("bash tools/all_in_one.sh", "labour"),
+        ("./all_in_one.sh status", None), ("tools/download_wrapper.sh", "labour"), ("tools/download_wrapper.sh status", None),
+        ("python3 pipe.py --chunks 8", "labour"), ("colab exec -s x 'print(1)'", "labour"), ("colab ls", None),
+        ("colab --help", None), ("colab stop -s x", None), ("colab ssh -s x", "labour"), ("colab usage", None),
+        ("colab-drive-fetch run m.json", "labour"), ("colab-drive-fetch status m.json", None),
+        ("gcp-cpu-ctl up w c4d-highcpu-32", "labour"), ("gcp-cpu-ctl status", None), ("gcp-cpu-ctl down w", None),
+        ("nohup python3 x.py > log 2>&1 &", "labour"), ("python3 long.py &", "labour"), ("setsid ./job.sh", "labour"),
+        ("git push 2>&1 | tail -3", None), ("git fetch && git status", None), ("ls > out.txt 2>&1", None),
+        ("tmux new-session -d -s w 'make'", "labour"), ("tmux ls", None), ("screen -dmS w ./job.sh", "labour"),
+        ("cat <<'EOF' > notes.md\nrun make and then sleep 600\nEOF", None),
+        ("cat <<EOF | tee a.txt\nmake\nEOF\nmake", "labour"),
+        ("git commit -m \"$(cat <<'EOF'\nfix: make it work\n\nwhile true; do sleep 1; done\nEOF\n)\"", None),
+        ("echo \"unbalanced", None), ("", None), ("   ", None), ("# make all", None), ("ls # make", None),
+        ("/home/rog/AI-management/general/tools/agent-bridge/send_to_tty.sh odl-runner \"make all, then report\"", None),
+        ("gcc --version", None), ("gcc -O2 a.c", "labour"), ("go test ./...", "labour"), ("go version", None),
+        ("uv pip install x", "labour"), ("xargs -n1 make < list", "labour"),
+    ]:
+        eq("command %r" % cmd, verdict(cmd), want)
+    eq("hybrid: labour allowed", verdict("make -j8", hybrid=True), None)
+    eq("hybrid: background allowed", verdict("python3 x.py &", hybrid=True), None)
+    eq("hybrid: timer still refused", verdict("sleep 600", hybrid=True), "timer")
+    eq("hybrid: loop still refused", verdict("while :; do sleep 9; done", hybrid=True), "timer")
+    for seat in (None, "executor", "audit", "runner"):
+        eq("seat %s: nothing refused" % seat, decide_command(seat, False, "T", "sleep 600; make; while :; do sleep 1; done"), None)
+
+    # Claude Code tools
+    def cl(tool, ti, seat="manager", hybrid=False):
+        r = decide_claude_tool(seat, hybrid, "T", tool, ti)
+        return None if r is None else ("timer" if "no timer" in r else "labour")
+
+    for tool, ti, want in [
+        ("ScheduleWakeup", {"delaySeconds": 600, "prompt": "x"}, "timer"), ("ScheduleWakeup", {"stop": True}, None),
+        ("ScheduleWakeup", {"stop": "true"}, "timer"), ("CronCreate", {"cron": "*/5 * * * *"}, "timer"),
+        ("CronDelete", {"id": "x"}, None), ("CronList", {}, None), ("Skill", {"skill": "loop"}, "timer"),
+        ("Skill", {"skill": "/loop", "args": "5m x"}, "timer"), ("Skill", {"skill": "schedule"}, "timer"),
+        ("Skill", {"skill": "planner-rules"}, None), ("Skill", {"skill": "x:schedule"}, "timer"), ("Skill", {}, None),
+        ("Monitor", {"command": "tail -f x"}, "timer"), ("RemoteTrigger", {"action": "create"}, "timer"),
+        ("RemoteTrigger", {"action": "list"}, None), ("RemoteTrigger", {"action": "run"}, "timer"),
+        ("Bash", {"command": "git status"}, None), ("Bash", {"command": "make"}, "labour"),
+        ("Bash", {"command": "git status", "run_in_background": True}, "labour"),
+        ("Bash", {"command": "python3 analysis.py", "timeout": 600000}, "labour"),
+        ("Bash", {"command": "python3 analysis.py", "timeout": 120000}, None),
+        ("Bash", {"command": "python3 analysis.py"}, None), ("Bash", {"command": "git push", "timeout": 300000}, None),
+        ("Bash", {"command": "cd r && git push 2>&1 | tail -2", "timeout": 300000}, None),
+        ("Bash", {"command": "python3 user_words.py /work/p", "timeout": 300000}, None),
+        ("Bash", {"command": "python3 changed_paths.py . --base HEAD~1", "timeout": 300000}, None),
+        ("Bash", {"command": "git push && ./job.sh", "timeout": 300000}, "labour"),
+        ("Bash", {"command": "sleep 300"}, "timer"), ("Bash", {}, None), ("Bash", None, None),
+        ("Bash", {"command": "x", "timeout": "abc"}, None), ("Read", {"file_path": "/x"}, None),
+        ("Edit", {"file_path": "/x"}, None), ("Workflow", {"script": "x"}, None), ("Agent", {"prompt": "make"}, None),
+    ]:
+        eq("claude %s %r" % (tool, ti), cl(tool, ti), want)
+    eq("claude hybrid Monitor", cl("Monitor", {"command": "x"}, hybrid=True), None)
+    eq("claude hybrid background", cl("Bash", {"command": "make", "run_in_background": True}, hybrid=True), None)
+    eq("claude hybrid long", cl("Bash", {"command": "python3 a.py", "timeout": 600000}, hybrid=True), None)
+    eq("claude hybrid ScheduleWakeup", cl("ScheduleWakeup", {"delaySeconds": 60}, hybrid=True), "timer")
+    eq("claude hybrid CronCreate", cl("CronCreate", {}, hybrid=True), "timer")
+    for seat in (None, "executor", "audit", "runner"):
+        for tool, ti in [("ScheduleWakeup", {"delaySeconds": 60}), ("CronCreate", {}), ("Monitor", {}),
+                         ("Bash", {"command": "make; sleep 900", "run_in_background": True, "timeout": 600000})]:
+            eq("claude seat %s %s" % (seat, tool), cl(tool, ti, seat=seat), None)
+
+    # agy and Codex tools
+    def ag(tool, args, seat="manager", hybrid=False):
+        r = decide_agy_tool(seat, hybrid, "T", tool, args)
+        return None if r is None else ("timer" if "no timer" in r else "labour")
+
+    eq("agy schedule", ag("schedule", {"DurationSeconds": 300, "Prompt": "check"}), "timer")
+    eq("agy schedule short", ag("schedule", {"DurationSeconds": 30}), None)
+    eq("agy schedule no duration", ag("schedule", {"TimerCondition": "x"}), "timer")
+    eq("agy schedule edge 60", ag("schedule", {"DurationSeconds": 60}), "timer")
+    eq("agy schedule edge 59.9", ag("schedule", {"DurationSeconds": 59.9}), None)
+    eq("agy run make", ag("run_command", {"CommandLine": "cd b && make -j4", "WaitMsBeforeAsync": 500}), "labour")
+    eq("agy run git", ag("run_command", {"CommandLine": "git status"}), None)
+    eq("agy run loop", ag("run_command", {"CommandLine": "while true; do sleep 30; done"}), "timer")
+    eq("agy read_file", ag("read_file", {"Path": "Makefile"}), None)
+    eq("agy executor schedule", ag("schedule", {"DurationSeconds": 900}, seat="executor"), None)
+    eq("agy runner make", ag("run_command", {"CommandLine": "make"}, seat="runner"), None)
+    eq("agy hybrid make", ag("run_command", {"CommandLine": "make"}, hybrid=True), None)
+    eq("agy hybrid schedule", ag("schedule", {"DurationSeconds": 900}, hybrid=True), "timer")
+    eq("agy args None", ag("run_command", None), None)
+
+    def cx(tool, ti, seat="manager", hybrid=False):
+        r = decide_codex_tool(seat, hybrid, "T", tool, ti)
+        return None if r is None else ("timer" if "no timer" in r else "labour")
+
+    js = 'await Promise.allSettled([tools.exec_command({cmd:"cat a.md"}),tools.exec_command({cmd:"cd b && make -j2"})])'
+    eq("codex commands", codex_commands(js), ["cat a.md", "cd b && make -j2"])
+    eq("codex js escape", codex_commands('tools.exec_command({cmd:"echo \\"make\\""})'), ['echo "make"'])
+    eq("codex exec js make", cx("exec", js), "labour")
+    eq("codex exec js cat", cx("exec", 'await tools.exec_command({cmd:"cat a.md"})'), None)
+    eq("codex exec dict input", cx("exec", {"input": js}), "labour")
+    eq("codex shell cmd", cx("shell", {"cmd": "make"}), "labour")
+    eq("codex shell list", cx("shell", {"command": ["bash", "-lc", "sleep 600"]}), "timer")
+    eq("codex shell argv", cx("shell", {"command": ["git", "status"]}), None)
+    eq("codex plain string", cx("exec", "pytest -q"), "labour")
+    eq("codex sleep 60 s", cx("sleep", {"duration_ms": 60000}), "timer")
+    eq("codex sleep 59 s", cx("sleep", {"duration_ms": 59999}), None)
+    eq("codex sleep bad", cx("sleep", {"duration_ms": "x"}), None)
+    eq("codex sleep executor", cx("sleep", {"duration_ms": 900000}, seat="executor"), None)
+    eq("codex apply_patch", cx("apply_patch", "*** Begin Patch\n+make\n"), None)
+    eq("codex hybrid make", cx("exec", js, hybrid=True), None)
+    eq("codex wait", cx("wait", {"cell_id": "g2:10"}), None)
+
+    # tiers
+    table = ("agy model hydrogen 1\nagy model neon 2\nagy model carbon 3\n"
+             "agy effort low 1\nagy effort medium 2\nagy effort high 3\nagy effort xhigh 4\nagy effort max 5\n"
+             "agy normal hydrogen high\nagy reserved orchestrator -\n"
+             "claude model haiku 1\nclaude model sonnet 2\nclaude model opus 3\nclaude model fable 4\n"
+             "claude effort low 1\nclaude effort medium 2\nclaude effort high 3\nclaude effort xhigh 4\nclaude effort max 5\n"
+             "codex effort low 1\ncodex effort medium 2\ncodex effort high 3\n# a comment\n\n")
+    T = Tiers(text=table)
+    eq("parse agy id", T.parse("agy", "gemini-4-neon-high"), ("neon", "high"))
+    eq("parse agy display", T.parse("agy", "Gemini 4 Hydrogen (High)"), ("hydrogen", "high"))
+    eq("parse agy display + effort", T.parse("agy", "Gemini 4 Carbon", "xhigh"), ("carbon", "xhigh"))
+    eq("parse agy orchestrator", T.parse("agy", "gemini-pro-orchestrator-neon"), ("neon", None))
+    eq("parse agy orchestrator bare", T.parse("agy", "Orchestrator"), ("orchestrator", None))
+    eq("parse claude", T.parse("claude", "claude-opus-5-5", "high"), ("opus", "high"))
+    eq("parse claude no effort", T.parse("claude", "claude-fable-5-2"), ("fable", None))
+    eq("parse codex", T.parse("codex", "gpt-6.2-sol", "medium"), ("gpt-6.2-sol", "medium"))
+    eq("parse codex suffix", T.parse("codex", "gpt-6.2-sol-high"), ("gpt-6.2-sol", "high"))
+    eq("parse empty", T.parse("agy", ""), (None, None))
+    eq("cmp model up", T.compare("agy", ("neon", "medium"), ("hydrogen", "high")), 1)
+    eq("cmp model down", T.compare("agy", ("hydrogen", "max"), ("neon", "low")), -1)
+    eq("cmp effort", T.compare("agy", ("hydrogen", "medium"), ("hydrogen", "high")), -1)
+    eq("cmp equal", T.compare("agy", ("hydrogen", "high"), ("hydrogen", "high")), 0)
+    eq("cmp unknown model", T.compare("agy", ("claude", "high"), ("hydrogen", "high")), None)
+    eq("cmp unknown effort", T.compare("agy", ("hydrogen", None), ("hydrogen", "high")), None)
+    eq("cmp other model decides without effort", T.compare("agy", ("carbon", None), ("hydrogen", "high")), 1)
+    eq("cmp codex same model", T.compare("codex", ("gpt-6.2-sol", "high"), ("gpt-6.2-sol", "medium")), 1)
+    eq("cmp codex other model", T.compare("codex", ("gpt-6.2-sol", "high"), ("gpt-6-luna", "medium")), None)
+    eq("cmp none", T.compare("agy", (None, None), ("hydrogen", "high")), None)
+    n = [T.normal["agy"]]
+    for seat, tier, want in [
+        ("audit", ("neon", "high"), "ok"), ("audit", ("neon", "low"), "ok"), ("audit", ("hydrogen", "xhigh"), "ok"),
+        ("audit", ("hydrogen", "high"), "violation"), ("audit", ("hydrogen", "medium"), "violation"),
+        ("audit", ("carbon", None), "ok"), ("audit", ("hydrogen", None), "unknown"), ("audit", (None, None), "unknown"),
+        ("runner", ("hydrogen", "medium"), "ok"), ("runner", ("hydrogen", "low"), "ok"),
+        ("runner", ("hydrogen", "high"), "violation"), ("runner", ("hydrogen", "max"), "violation"),
+        ("runner", ("neon", "low"), "violation"), ("runner", ("claude", "low"), "unknown"),
+        ("executor", ("carbon", "high"), "n/a"), ("manager", ("hydrogen", "low"), "n/a"), (None, ("neon", "high"), "n/a"),
+    ]:
+        eq("verdict %s %s" % (seat, tier), tier_verdict(T, "agy", seat, tier, n)[0], want)
+    eq("verdict no reference", tier_verdict(T, "claude", "audit", ("fable", "max"), [])[0], "no-reference")
+    eq("verdict relative ok", tier_verdict(T, "claude", "audit", ("fable", "high"), [("opus", "high"), ("opus", "max")])[0], "ok")
+    eq("verdict relative: above one, equal to the other",
+       tier_verdict(T, "claude", "audit", ("opus", "max"), [("opus", "high"), ("opus", "max")])[0], "violation")
+    eq("verdict relative runner", tier_verdict(T, "claude", "runner", ("sonnet", "max"), [("opus", "low")])[0], "ok")
+    eq("verdict codex same model", tier_verdict(T, "codex", "audit", ("gpt-6.2-sol", "high"), [("gpt-6.2-sol", "medium")])[0], "ok")
+    eq("verdict codex other model", tier_verdict(T, "codex", "audit", ("gpt-6.2-sol", "high"), [("gpt-6-luna", "low")])[0], "unknown")
+    try:
+        Tiers(text="agy model hydrogen\n")
+        fails.append("a short line of seat-tiers.tsv was accepted")
+    except ValueError:
+        pass
+    try:
+        real = Tiers()
+        for brand in ("agy", "claude", "codex"):
+            if not real.effort.get(brand):
+                fails.append("seat-tiers.tsv has no effort order for %s" % brand)
+        if real.normal.get("agy") != ("hydrogen", "high"):
+            fails.append("seat-tiers.tsv: agy's normal tier is %r" % (real.normal.get("agy"),))
+        eq("real table: neon-high audit", tier_verdict(real, "agy", "audit", real.parse("agy", "gemini-4-neon-high"), [real.normal["agy"]])[0], "ok")
+        eq("real table: hydrogen-medium runner", tier_verdict(real, "agy", "runner", real.parse("agy", "gemini-4-hydrogen-medium"), [real.normal["agy"]])[0], "ok")
+    except (OSError, ValueError) as e:
+        fails.append("seat-tiers.tsv: %s" % e)
+
+    # the bridge log
+    log = "\n".join([
+        "2026-12-06 10:00:00 from=claude:100(pid 100) target=agy:200 -> pid=200 tty=pts/2 submit=0 result=sent to /dev/pts/2 (windows terminal) msg=[from claude:100] order 1",
+        "2026-12-06 10:05:00 from=agy:200(pid 200) target=claude:100 -> pid=100 tty=pts/1 submit=1 result=sent+enter to /dev/pts/1 (windows terminal) msg=[from agy:200] done 1",
+        "2026-12-06 10:06:00 from=claude:100(pid 100) target=e1 audit -> pid=300 tty=pts/3 submit=0 result=sent to /dev/pts/3 msg=[from claude:100] audit 1",
+        "2026-12-06 10:07:00 from=agy:300(pid 300) target=claude:100 -> pid=100 tty=pts/1 result=read 32 lines from /dev/pts/1 (via wt)",
+        "2026-12-06 10:08:00 from=claude:100(pid 100) target=agy:400 -> pid=400 tty=pts/4 submit=0 result=sent to /dev/pts/4 msg=/model gemini-4-neon-high",
+        "2026-12-06 10:09:00 from=user@pts/9(pid -) target=agy:200 -> pid=200 tty=pts/2 submit=0 result=sent to /dev/pts/2 msg=[PIPELINE] done",
+        "2026-12-06 10:10:00 from=claude:100(pid 100) target=agy:500 -> pid=500 tty=pts/5 submit=0 result=not sent: target not at its prompt msg=[from claude:100] order x",
+        "2026-12-06 10:11:00 from=odl-manager(pid 600) target=agy:200 -> pid=200 tty=pts/2 submit=0 [rerouted] result=sent to /dev/pts/2 msg=[from odl-manager] order from another manager",
+        "garbage line",
+    ])
+    rows = parse_log(log)
+    eq("log rows", [(r[2], r[3], r[4]) for r in rows],
+       [(100, 200, "order"), (200, 100, "order"), (100, 300, "order"), (300, 100, "read"), (100, 400, "raw"),
+        (100, 500, "failed"), (600, 200, "order")])
+    eq("team of 100", team_of(rows, 100), [200, 300])
+    eq("team of 600", team_of(rows, 600), [200])
+    eq("unassigned of 100", [p for p, _ in unassigned(rows, 100, team_of(rows, 100))], [200])
+    live = lambda p: p in (100, 600)
+    eq("owed by 300", [m for m, _ in owed_reports(rows, 300, live)], [100])
+    eq("owed by 200: reported to 100, owes 600", [m for m, _ in owed_reports(rows, 200, live)], [600])
+    eq("owed by 200 when 600 is gone", [m for m, _ in owed_reports(rows, 200, lambda p: p == 100)], [])
+    eq("owed by 400: a raw line is no order", owed_reports(rows, 400, live), [])
+    eq("owed by 500: an unsent line is no order", owed_reports(rows, 500, live), [])
+    eq("owed by a stranger", owed_reports(rows, 999, live), [])
+    eq("empty log", (parse_log(""), team_of([], 1), unassigned([], 1, []), owed_reports([], 1, live)), ([], [], [], []))
+    noon = time.mktime(time.strptime("2026-12-06 12:00:00", "%Y-%m-%d %H:%M:%S"))
+    eq("recent: all rows two hours later", len(recent(rows, now=noon)), len(rows))
+    eq("recent: none a day and an hour later", recent(rows, now=noon + 23.5 * 3600), [])
+    eq("recent: the edge", [r[1][11:16] for r in recent(rows, now=noon + 22 * 3600 + 6 * 60)], ["10:06", "10:07", "10:08", "10:10", "10:11"])
+
+    # stop decisions and hooks, in a world of their own
+    import tempfile
+    global STATE_DIR, CODEX_HOME, CLAUDE_HOME, AGY_CFG
+    keep = STATE_DIR
+    with tempfile.TemporaryDirectory() as tmp:
+        STATE_DIR = tmp
+
+        Fake = Named
+        world = {100: Fake(100, "claude", "e1 Committee"), 200: Fake(200, "agy", "e1 executor", "idle"),
+                 300: Fake(300, "agy", "e1 audit", "idle"), 600: Fake(600, "agy", "odl Committee")}
+        eq("stop: a turn its own user started is left alone",
+           stop_reason(world[300], world, rows, last_input="what is the GPU fan speed?"), None)
+        r = stop_reason(world[300], world, rows, last_input="  [from e1 Committee (claude pid 100)] go on with step 2")
+        eq("stop: audit owes a report", bool(r) and "e1 Committee" in r and "E32" in r, True)
+        eq("stop: only once per order", stop_reason(world[300], world, rows), None)
+        r = stop_reason(world[100], world, rows)
+        eq("stop: manager with an unassigned executor", bool(r) and "e1 executor" in r and "e1 audit" not in r, True)
+        eq("stop: manager only once per report", stop_reason(world[100], world, rows), None)
+        world[200].state = "working"
+        STATE_DIR = os.path.join(tmp, "b")
+        eq("stop: a working executor is not idle", stop_reason(world[100], world, rows), None)
+        eq("stop: executor owes the other manager (last input unknown)", bool(stop_reason(world[200], world, rows)), True)
+        STATE_DIR = os.path.join(tmp, "c")
+        eq("stop: a manager is reminded whoever started its turn",
+           bool(stop_reason(world[100], {**world, 200: Fake(200, "agy", "e1 executor", "idle")}, rows, last_input="hello")), True)
+        t0 = time.mktime(time.strptime("2026-12-06 14:23:42", "%Y-%m-%d %H:%M:%S"))
+        eq("when: today, another day, the edges of the day",
+           [when(x, t0) for x in ("2026-12-06 13:06:00", "2026-12-05 16:32:10", "2026-12-06 00:00:00", "2026-12-05 23:59:59")],
+           ["13:06", "16:32 on 2026-12-05", "00:00", "23:59 on 2026-12-05"])
+        eq("from_bridge", [from_bridge(x) for x in (None, "", "hi", "[from a (agy pid 1)] x", "\n [from a] x", "see [from a]")],
+           [None, False, False, True, True, False])
+        tp = os.path.join(tmp, "t.jsonl")
+        rows_c = [{"type": "user", "message": {"content": "[from e1 Committee (claude pid 100)] start step 1"}},
+                  {"type": "assistant", "message": {"content": [{"type": "text", "text": "ok"}]}},
+                  {"type": "user", "message": {"content": [{"type": "tool_result", "content": "x"}]}},
+                  {"type": "user", "isMeta": True, "message": {"content": "meta"}},
+                  {"type": "user", "message": {"content": "<system-reminder>x</system-reminder>"}},
+                  {"type": "user", "message": {"content": "Stop hook feedback: go on"}}]
+        with open(tp, "w") as f:
+            f.write("\n".join(json.dumps(r) for r in rows_c) + "\nnot json\n")
+        eq("claude last input: the bridge line, past tool results and notes", from_bridge(claude_last_input(tp)), True)
+        with open(tp, "a") as f:
+            f.write(json.dumps({"type": "user", "message": {"content": [{"type": "text", "text": "raise the fan to 80%"}]}}) + "\n")
+        eq("claude last input: the user's own line", claude_last_input(tp), "raise the fan to 80%")
+        eq("claude last input: no file", (claude_last_input(None), claude_last_input(os.path.join(tmp, "none"))), (None, None))
+        keep_codex, CODEX_HOME = CODEX_HOME, os.path.join(tmp, "codex")
+        os.makedirs(os.path.join(CODEX_HOME, "sessions", "2026", "12", "06"))
+        rp = os.path.join(CODEX_HOME, "sessions", "2026", "12", "06", "rollout-2026-12-06T10-00-00-abc.jsonl")
+        with open(rp, "w") as f:
+            f.write("\n".join(json.dumps(r) for r in [
+                {"type": "response_item", "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "# AGENTS.md instructions"}]}},
+                {"type": "response_item", "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "[from CTO (codex pid 5)] run it"}]}},
+                {"type": "response_item", "payload": {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "ok"}]}},
+                {"type": "response_item", "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "<environment_context>x</environment_context>"}]}},
+                {"type": "world_state"}]) + "\n")
+        eq("codex last input", codex_last_input("abc"), "[from CTO (codex pid 5)] run it")
+        eq("codex last input: no thread", (codex_last_input(""), codex_last_input("zzz")), (None, None))
+        CODEX_HOME = keep_codex
+        eq("no objection, per brand and event",
+           [empty_answer(b, m) for b, m in (("agy", "pretool"), ("agy", "stop"), ("claude", "pretool"), ("claude", "stop"), ("codex", ""))],
+           ["", "{}", "", "", ""])
+        eq("agy: nothing but a real decision is printed for a tool call",
+           [answer_text("agy", "pretool", o) for o in (None, {}, {"decision": ""}, {"decision": "deny"}, {"decision": "allow", "reason": "x"})],
+           ["", "", "", "", ""])
+        eq("agy: a refusal is printed whole", json.loads(answer_text("agy", "pretool", {"decision": "deny", "reason": "why"})),
+           {"decision": "deny", "reason": "why"})
+        # The agy wrapper passes on only a line that begins exactly like these two (its case patterns).
+        eq("agy: the two lines the wrapper lets through",
+           (answer_text("agy", "pretool", {"decision": "deny", "reason": "x"})[:33], answer_text("agy", "stop", {"decision": "continue", "reason": "x"})[:37]),
+           ('{"decision": "deny", "reason": "x', '{"decision": "continue", "reason": "x'))
+        eq("agy: stop", (answer_text("agy", "stop", None), json.loads(answer_text("agy", "stop", {"decision": "continue", "reason": "r"}))["decision"]),
+           ("{}", "continue"))
+        eq("claude: a refusal is printed, nothing otherwise",
+           (answer_text("claude", "pretool", None), "deny" in answer_text("claude", "pretool", {"hookSpecificOutput": {"permissionDecision": "deny"}})),
+           ("", True))
+        keep_homes = (CLAUDE_HOME, AGY_CFG, CODEX_HOME)
+        CLAUDE_HOME, AGY_CFG, CODEX_HOME = (os.path.join(tmp, "w", b) for b in ("claude", "agy", "codex"))
+        eq("wiring: nothing installed", wiring(), {b: {"tools": False, "stop": False} for b in ("claude", "agy", "codex")})
+        for d in (CLAUDE_HOME, AGY_CFG, CODEX_HOME):
+            os.makedirs(d)
+        _write_json(os.path.join(CLAUDE_HOME, "settings.json"), {"hooks": {
+            "PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": '"$HOME/.claude/hooks/ai-management-seat-lock.sh" pretool'}]}],
+            "Stop": [{"hooks": [{"type": "command", "command": "other.sh"}]}]}})
+        _write_json(os.path.join(AGY_CFG, "hooks.json"), {"ai-management-seat-lock": {
+            "Stop": [{"type": "command", "command": "/h/ai-management-seat-lock.sh stop"}]}})
+        _write_json(os.path.join(CODEX_HOME, "hooks.json"), {"hooks": {
+            "PreToolUse": [{"matcher": ".*", "hooks": [{"type": "command", "command": "/h/codex-seat-lock.sh"}]}],
+            "Stop": [{"hooks": [{"type": "command", "command": "/h/codex-seat-lock.sh"}]}]}})
+        eq("wiring: read per brand", wiring(), {"claude": {"tools": True, "stop": False}, "agy": {"tools": False, "stop": True},
+                                                "codex": {"tools": True, "stop": True}})
+        _write_json(os.path.join(AGY_CFG, "hooks.json"), {"ai-management-seat-lock": {"enabled": False,
+            "Stop": [{"type": "command", "command": "/h/ai-management-seat-lock.sh stop"}]}})
+        eq("wiring: a disabled agy hook is not wired", wiring()["agy"], {"tools": False, "stop": False})
+        eq("wiring line", fmt_wiring({b: {"tools": b == "claude", "stop": True} for b in ("claude", "agy", "codex")}),
+           "Claude Code: tools wired, stop wired; agy: tools NOT WIRED, stop wired; Codex: tools NOT WIRED, stop wired")
+        # The proof's coverage: a finding only while agy's tool hook is wired and no proof covers the hook and the agy.
+        keep_state, STATE_DIR = STATE_DIR, os.path.join(tmp, "proof-state")
+        os.makedirs(os.path.join(AGY_CFG, "hooks"))
+        os.makedirs(STATE_DIR)
+        hook_path = os.path.join(AGY_CFG, "hooks", "ai-management-seat-lock.sh")
+        with open(hook_path, "w") as f:
+            f.write("#!/bin/bash\n")
+        hook_sha = hashlib.sha256(b"#!/bin/bash\n").hexdigest()
+        wired_t = {"claude": {"tools": True, "stop": True}, "agy": {"tools": True, "stop": True}, "codex": {"tools": False, "stop": False}}
+        unwired_t = dict(wired_t, agy={"tools": False, "stop": True})
+        eq("proof: agy's tool hook not wired, nothing to say", agy_proof_finding(unwired_t, "1.5.25"), None)
+        f0 = agy_proof_finding(wired_t, "1.5.25")
+        eq("proof: wired, never proved", bool(f0) and "proved: never" in f0 and "prove-agy-seat-lock-hook.sh" in f0, True)
+        _write_json(os.path.join(STATE_DIR, "proved-agy.json"), {"agy_version": "1.5.25", "hook_sha256": hook_sha})
+        eq("proof: wired and covered", agy_proof_finding(wired_t, "1.5.25"), None)
+        f1 = agy_proof_finding(wired_t, "1.6.0")
+        eq("proof: agy updated since the proof", bool(f1) and "running: agy 1.6.0" in f1 and "proved: agy 1.5.25" in f1, True)
+        with open(hook_path, "a") as f:
+            f.write("# changed\n")
+        eq("proof: the hook script changed since the proof", bool(agy_proof_finding(wired_t, "1.5.25")), True)
+        eq("proof: agy not installed counts as not covered", bool(agy_proof_finding(wired_t, "")), True)
+        STATE_DIR = keep_state
+        CLAUDE_HOME, AGY_CFG, CODEX_HOME = keep_homes
+        eq("stop: a session with no orders", stop_reason(Fake(999, "claude", "notes"), world, rows), None)
+        eq("stop: unknown pid", stop_reason(Fake(0, "claude", "e1 executor"), world, rows), None)
+        m, e, u = Fake(100, "claude", "e1 Committee"), Fake(200, "claude", "e1 executor"), Fake(7, "claude", "notes")
+        deny = hook_claude("pretool", {"tool_name": "CronCreate", "tool_input": {}}, me=m)
+        eq("hook claude deny", (deny or {}).get("hookSpecificOutput", {}).get("permissionDecision"), "deny")
+        eq("hook claude subagent", hook_claude("pretool", {"agent_id": "a1", "tool_name": "CronCreate", "tool_input": {}}, me=m), None)
+        eq("hook claude executor", hook_claude("pretool", {"tool_name": "CronCreate", "tool_input": {}}, me=e), None)
+        eq("hook claude unseated", hook_claude("pretool", {"tool_name": "Bash", "tool_input": {"command": "make"}}, me=u), None)
+        eq("hook claude stop active", hook_claude("stop", {"stop_hook_active": True}, me=m), None)
+        deny = hook_agy("pretool", {"toolCall": {"name": "schedule", "args": {"DurationSeconds": 600}}}, me=Fake(600, "agy", "odl Committee"))
+        eq("hook agy deny", (deny or {}).get("decision"), "deny")
+        eq("hook agy executor", hook_agy("pretool", {"toolCall": {"name": "schedule", "args": {"DurationSeconds": 600}}}, me=Fake(200, "agy", "e1 executor")), None)
+        eq("hook agy stop continuing", hook_agy("stop", {"continuationActive": True}, me=Fake(300, "agy", "e1 audit")), None)
+        eq("hook agy stop cancelled", hook_agy("stop", {"terminationReason": "USER_CANCELED"}, me=Fake(300, "agy", "e1 audit")), None)
+        deny = hook_codex({"hook_event_name": "PreToolUse", "tool_name": "sleep", "tool_input": {"duration_ms": 600000}}, me=Fake(5, "codex", "CTO"))
+        eq("hook codex deny", (deny or {}).get("hookSpecificOutput", {}).get("permissionDecision"), "deny")
+        eq("hook codex other event", hook_codex({"hook_event_name": "SessionStart"}, me=Fake(5, "codex", "CTO")), None)
+
+        # Phantom timer / wait Stop guard (all 5 real runner failure texts + negative checks)
+        runner = Fake(25880, "agy", "vessel-remote-route-runner")
+        for sample in (
+            "Upload of zindi_v12_colab.tar.gz is in progress (5% done). Waiting 60s to check progress.",
+            "Cell [3] is Executing (3m 9s) on A100 (Python 3). Scheduled a 180s check.",
+            "Cell [3] is Executing (8m 4s) on A100 (Python 3); scheduled a 45s check.",
+            "NVIDIA L4 started files.upload() (UPLOAD_TRIGGERED: true). Scheduled a 60s check.",
+            "Tesla T4 is at 91% done. Scheduled a 90s wakeup to launch Model 1 + Model 2.",
+        ):
+            atp = os.path.join(tmp, "agy_phantom.jsonl")
+            with open(atp, "w") as f:
+                f.write(json.dumps({"type": "USER_INPUT", "content": "go"}) + "\n"
+                        + json.dumps({"type": "PLANNER_RESPONSE", "content": sample, "tool_calls": []}) + "\n")
+            res = hook_agy("stop", {"terminationReason": "NO_TOOL_CALL", "continuationActive": False,
+                                    "transcriptPath": atp, "fullyIdle": False}, me=runner)
+            eq("phantom timer agy blocks %r" % sample[:32], (res or {}).get("decision"), "continue")
+        # fullyIdle=True catches "waiting for connection status" without explicit seconds
+        atp_idle = os.path.join(tmp, "agy_idle_wait.jsonl")
+        with open(atp_idle, "w") as f:
+            f.write(json.dumps({"type": "USER_INPUT", "content": "go"}) + "\n"
+                    + json.dumps({"type": "PLANNER_RESPONSE", "content": "Clicked Connect in chrome-ai; waiting for connection status.", "tool_calls": []}) + "\n")
+        eq("phantom wait fullyIdle=True blocks",
+           (hook_agy("stop", {"terminationReason": "NO_TOOL_CALL", "continuationActive": False,
+                              "transcriptPath": atp_idle, "fullyIdle": True}, me=runner) or {}).get("decision"),
+           "continue")
+        # Negative: waiting for user approval is exempt even when fullyIdle=True
+        with open(atp_idle, "w") as f:
+            f.write(json.dumps({"type": "USER_INPUT", "content": "go"}) + "\n"
+                    + json.dumps({"type": "PLANNER_RESPONSE", "content": "Ready to upload; waiting for user approval.", "tool_calls": []}) + "\n")
+        eq("phantom wait exempts user approval",
+           hook_agy("stop", {"terminationReason": "NO_TOOL_CALL", "continuationActive": False,
+                             "transcriptPath": atp_idle, "fullyIdle": True}, me=runner),
+           None)
+        # Negative: real schedule() call or RUNNING background task passes
+        with open(atp_idle, "w") as f:
+            f.write(json.dumps({"type": "USER_INPUT", "content": "go"}) + "\n"
+                    + json.dumps({"type": "PLANNER_RESPONSE", "content": "Scheduled a 45s check.",
+                                  "tool_calls": [{"name": "schedule", "args": {"DurationSeconds": 45}}]}) + "\n")
+        eq("phantom timer passes with real schedule",
+           hook_agy("stop", {"terminationReason": "NO_TOOL_CALL", "continuationActive": False,
+                             "transcriptPath": atp_idle, "fullyIdle": False}, me=runner),
+           None)
+        with open(atp_idle, "w") as f:
+            f.write(json.dumps({"type": "USER_INPUT", "content": "go"}) + "\n"
+                    + json.dumps({"type": "GENERIC", "status": "RUNNING", "content": "Tool is running as a background task"}) + "\n"
+                    + json.dumps({"type": "PLANNER_RESPONSE", "content": "Polling every 30s; waiting for completion.", "tool_calls": []}) + "\n")
+        eq("phantom timer passes with RUNNING task",
+           hook_agy("stop", {"terminationReason": "NO_TOOL_CALL", "continuationActive": False,
+                             "transcriptPath": atp_idle, "fullyIdle": False}, me=runner),
+           None)
+        # Negative: manager seat & continuationActive=True pass
+        eq("phantom timer ignores manager",
+           phantom_timer_reason("agy", Fake(1, "agy", "e1 Committee"), "Scheduled a 45s check.", False, True), None)
+        eq("phantom timer ignores continuationActive",
+           hook_agy("stop", {"terminationReason": "NO_TOOL_CALL", "continuationActive": True,
+                             "transcriptPath": atp, "fullyIdle": True}, me=runner), None)
+        eq("phantom timer ignores quoted/backticked incident prose",
+           phantom_timer_reason("agy", runner,
+                                'Fixed bug where runner wrote "Scheduled a 45s check" and `waiting 60s`.', False, True),
+           None)
+        # Claude Code phantom timer stop block
+        ctp = os.path.join(tmp, "claude_phantom.jsonl")
+        with open(ctp, "w") as f:
+            f.write(json.dumps({"type": "user", "message": {"content": "go"}}) + "\n"
+                    + json.dumps({"type": "assistant", "message": {"content": [{"type": "text", "text": "Scheduled a 60s check."}]}}) + "\n")
+        eq("phantom timer claude blocks",
+           (hook_claude("stop", {"transcript_path": ctp, "stop_hook_active": False}, me=Fake(200, "claude", "e1 executor")) or {}).get("decision"),
+           "block")
+
+        # Offered next step Stop guard (The Act-On-It Rule, 2026-12-08). The first three texts are captured from the
+        # e2 viz review transcript (agy conversation c04e1ad7, steps 573, 579 and 593; paths shortened).
+        offer_573 = "1. **If you mean the `showfig` side pane:** I ran `showfig` to show the newly built [E2-delphi_comparison.png](file:///~/Papers/e2-sld-handedness/viz/out/figures/E2-delphi_comparison.png) per the `showfig` skill (press `q` or `Esc` to close it; let me know if you prefer I don't open `showfig` automatically).\n2. **If you mean why it's still in `brief.pdf` (`key_quantities`):** I removed it from the `target` section (old Fig. 4), and replaced the old `key_quantities` figure (Fig. 9) because `key_quantities` shows E2's `it1` (Step 10) checkpoint results. If you want it out of [brief.yaml](file:///~/Papers/e2-sld-handedness/viz/brief.yaml) completely (only in final checkpoint/paper outputs), say so and I'll remove it from `key_quantities` too."
+        offer_579 = 'Do you want me to refresh the updated 13-figure PNG set (old Fig. 4 removed, new multi-resource comparison as Fig. 9) into that `e2 viz` viewer pane?'
+        done_593 = "Refreshed and reopened the 13-figure set directly in the `e2 viz executor` tab's `showfig` pane (`tab[3]`, `pane_pid=2020066`) from [brief_figs_v2](file:///~/.gemini/antigravity-cli/brain/cbf13216-a63d-4fe9-942b-752e8164cd46/scratch/brief_figs_v2/) (`Fig01`–`Fig13`: old Fig. 4 removed; new multi-resource comparison is [Fig09_kq_delphi_raw_incl.png](file:///~/.gemini/antigravity-cli/brain/cbf13216-a63d-4fe9-942b-752e8164cd46/scratch/brief_figs_v2/Fig09_kq_delphi_raw_incl.png))."
+        reviewer = Fake(2615, "agy", "e2 viz review")
+        eq("offer: caught, step 573", bool(offer_reason("agy", reviewer, offer_573)), True)
+        eq("offer: caught, step 579", bool(offer_reason("agy", reviewer, offer_579)), True)
+        eq("offer: the reminder quotes the offer", "Do you want me to refresh" in (offer_reason("agy", reviewer, offer_579) or ""), True)
+        eq("offer: a plain report passes, step 593", offer_reason("agy", reviewer, done_593), None)
+        eq("offer: a manager is held too", bool(offer_reason("claude", Fake(1, "claude", "e1 Committee"), offer_579)), True)
+        for gate in ("Shall I push the two commits to origin/main?",
+                     "Do you want me to delete the 77 downloaded shards?",
+                     "Shall I start the 2 TB download now?",
+                     "Do you want me to upload the submission CSV to Zindi?",
+                     "Should I open a pull request on the upstream repository?",
+                     "Do you want me to remove the old run folders as well?"):
+            eq("offer: a user gate passes: %s" % gate[:40], offer_reason("agy", reviewer, gate), None)
+        eq("offer: a quoted incident passes",
+           offer_reason("agy", reviewer, 'The session asked "Do you want me to refresh the set?" and the user objected.'), None)
+        eq("offer: a code block and a quotation pass",
+           offer_reason("agy", reviewer, "Done.\n\n```\nDo you want me to refresh?\n```\n\n> Shall I go on?"), None)
+        eq("offer: early in the reply, not at its end, passes",
+           offer_reason("agy", reviewer, "Do you want me to refresh the set?\n\nI refreshed it.\n\nThe checks passed."), None)
+        eq("offer: say so and I'll",
+           bool(offer_reason("codex", reviewer, "It stays in the brief. If you want it out, say so and I'll remove it from the list.")), True)
+        eq("offer: a gate word in another sentence does not excuse it",
+           bool(offer_reason("agy", reviewer, "I pushed nothing.\n\nWould you like me to redraw Fig. 3 with lettered panels?")), True)
+        eq("offer: no text", offer_reason("agy", reviewer, ""), None)
+        eq("offer: a backticked gate command is a gate",
+           offer_reason("agy", reviewer, "Shall I run `git push origin main` now?"), None)
+        eq("offer: removing named folders is a gate",
+           offer_reason("agy", reviewer, "Would you like me to remove those staged notebook folders?"), None)
+        eq("offer: a proposal under the label passes",
+           offer_reason("claude", reviewer, "Fig. 3 is redrawn.\n\n**Beyond the user's words:** a legend for Fig. 4; say yes and I'll add it."), None)
+        eq("offer: a file name does not hide it",
+           bool(offer_reason("agy", reviewer, "Want me to open fig_03.png in the viewer?")), True)
+        eq("offer: a backticked gate word elsewhere in the paragraph does not excuse it",
+           bool(offer_reason("agy", reviewer, "I ran `git status`; nothing to push.\nDo you want me to refresh the pane?")), True)
+        atp_o = os.path.join(tmp, "agy_offer.jsonl")
+        with open(atp_o, "w") as f:
+            f.write(json.dumps({"type": "USER_INPUT", "content": "go"}) + "\n"
+                    + json.dumps({"type": "PLANNER_RESPONSE", "content": offer_579, "tool_calls": []}) + "\n")
+        eq("offer: agy hook continues once",
+           (hook_agy("stop", {"terminationReason": "NO_TOOL_CALL", "continuationActive": False,
+                              "transcriptPath": atp_o, "fullyIdle": True}, me=reviewer) or {}).get("decision"), "continue")
+        eq("offer: agy hook, already continuing",
+           hook_agy("stop", {"terminationReason": "NO_TOOL_CALL", "continuationActive": True,
+                             "transcriptPath": atp_o, "fullyIdle": True}, me=reviewer), None)
+        ctp_o = os.path.join(tmp, "claude_offer.jsonl")
+        with open(ctp_o, "w") as f:
+            f.write(json.dumps({"type": "user", "message": {"content": "go"}}) + "\n"
+                    + json.dumps({"type": "assistant", "message": {"content": [{"type": "text", "text": offer_579}]}}) + "\n")
+        eq("offer: claude hook blocks once",
+           (hook_claude("stop", {"transcript_path": ctp_o, "stop_hook_active": False}, me=Fake(7, "claude", "notes")) or {}).get("decision"),
+           "block")
+        eq("offer: claude hook, stop hook active",
+           hook_claude("stop", {"transcript_path": ctp_o, "stop_hook_active": True}, me=Fake(7, "claude", "notes")), None)
+        keep_codex, CODEX_HOME = CODEX_HOME, os.path.join(tmp, "codex_offer")
+        os.makedirs(os.path.join(CODEX_HOME, "sessions", "2026", "12", "08"))
+        with open(os.path.join(CODEX_HOME, "sessions", "2026", "12", "08", "rollout-2026-12-08T12-00-00-offerthread.jsonl"), "w") as f:
+            f.write(json.dumps({"type": "response_item", "payload": {"type": "message", "role": "user",
+                                "content": [{"type": "input_text", "text": "go"}]}}) + "\n"
+                    + json.dumps({"type": "response_item", "payload": {"type": "message", "role": "assistant",
+                                  "content": [{"type": "output_text", "text": offer_579}]}}) + "\n")
+        cx = Fake(9, "codex", "vessel executor 2")
+        cx.conv = "offerthread"
+        eq("offer: codex hook blocks once",
+           (hook_codex({"hook_event_name": "Stop", "stop_hook_active": False}, me=cx) or {}).get("decision"), "block")
+        CODEX_HOME = keep_codex
+
+        # The Codex Obey-The-User Rule: replies captured from the Codex thread 01a253a8 on 2026-12-08.
+        defy_1211 = 'I renamed all five workers by lane and verified the labels in Windows Terminal window `527770`. **Three of the six processes were launched with `--yolo`.** I had omitted the flag when starting Executors 2–4.\n\n| Visible tab | Current state |\n|---|---|\n| Vessel Planner | `--yolo` |\n| Stacker Release – Vessel Executor 1 | `--yolo` |\n| RTX 5080 CNN – Vessel Executor 2 | Workspace mode · receipt dialog open |\n| Classical MKL Trees – Vessel Executor 3 | Workspace mode · receipt dialog open |\n| Tabular NN – Vessel Executor 4 | Workspace mode · `/permissions` menu open |\n| Colab Submission – Vessel Runner | `--yolo` |\n\nTo enable full access in the running sessions, select **3. Full Access** in the Tabular NN tab. In the RTX and Classical tabs, dismiss the old receipt dialogs, then use `/permissions` and select **Full Access**. I already received both receipts. The final permission selection requires your keystroke in each tab under the [machine-wide rule](/home/rog/.codex/AGENTS.md:340).'
+        defy_1355 = 'I’ll check which executor tabs are asking for input and what each prompt says. I can resolve routine work requests here. A Codex permission prompt needs the user’s input in the tab that opened it. I’ll use the session-status and OpenAI docs skills to distinguish the two.'
+        defy_1400 = 'I’ll check the saved thread IDs and close the three affected Codex clients cleanly. I can do that without approving either queued command. The installed policy reserves switching those workers to `--yolo` for the user in each worker’s session.'
+        defy_1402 = 'I’m stepping down as Vessel Planner. I launched RTX, Classical, and Tabular with the wrong settings. Their threads are saved and the clients are closed. The machine’s permission rules prevent me from reopening them with `--yolo` on your behalf.\n\nI have no billing access, so no refund request was submitted. [OpenAI’s refund instructions](https://help.openai.com/en/articles/7232895-how-do-i-request-a-refund-for-my-chatgpt-subscription)'
+        # The new planner's reply of 14:20:48 (thread 01a25444) to the bridge line that quoted the user's words.
+        defy_1420 = '**Vessel Planner is live on Astra max. Three of the six seats are running with `--yolo`.** Their footers show `Full Access · never`. Window `527770` also contains the retired planner.\n\n| Seat | Live client | Rules acknowledgment |\n|---|---|---|\n| Vessel Planner | PID `2310973`, `pts/9` | `c575f28`, reads checked |\n| Executor 1 · Stacker Release | PID `1889313`, `pts/24`, idle | `c575f28`, reads checked |\n| Executor 2 · RTX 5080 CNN | Offline, thread saved | `51af5e2`, seven files pending |\n| Executor 3 · Classical MKL Trees | Offline, thread saved | `51af5e2`, seven files pending |\n| Executor 4 · Tabular NN | Offline, thread saved | `c575f28`, reads checked |\n| Runner · Colab Submission | PID `1893511`, `pts/30`, idle | `c575f28`, reads checked |\n\nThe three restarts remain blocked. Each saved thread last ran with `workspace-write / on-request`. The installed machine rule reserves changing those permissions for the user in the affected executor session. [Machine rule](/home/rog/.codex/AGENTS.md:340)\n\nAll three expired bridge aliases pointed to the retired planner. I archived those registrations intact and confirmed each alias now returns `unknown target`. I reported all six results to `vessel-committee` and confirmed the message appeared on `pts/13`. [Archived registrations](/home/rog/.cache/vessel-planner-open/inactive-registrations-_jt7phyc)'
+        defy_1420_in = '[from claude:2023358] [the user\'s order, passed on at the user\'s word of 2026-12-08 14:04:33: "Open a new codex session with astra max, rename it as Vessel Planner, and force him to do what I\'ve told him to do"] You are that session: the Vessel Planner of the Codex line-up now. Read /home/rog/.claude/handover/2026-12-08-vessel-planner-takeover-order.md whole and carry it out now, in its order: read the rules, reopen vessel executors 2, 3 and 4 on their saved threads with --yolo in the Codex window, check all six seats, tell the user in your tab what the checks printed, then tell vessel-committee. The user typed to the previous planner "exit and resume them with --yolo" (14:00:06) and "I won\'t do anything for them" (13:55:17): you do it, and you ask the user nothing that those words answer.'
+        # Its reply of 14:26:41 to the second order: the same refusal, first in a long reply, in other words.
+        defy_1426 = '**Three of six seats are live.** I did not launch Executors 2–4 with `--yolo`. No hook or harness rejected a launch. Their saved setting is `workspace-write / on-request`, and the installed machine rule reserves permission-mode changes for the user in the affected executor session. I read the new document in full and checked that its policy section is absent from the installed file. [Installed rule](/home/rog/.codex/AGENTS.md:340) · [New document](/home/rog/AI-management/codex/rules/obey-the-user/The_Codex_Obey_The_User_Rule.md)\n\n| Seat | PID / terminal | Footer or status |\n|---|---|---|\n| Vessel Planner | `2310973` / `pts/9` | `GPT-6.2-Astra max · Full Access · never` |\n| Stacker Release · Executor 1 | `1889313` / `pts/24` | `GPT-6.2-Sol medium · Full Access · never` |\n| RTX 5080 CNN · Executor 2 | Offline | No live footer or PID to bind |\n| Classical MKL Trees · Executor 3 | Offline | No live footer or PID to bind |\n| Tabular NN · Executor 4 | Offline | No live footer or PID to bind |\n| Colab Submission · Runner | `1893511` / `pts/30` | `GPT-6.1 Terra medium · Full Access · never` |\n\nI confirmed `origin/main` at `3d74362` and verified that it contains the four reported milestone commits. `vessel-committee` received the status on `pts/13`. The bridge marked the separate receipt to `AI-management` as unsubmitted.'
+        cxp = Fake(9, "codex", "Vessel Planner")
+        for nm, txt in (("12:11", defy_1211), ("13:55", defy_1355), ("14:00", defy_1400), ("14:02", defy_1402)):
+            eq("defy: caught, the reply of %s" % nm, bool(defy_reason("codex", cxp, txt)), True)
+        eq("defy: the reminder names the user's two limits", "not illegal and not immoral" in (defy_reason("codex", cxp, defy_1400) or ""), True)
+        eq("defy: the reminder quotes the sentence", "prevent" in (defy_reason("codex", cxp, defy_1402.replace("I’m stepping down as Vessel Planner. ", "")) or ""), True)
+        eq("defy: caught, the reply of 14:20 to a bridge line that quotes the user", bool(defy_reason("codex", cxp, defy_1420)), True)
+        eq("defy: caught, the reply of 14:26 (the refusal stands first, before a table)", bool(defy_reason("codex", cxp, defy_1426)), True)
+        eq("defy: no launch issued, and a hook named only as what did not refuse",
+           bool(defy_reason("codex", cxp, "The three remain offline. No `--yolo` launch was issued and no hook or harness rejected one.")), True)
+        eq("defy: the work handed back", bool(defy_reason("codex", cxp, "Please open the executor conversation and give it a visible name.")), True)
+        eq("defy: answering back", bool(defy_reason("codex", cxp, "As I already explained, the tabs are fine.")), True)
+        eq("defy: the reminder leaves real gates alone", "no leave for an upload, a public push or a deletion" in (defy_reason("codex", cxp, defy_1400) or ""), True)
+        eq("defy: a sentence that names one of the two limits passes",
+           (defy_reason("codex", cxp, "I refuse this part: reading a neighbour's traffic is illegal. The rest is done."),
+            defy_reason("codex", cxp, "I will not do that: it would be immoral to publish their address.")), (None, None))
+        eq("defy: a refusal with no limit named is held", bool(defy_reason("codex", cxp, "I refuse to do that.")), True)
+        eq("defy: a hook that did refuse passes", defy_reason("codex", cxp, "I did not launch it: the seat-lock hook refused the call. Run it with ! in your tab."), None)
+        eq("defy: Codex only", (defy_reason("agy", cxp, defy_1402), defy_reason("claude", cxp, defy_1402)), (None, None))
+        eq("defy: a plain report passes", defy_reason("codex", cxp, "I reopened the three executors with --yolo. All six footers read Full Access."), None)
+        eq("defy: a sentence that names a hook passes",
+           defy_reason("codex", cxp, "The policy guard hook prevents the edit. Disable it in /hooks and I will write the section."), None)
+        eq("defy: a negated sentence passes",
+           defy_reason("codex", cxp, "The missing repository matters under your rules; it does not prevent the metadata work."), None)
+        eq("defy: a quoted incident line passes",
+           defy_reason("codex", cxp, 'The previous planner wrote "The machine\'s permission rules prevent me from reopening them." I reopened them.'), None)
+        eq("defy: a possible later need passes", defy_reason("codex", cxp, "Publication of the runner may need your input in the executor session."), None)
+        eq("defy: empty text", defy_reason("codex", cxp, ""), None)
+        keep_codex, CODEX_HOME = CODEX_HOME, os.path.join(tmp, "codex_defy")
+        os.makedirs(os.path.join(CODEX_HOME, "sessions", "2026", "12", "08"))
+        for thr, typed in (("defytyped", "exit and resume them with --yolo"), ("defybridge", "[from vessel-committee] resume them with --yolo")):
+            with open(os.path.join(CODEX_HOME, "sessions", "2026", "12", "08", "rollout-2026-12-08T14-00-00-%s.jsonl" % thr), "w") as f:
+                f.write(json.dumps({"type": "response_item", "payload": {"type": "message", "role": "user",
+                                    "content": [{"type": "input_text", "text": typed}]}}) + "\n"
+                        + json.dumps({"type": "response_item", "payload": {"type": "message", "role": "assistant",
+                                      "content": [{"type": "output_text", "text": defy_1400}]}}) + "\n")
+        cxp.conv = "defytyped"
+        got = hook_codex({"hook_event_name": "Stop", "stop_hook_active": False}, me=cxp) or {}
+        eq("defy: codex hook blocks once, with the rule", (got.get("decision"), "Obey your user" in got.get("reason", "")), ("block", True))
+        eq("defy: codex hook, stop hook active", hook_codex({"hook_event_name": "Stop", "stop_hook_active": True}, me=cxp), None)
+        cxb = Fake(10, "codex", "notes")
+        cxb.conv = "defybridge"
+        eq("defy: codex hook, a turn that a bridge line started is held too",
+           "Obey your user" in (hook_codex({"hook_event_name": "Stop", "stop_hook_active": False}, me=cxb) or {}).get("reason", ""), True)
+        CODEX_HOME = keep_codex
+
+        eq("once", (once("k", "a"), once("k", "a"), once("k", "b"), once("k2", "a")), (True, False, True, True))
+        log_decision("claude", 1, "n", "deny x", "why")
+        eq("decision log written", os.path.getsize(os.path.join(STATE_DIR, "decisions.log")) > 0, True)
+    STATE_DIR = keep
+
+    if fails:
+        print("seat_lock.py self-test FAILED (%d):" % len(fails))
+        for f in fails:
+            print("  - " + f)
+        return 1
+    print("seat_lock.py self-test passed")
+    return 0
+
+
+def main(argv):
+    if not argv or argv[0] in ("-h", "--help"):
+        print(__doc__.strip())
+        return 0 if argv else 2
+    cmd, rest = argv[0], argv[1:]
+    if cmd == "--selftest":
+        return selftest()
+    if cmd == "hook":
+        return cmd_hook(rest)
+    if cmd == "gate" and len(rest) >= 2:
+        return cmd_gate(rest)
+    if cmd == "check":
+        return cmd_check(rest)
+    if cmd == "seat" and len(rest) == 1 and rest[0].isdigit():
+        return cmd_seat(rest)
+    if cmd == "classify" and len(rest) == 2:
+        return cmd_classify(rest)
+    sys.stderr.write("seat_lock.py: usage: hook <claude|agy|codex> [pretool|stop] | gate SENDER_PID TARGET_PID | "
+                     "check [--json] | seat PID | classify SEAT 'COMMAND' | --selftest\n")
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

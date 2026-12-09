@@ -43,7 +43,7 @@ colab exec -s my-run -f train.py --timeout 7200
   colab upload local_bundle.tar.gz content/bundle.tar.gz
   colab download content/output_preds.parquet local_preds.parquet
   ```
-- **Large datasets:** Put files on Google Drive (`gdrive files upload ...`) and mount inside Colab with `colab drivemount /content/drive`.
+- **Large datasets:** Put files on Google Drive (`gdrive files upload ...`) and mount inside Colab with `colab drivemount /content/drive`, OR fetch remote multi-GB/TB URL manifests straight into `gdrive:` from a Colab CPU runtime (broken into `<= 650 GiB/day` slices under Drive's `750 GB/24h` quota) using `~/.local/bin/colab-drive-fetch` (`plan` / `run` / `status`; see the `colab-drive-fetch` skill).
 
 ### 4. Browser Fallback via Dedicated Chrome (`chrome-ai`, port `9223`)
 When `colab` CLI fails to allocate a GPU stronger than the local RTX 5080 and you use Chrome remote control:

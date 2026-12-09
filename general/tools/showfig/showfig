@@ -1,0 +1,933 @@
+#!/usr/bin/env python3
+"""showfig - show jpg/png figures in Windows Terminal (Sixel), zero sudo.
+
+  showfig FILE...             open/update a Sixel side pane on THIS tab only (fail-closed)
+  showfig --locate            print the caller's Windows Terminal HWND and tab index (read-only)
+  showfig --here FILE...      draw Sixel in the current terminal (only in a plain shell tab)
+  showfig --pane FILE...      interactive viewer (q/Enter/Esc close, n/p/space browse)
+  showfig --sixel FILE        raw Sixel to stdout
+  showfig --inline FILE [--cols N]   24-bit half-block text to stdout
+
+Options for side-pane mode:
+  --target-pid PID   target the Windows Terminal tab owning PID (default: caller's own tab)
+  --size FRAC        pane width fraction (default: $SHOWFIG_PANE_SIZE or 0.45)
+  --focus            keep focus on the figure's window even if another window was active
+  --keep-existing    do not close an earlier showfig pane on the same tab first
+  --new-window       open in a brand-new Windows Terminal window instead of splitting this tab
+"""
+import json
+import math
+import os
+import re
+import shutil
+import signal
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import time
+import uuid
+
+import numpy as np
+from PIL import Image
+
+WT = shutil.which("wt.exe") or "/mnt/c/Users/ROG/AppData/Local/Microsoft/WindowsApps/wt.exe"
+POWERSHELL = shutil.which("powershell.exe") or "/mnt/c/WINDOWS/System32/WindowsPowerShell/v1.0/powershell.exe"
+DEFAULT_PANE_SIZE = os.environ.get("SHOWFIG_PANE_SIZE", "0.45")
+WSL_DISTRO = os.environ.get("WSL_DISTRO_NAME", "Ubuntu")
+SELF = os.path.realpath(__file__)
+
+PS_HELPER = r'''
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+Add-Type -TypeDefinition @"
+using System;
+using System.Text;
+using System.Runtime.InteropServices;
+
+public static class WtWinApi {
+  [DllImport("kernel32.dll")] public static extern bool FreeConsole();
+  [DllImport("kernel32.dll", SetLastError=true)] public static extern bool AttachConsole(uint pid);
+  [DllImport("kernel32.dll", CharSet=CharSet.Unicode)] public static extern uint GetConsoleTitleW(StringBuilder sb, uint n);
+  [DllImport("kernel32.dll", SetLastError=true, CharSet=CharSet.Unicode)] public static extern bool SetConsoleTitleW(string title);
+  [DllImport("kernel32.dll")] public static extern uint GetCurrentThreadId();
+  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, IntPtr lpdwProcessId);
+  [DllImport("user32.dll")] public static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);
+  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
+  [DllImport("user32.dll")] public static extern bool BringWindowToTop(IntPtr hWnd);
+  [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+  [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hWnd);
+  [DllImport("user32.dll")] public static extern void SwitchToThisWindow(IntPtr hWnd, bool fAltTab);
+  [DllImport("user32.dll")] public static extern bool AllowSetForegroundWindow(int dwProcessId);
+  [DllImport("user32.dll")] public static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
+
+  public static bool ForceForeground(IntPtr target) {
+    if (target == IntPtr.Zero) return false;
+    if (IsIconic(target)) ShowWindow(target, 9); // SW_RESTORE
+    AllowSetForegroundWindow(-1);
+    IntPtr fg = GetForegroundWindow();
+    if (fg == target) return true;
+    uint curTid = GetCurrentThreadId();
+    uint fgTid = (fg != IntPtr.Zero) ? GetWindowThreadProcessId(fg, IntPtr.Zero) : 0;
+    uint tgtTid = GetWindowThreadProcessId(target, IntPtr.Zero);
+    bool a1 = false, a2 = false;
+    try {
+      if (fgTid != 0 && fgTid != curTid) a1 = AttachThreadInput(curTid, fgTid, true);
+      if (tgtTid != 0 && tgtTid != curTid) a2 = AttachThreadInput(curTid, tgtTid, true);
+      BringWindowToTop(target);
+      SetForegroundWindow(target);
+    } finally {
+      if (a2) AttachThreadInput(curTid, tgtTid, false);
+      if (a1) AttachThreadInput(curTid, fgTid, false);
+    }
+    if (GetForegroundWindow() == target) return true;
+    // Alt key press/release unlocks Windows foreground lock if AttachThreadInput was blocked
+    keybd_event(0x12, 0, 0, UIntPtr.Zero);
+    keybd_event(0x12, 0, 2, UIntPtr.Zero);
+    SwitchToThisWindow(target, true);
+    SetForegroundWindow(target);
+    return GetForegroundWindow() == target;
+  }
+}
+"@
+
+function Strip-Spinner([string]$s) {
+  if (-not $s) { return "" }
+  $t = $s -replace '[\u2800-\u28FF\u23F9\uFE0F\u2733]', ''
+  return $t.Trim()
+}
+
+function Quote-Arg([string]$a) {
+  if ($a -eq '') { return '""' }
+  if ($a -notmatch '[\s"]') { return $a }
+  $sb = New-Object System.Text.StringBuilder
+  [void]$sb.Append('"')
+  $bs = 0
+  foreach ($ch in $a.ToCharArray()) {
+    if ($ch -eq '\') {
+      $bs++
+    } elseif ($ch -eq '"') {
+      [void]$sb.Append(('\' * ($bs * 2 + 1)))
+      [void]$sb.Append('"')
+      $bs = 0
+    } else {
+      if ($bs -gt 0) { [void]$sb.Append(('\' * $bs)); $bs = 0 }
+      [void]$sb.Append($ch)
+    }
+  }
+  if ($bs -gt 0) { [void]$sb.Append(('\' * ($bs * 2))) }
+  [void]$sb.Append('"')
+  return $sb.ToString()
+}
+
+$action = $env:SHOWFIG_PS_ACTION
+if ($action -eq "restore") {
+  $prevHwnd = [IntPtr]([int64]$env:SHOWFIG_PREV_HWND)
+  if ($prevHwnd -ne [IntPtr]::Zero) {
+    [WtWinApi]::ForceForeground($prevHwnd) | Out-Null
+  }
+  Write-Output '{"ok":true,"action":"restore"}'
+  exit 0
+}
+
+# Find parent wsl.exe for this WSL_INTEROP tab
+$curPid = $PID
+$wslPid = 0
+for ($depth = 0; $depth -lt 8 -and $curPid -gt 0; $depth++) {
+  $proc = Get-CimInstance Win32_Process -Filter ("ProcessId=" + $curPid)
+  if (-not $proc) { break }
+  if ($depth -gt 0 -and $proc.Name -match '^wsl(\.exe)?$') {
+    $wslPid = [uint32]$proc.ProcessId
+    break
+  }
+  $curPid = [int]$proc.ParentProcessId
+}
+if ($wslPid -eq 0) {
+  Write-Output '{"ok":false,"error":"no wsl.exe ancestor found for caller interop"}'
+  exit 1
+}
+
+[WtWinApi]::FreeConsole() | Out-Null
+if (-not [WtWinApi]::AttachConsole($wslPid)) {
+  Write-Output ('{"ok":false,"error":"AttachConsole(' + $wslPid + ') failed"}')
+  exit 1
+}
+
+$sb = New-Object System.Text.StringBuilder 1024
+[WtWinApi]::GetConsoleTitleW($sb, 1024) | Out-Null
+$origTitle = $sb.ToString()
+
+$root = [System.Windows.Automation.AutomationElement]::RootElement
+$winCond = New-Object System.Windows.Automation.PropertyCondition(
+  [System.Windows.Automation.AutomationElement]::ClassNameProperty,
+  "CASCADIA_HOSTING_WINDOW_CLASS"
+)
+$tabCond = New-Object System.Windows.Automation.PropertyCondition(
+  [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+  [System.Windows.Automation.ControlType]::TabItem
+)
+
+$marker = "__SHOWFIG_" + [Guid]::NewGuid().ToString("N").Substring(0, 10) + "__"
+$targetWin = $null
+$targetTab = $null
+$targetHwnd = [IntPtr]::Zero
+$targetTabIdx = -1
+$matchMethod = ""
+
+try {
+  for ($attempt = 0; $attempt -lt 4 -and -not $targetTab; $attempt++) {
+    [WtWinApi]::SetConsoleTitleW($marker) | Out-Null
+    foreach ($delayMs in @(45, 75, 110)) {
+      Start-Sleep -Milliseconds $delayMs
+      $wins = $root.FindAll([System.Windows.Automation.TreeScope]::Children, $winCond)
+      foreach ($w in $wins) {
+        $tabs = $w.FindAll([System.Windows.Automation.TreeScope]::Descendants, $tabCond)
+        for ($ti = 0; $ti -lt $tabs.Count; $ti++) {
+          $t = $tabs.Item($ti)
+          if ($t.Current.Name -eq $marker) {
+            $targetWin = $w
+            $targetTab = $t
+            $targetHwnd = [IntPtr]([int64]$w.Current.NativeWindowHandle)
+            $targetTabIdx = $ti
+            $matchMethod = "title_marker"
+            break
+          }
+        }
+        if ($targetTab) { break }
+      }
+      if ($targetTab) { break }
+    }
+  }
+} finally {
+  [WtWinApi]::SetConsoleTitleW($origTitle) | Out-Null
+}
+
+# Fallback ONLY when title updates are suppressed and origTitle is uniquely identifiable
+if (-not $targetTab -and $origTitle) {
+  $cleanOrig = Strip-Spinner $origTitle
+  $exactMatches = @()
+  $cleanMatches = @()
+  $wins = $root.FindAll([System.Windows.Automation.TreeScope]::Children, $winCond)
+  foreach ($w in $wins) {
+    $tabs = $w.FindAll([System.Windows.Automation.TreeScope]::Descendants, $tabCond)
+    for ($ti = 0; $ti -lt $tabs.Count; $ti++) {
+      $t = $tabs.Item($ti)
+      $tn = $t.Current.Name
+      if ($tn -eq $origTitle) {
+        $exactMatches += ,@($w, $t, $ti)
+      } elseif ($cleanOrig -and (Strip-Spinner $tn) -eq $cleanOrig) {
+        $cleanMatches += ,@($w, $t, $ti)
+      }
+    }
+  }
+  $chosen = $null
+  if ($exactMatches.Count -eq 1) {
+    $chosen = $exactMatches[0]
+    $matchMethod = "unique_exact_title"
+  } elseif ($exactMatches.Count -eq 0 -and $cleanMatches.Count -eq 1) {
+    $chosen = $cleanMatches[0]
+    $matchMethod = "unique_clean_title"
+  }
+  if ($chosen) {
+    $targetWin = $chosen[0]
+    $targetTab = $chosen[1]
+    $targetHwnd = [IntPtr]([int64]$targetWin.Current.NativeWindowHandle)
+    $targetTabIdx = [int]$chosen[2]
+  }
+}
+
+if (-not $targetTab) {
+  $errObj = @{
+    ok = $false
+    error = "could not uniquely locate caller Windows Terminal tab (refusing blind -w 0 split)"
+    orig_title = $origTitle
+    wsl_pid = $wslPid
+  }
+  Write-Output ($errObj | ConvertTo-Json -Compress)
+  exit 1
+}
+
+$wasSelected = $false
+try {
+  $wasSelected = [bool]$targetTab.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Current.IsSelected
+} catch {}
+
+if ($action -eq "locate") {
+  $res = @{
+    ok = $true
+    action = "locate"
+    hwnd = [int64]$targetHwnd
+    tab_index = $targetTabIdx
+    tab_title = $origTitle
+    was_selected = $wasSelected
+    match_method = $matchMethod
+    foreground_hwnd = [int64]([WtWinApi]::GetForegroundWindow())
+  }
+  Write-Output ($res | ConvertTo-Json -Compress)
+  exit 0
+}
+
+# Action: split
+$prevFg = [WtWinApi]::GetForegroundWindow()
+try {
+  $targetTab.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+} catch {}
+
+$focused = $false
+for ($tryFg = 0; $tryFg -lt 6; $tryFg++) {
+  [WtWinApi]::ForceForeground($targetHwnd) | Out-Null
+  try { $targetWin.SetFocus() } catch {}
+  Start-Sleep -Milliseconds 90
+  $selNow = $false
+  try {
+    $selNow = [bool]$targetTab.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Current.IsSelected
+  } catch {}
+  if ([WtWinApi]::GetForegroundWindow() -eq $targetHwnd -and $selNow) {
+    $focused = $true
+    break
+  }
+  try {
+    $targetTab.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+  } catch {}
+}
+
+if (-not $focused) {
+  $errObj = @{
+    ok = $false
+    error = "fail-closed: target window/tab did not gain verified focus; refusing to call wt.exe -w 0"
+    target_hwnd = [int64]$targetHwnd
+    foreground_hwnd = [int64]([WtWinApi]::GetForegroundWindow())
+    tab_index = $targetTabIdx
+    tab_title = $origTitle
+  }
+  Write-Output ($errObj | ConvertTo-Json -Compress)
+  exit 1
+}
+
+$payloadJson = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String($env:SHOWFIG_PAYLOAD_B64))
+$payload = $payloadJson | ConvertFrom-Json
+
+$wtArgs = @(
+  "-w", "0",
+  "focus-tab", "-t", [string]$targetTabIdx,
+  ";",
+  "split-pane", "-V", "-s", [string]$payload.pane_size,
+  "--title", [string]$payload.title,
+  "wsl.exe", "-d", [string]$payload.distro,
+  "--", [string]$payload.self_path, "--pane"
+)
+if ($payload.ready_file) {
+  $wtArgs += @("--ready-file", [string]$payload.ready_file)
+}
+if ($payload.pid_file) {
+  $wtArgs += @("--pid-file", [string]$payload.pid_file)
+}
+foreach ($f in $payload.files) {
+  $wtArgs += [string]$f
+}
+
+$argLine = ($wtArgs | ForEach-Object { Quote-Arg $_ }) -join ' '
+$psi = New-Object System.Diagnostics.ProcessStartInfo
+$psi.FileName = [string]$payload.wt_win
+$psi.Arguments = $argLine
+$psi.UseShellExecute = $false
+$psi.RedirectStandardOutput = $true
+$psi.RedirectStandardError = $true
+$psi.CreateNoWindow = $true
+
+$proc = [System.Diagnostics.Process]::Start($psi)
+if (-not $proc.WaitForExit(15000)) {
+  try { $proc.Kill() } catch {}
+  Write-Output '{"ok":false,"error":"wt.exe timed out after 15s"}'
+  exit 1
+}
+
+$out = @{
+  ok = ($proc.ExitCode -eq 0)
+  action = "split"
+  wt_exit = $proc.ExitCode
+  hwnd = [int64]$targetHwnd
+  prev_hwnd = [int64]$prevFg
+  tab_index = $targetTabIdx
+  tab_title = $origTitle
+  match_method = $matchMethod
+  wt_stderr = $proc.StandardError.ReadToEnd().Trim()
+}
+Write-Output ($out | ConvertTo-Json -Compress)
+if ($proc.ExitCode -ne 0) { exit 1 }
+exit 0
+'''
+
+
+def resolve(p):
+    if len(p) > 2 and p[1] == ":" and p[0].isalpha():
+        try:
+            return subprocess.check_output(["wslpath", "-u", p], text=True).strip()
+        except Exception:
+            pass
+    return os.path.abspath(os.path.expanduser(p))
+
+
+def load(path):
+    img = Image.open(path)
+    img.load()
+    if img.mode in ("RGBA", "LA", "P"):
+        img = img.convert("RGBA")
+        bg = Image.new("RGB", img.size, (255, 255, 255))
+        bg.paste(img, mask=img.split()[-1])
+        return bg
+    return img.convert("RGB")
+
+
+def fit(img, max_w, max_h):
+    w, h = img.size
+    s = min(max_w / w, max_h / h, 1.0)
+    nw, nh = max(1, int(w * s)), max(1, int(h * s))
+    return img.resize((nw, nh), Image.Resampling.LANCZOS)
+
+
+def encode_sixel(img):
+    w, h = img.size
+    q = img.quantize(colors=256, method=Image.Quantize.MEDIANCUT, dither=Image.Dither.NONE)
+    pal = q.getpalette()[:768]
+    idx = np.array(q, dtype=np.uint8)
+    ncol = int(idx.max()) + 1
+    out = ['\x1bPq"1;1;%d;%d' % (w, h)]
+    for i in range(ncol):
+        r, g, b = pal[3 * i:3 * i + 3]
+        out.append("#%d;2;%d;%d;%d" % (i, round(r * 100 / 255), round(g * 100 / 255), round(b * 100 / 255)))
+    weights = (1 << np.arange(6, dtype=np.uint16)).reshape(6, 1)
+    for y0 in range(0, h, 6):
+        band = idx[y0:y0 + 6]
+        if band.shape[0] < 6:
+            pad = np.full((6 - band.shape[0], w), 255, dtype=np.uint8)
+            band = np.vstack([band, pad])
+        colors = np.unique(band)
+        colors = colors[colors != 255]
+        first = True
+        for c in colors:
+            vals = (((band == c).astype(np.uint16) * weights).sum(axis=0) + 63).astype(np.uint8)
+            s = vals.tobytes().decode("ascii")
+            rle = []
+            i = 0
+            n = len(s)
+            while i < n:
+                j = i
+                while j < n and s[j] == s[i]:
+                    j += 1
+                run = j - i
+                rle.append("!%d%s" % (run, s[i]) if run >= 4 else s[i] * run)
+                i = j
+            out.append(("" if first else "$") + "#%d" % c + "".join(rle))
+            first = False
+        out.append("-")
+    out.append("\x1b\\")
+    return "".join(out)
+
+
+def encode_halfblocks(img, max_cols=80):
+    w, h = img.size
+    nw = min(max_cols, w)
+    nh = max(2, int(h * nw / w))
+    nh -= nh % 2
+    a = np.array(img.resize((nw, nh), Image.Resampling.LANCZOS))
+    lines = []
+    for y in range(0, nh, 2):
+        row = []
+        for x in range(nw):
+            t, b = a[y, x], a[y + 1, x]
+            row.append("\x1b[38;2;%d;%d;%dm\x1b[48;2;%d;%d;%dm\u2580" % (t[0], t[1], t[2], b[0], b[1], b[2]))
+        lines.append("".join(row) + "\x1b[0m")
+    return "\n".join(lines) + "\n"
+
+
+def term_pixels():
+    try:
+        import fcntl
+        import struct
+        import termios
+        r, c, xp, yp = struct.unpack("HHHH", fcntl.ioctl(1, termios.TIOCGWINSZ, b"\0" * 8))
+        if r == 0 or c == 0:
+            r, c = r or 30, c or 100
+        if xp == 0 or yp == 0:
+            xp, yp = c * 9, r * 18
+        return r, c, xp, yp
+    except Exception:
+        return 30, 100, 900, 540
+
+
+def getkey():
+    import termios
+    import tty
+    fd = sys.stdin.fileno()
+    old = termios.tcgetattr(fd)
+    try:
+        tty.setraw(fd)
+        return sys.stdin.read(1)
+    finally:
+        termios.tcsetattr(fd, termios.TCSADRAIN, old)
+
+
+def _proc_stat(pid):
+    with open(f"/proc/{pid}/stat", "r", encoding="utf-8", errors="replace") as f:
+        s = f.read()
+    lp = s.find("(")
+    rp = s.rfind(")")
+    comm = s[lp + 1:rp]
+    fields = s[rp + 2:].split()
+    ppid = int(fields[1])
+    tty_nr = int(fields[4])
+    return comm, ppid, tty_nr
+
+
+def _proc_env_val(pid, key):
+    prefix = (key + "=").encode("utf-8")
+    try:
+        with open(f"/proc/{pid}/environ", "rb") as f:
+            for item in f.read().split(b"\0"):
+                if item.startswith(prefix):
+                    return item[len(prefix):].decode("utf-8", errors="replace")
+    except OSError:
+        return ""
+    return ""
+
+
+def _resolve_codex_tui_pid():
+    """Match a tty-less codex app-server shell back to its live codex TUI PID."""
+    cands = []
+    for entry in os.listdir("/proc"):
+        if not entry.isdigit():
+            continue
+        pid = int(entry)
+        try:
+            comm, _, tty_nr = _proc_stat(pid)
+        except OSError:
+            continue
+        if comm in ("codex", "codex-cli") and tty_nr != 0:
+            cands.append(pid)
+    if len(cands) == 1:
+        return cands[0]
+    if len(cands) > 1:
+        want_cwd = ""
+        tid = os.environ.get("CODEX_THREAD_ID", "")
+        db_path = os.path.join(os.environ.get("CODEX_HOME", os.path.expanduser("~/.codex")), "state_5.sqlite")
+        if tid and os.path.isfile(db_path):
+            try:
+                row = sqlite3.connect(db_path).execute("SELECT cwd FROM threads WHERE id=?", (tid,)).fetchone()
+                if row and row[0]:
+                    want_cwd = row[0]
+            except Exception:
+                pass
+        if not want_cwd:
+            want_cwd = os.getcwd()
+        matches = []
+        for pid in cands:
+            try:
+                if os.readlink(f"/proc/{pid}/cwd") == want_cwd:
+                    matches.append(pid)
+            except OSError:
+                pass
+        if len(matches) == 1:
+            return matches[0]
+    return None
+
+
+def find_tab_interop(start_pid=None):
+    """Find (wsl_interop_socket, wt_session_id) for the calling or target WSL tab."""
+    cur = start_pid if start_pid is not None else os.getpid()
+    seen_codex_daemon = False
+    wt_session = ""
+    fallback_sock = ""
+
+    for _ in range(16):
+        try:
+            comm, ppid, tty_nr = _proc_stat(cur)
+        except OSError:
+            break
+        if comm in ("codex", "codex-cli") and tty_nr == 0 and start_pid is None:
+            seen_codex_daemon = True
+        if not wt_session:
+            wt_session = _proc_env_val(cur, "WT_SESSION")
+        if comm.startswith("Relay("):
+            sock = f"/run/WSL/{cur}_interop"
+            if os.path.exists(sock):
+                return sock, wt_session
+        if not fallback_sock:
+            env_sock = _proc_env_val(cur, "WSL_INTEROP")
+            if env_sock and os.path.exists(env_sock):
+                fallback_sock = env_sock
+        if ppid <= 1:
+            break
+        cur = ppid
+
+    if seen_codex_daemon:
+        tui_pid = _resolve_codex_tui_pid()
+        if tui_pid:
+            return find_tab_interop(start_pid=tui_pid)
+
+    if start_pid is None:
+        env_sock = os.environ.get("WSL_INTEROP", "")
+        if env_sock and os.path.exists(env_sock):
+            return env_sock, wt_session or os.environ.get("WT_SESSION", "")
+    if fallback_sock:
+        return fallback_sock, wt_session
+    return "", wt_session
+
+
+def _run_ps_helper(interop_sock, action, extra_env=None):
+    env = os.environ.copy()
+    env["WSL_INTEROP"] = interop_sock
+    env["SHOWFIG_PS_ACTION"] = action
+    pass_keys = ["SHOWFIG_PS_ACTION"]
+    if extra_env:
+        env.update(extra_env)
+        pass_keys.extend(extra_env.keys())
+    existing_wslenv = env.get("WSLENV", "")
+    parts = [p for p in existing_wslenv.split(":") if p]
+    for k in pass_keys:
+        if k not in parts:
+            parts.append(k)
+    env["WSLENV"] = ":".join(parts)
+    res = subprocess.run(
+        [POWERSHELL, "-NoProfile", "-Command", PS_HELPER],
+        env=env,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=25,
+        check=False,
+    )
+    lines = [ln.strip() for ln in res.stdout.splitlines() if ln.strip()]
+    data = None
+    for ln in reversed(lines):
+        if ln.startswith("{") and ln.endswith("}"):
+            try:
+                data = json.loads(ln)
+                break
+            except json.JSONDecodeError:
+                pass
+    if data is None:
+        data = {
+            "ok": False,
+            "error": (res.stderr.strip() or res.stdout.strip() or f"powershell exited {res.returncode}"),
+        }
+    return res.returncode, data
+
+
+def _pid_file_for_tab(wt_session, hwnd, tab_index):
+    key = re.sub(r"[^A-Za-z0-9_-]", "", wt_session) if wt_session else f"h{hwnd}_t{tab_index}"
+    return os.path.join(tempfile.gettempdir(), f"showfig_pane_{key}.pid")
+
+
+def _close_existing_pane(pid_file):
+    if not pid_file or not os.path.isfile(pid_file):
+        return
+    try:
+        old_pid = int(open(pid_file, "r", encoding="utf-8").read().strip())
+    except Exception:
+        return
+    if old_pid <= 1 or old_pid == os.getpid():
+        return
+    try:
+        cmdline = open(f"/proc/{old_pid}/cmdline", "rb").read().decode("utf-8", errors="replace")
+    except OSError:
+        return
+    if "showfig" not in cmdline or "--pane" not in cmdline:
+        return
+    try:
+        os.kill(old_pid, signal.SIGTERM)
+    except OSError:
+        return
+    for _ in range(20):
+        if not os.path.exists(f"/proc/{old_pid}"):
+            break
+        time.sleep(0.05)
+
+
+def _to_win_path(path):
+    if len(path) > 2 and path[1] == ":" and path[0].isalpha():
+        return path
+    try:
+        return subprocess.check_output(["wslpath", "-w", path], text=True, stdin=subprocess.DEVNULL).strip()
+    except Exception:
+        return "wt.exe"
+
+
+def pane(files, ready_file="", pid_file=""):
+    def _on_term(_signum, _frame):
+        raise SystemExit(0)
+
+    signal.signal(signal.SIGTERM, _on_term)
+    if pid_file:
+        try:
+            tmp = pid_file + ".partial"
+            with open(tmp, "w", encoding="utf-8") as fh:
+                fh.write(str(os.getpid()) + "\n")
+            os.replace(tmp, pid_file)
+        except OSError:
+            pass
+
+    time.sleep(0.2)
+    i = 0
+    ready_written = False
+    sys.stdout.write("\x1b[?25l")
+    sys.stdout.flush()
+    try:
+        while True:
+            r, c, xp, yp = term_pixels()
+            cell_h = max(1.0, yp / max(r, 1))
+            box_h = max(1, int(max(1, r - 3) * cell_h))
+            img = load(files[i])
+            ow, oh = img.size
+            small = fit(img, xp, box_h)
+            sixel_h = ((small.height + 5) // 6) * 6
+            img_rows = max(1, math.ceil(sixel_h / cell_h))
+            img_row = max(2, r - img_rows)
+            hdr_row = max(1, img_row - 1)
+            hdr = "[%d/%d] %s (%dx%d)" % (i + 1, len(files), os.path.basename(files[i]), ow, oh)
+            ftr = "[q / Enter / Esc] close" + ("   [n/p/space] next/prev" if len(files) > 1 else "")
+            sys.stdout.write("\x1b[2J")
+            sys.stdout.write("\x1b[%d;1H%s" % (hdr_row, hdr[:c]))
+            sys.stdout.write("\x1b[%d;1H" % img_row)
+            sys.stdout.write(encode_sixel(small))
+            sys.stdout.write("\x1b[%d;1H%s" % (r, ftr[:c]))
+            sys.stdout.flush()
+            if ready_file and not ready_written:
+                try:
+                    tmp = ready_file + ".partial"
+                    with open(tmp, "w", encoding="utf-8") as fh:
+                        json.dump(
+                            {
+                                "pid": os.getpid(),
+                                "rows": r,
+                                "cols": c,
+                                "xp": xp,
+                                "yp": yp,
+                                "files": files,
+                            },
+                            fh,
+                        )
+                    os.replace(tmp, ready_file)
+                except OSError:
+                    pass
+                ready_written = True
+            k = getkey()
+            if k in ("q", "\r", "\n", "\x1b", "\x03"):
+                return
+            if len(files) > 1:
+                i = (i - 1) % len(files) if k == "p" else (i + 1) % len(files)
+    finally:
+        sys.stdout.write("\x1b[?25h")
+        sys.stdout.flush()
+        if pid_file:
+            try:
+                if os.path.isfile(pid_file) and open(pid_file, "r", encoding="utf-8").read().strip() == str(os.getpid()):
+                    os.unlink(pid_file)
+            except OSError:
+                pass
+
+
+def open_new_window(files, pane_size):
+    title = "Figure: " + os.path.basename(files[0])
+    ready_file = os.path.join(tempfile.gettempdir(), f"showfig_ready_{os.getpid()}_{uuid.uuid4().hex[:8]}.json")
+    cmd = [
+        WT, "-w", "new", "new-tab", "--title", title,
+        "wsl.exe", "-d", WSL_DISTRO, "--",
+        SELF, "--pane", "--ready-file", ready_file,
+    ] + files
+    res = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=15, check=False)
+    if res.returncode != 0:
+        print(f"showfig: wt.exe -w new failed (rc={res.returncode}): {res.stderr.strip()}", file=sys.stderr)
+        return 1
+    deadline = time.time() + 6.0
+    while time.time() < deadline:
+        if os.path.isfile(ready_file):
+            try:
+                os.unlink(ready_file)
+            except OSError:
+                pass
+            print("Opened new Windows Terminal Sixel figure window for: " + " ".join(files))
+            return 0
+        time.sleep(0.1)
+    print("showfig: timed out waiting for Sixel figure window to render", file=sys.stderr)
+    return 1
+
+
+def open_pane(files, target_pid=None, pane_size=DEFAULT_PANE_SIZE, keep_focus=False, keep_existing=False):
+    import base64
+
+    interop_sock, wt_session = find_tab_interop(start_pid=target_pid)
+    if not interop_sock:
+        print(
+            "showfig: cannot locate caller's WSL_INTEROP socket (refusing blind wt.exe -w 0 split). "
+            "Pass --target-pid <agent_pid>, --new-window, or --here in a plain shell.",
+            file=sys.stderr,
+        )
+        return 1
+
+    if wt_session:
+        pid_file = _pid_file_for_tab(wt_session, 0, 0)
+    else:
+        rc, loc = _run_ps_helper(interop_sock, "locate")
+        if rc != 0 or not loc.get("ok"):
+            print(f"showfig: failed to locate caller tab: {loc.get('error', loc)}", file=sys.stderr)
+            return 1
+        pid_file = _pid_file_for_tab("", loc.get("hwnd", 0), loc.get("tab_index", 0))
+    if not keep_existing:
+        _close_existing_pane(pid_file)
+
+    ready_file = os.path.join(tempfile.gettempdir(), f"showfig_ready_{os.getpid()}_{uuid.uuid4().hex[:8]}.json")
+    title = "Figure: " + os.path.basename(files[0])
+    payload = {
+        "wt_win": _to_win_path(WT),
+        "pane_size": str(pane_size),
+        "title": title,
+        "distro": WSL_DISTRO,
+        "self_path": SELF,
+        "ready_file": ready_file,
+        "pid_file": pid_file,
+        "files": files,
+    }
+    b64 = base64.b64encode(json.dumps(payload).encode("utf-8")).decode("ascii")
+    rc, info = _run_ps_helper(interop_sock, "split", extra_env={"SHOWFIG_PAYLOAD_B64": b64})
+    if rc != 0 or not info.get("ok"):
+        print(f"showfig: split failed (no stray split executed): {info.get('error', info)}", file=sys.stderr)
+        return 1
+
+    ready_data = None
+    deadline = time.time() + 6.0
+    while time.time() < deadline:
+        if os.path.isfile(ready_file):
+            try:
+                ready_data = json.loads(open(ready_file, "r", encoding="utf-8").read())
+            except Exception:
+                ready_data = {}
+            try:
+                os.unlink(ready_file)
+            except OSError:
+                pass
+            break
+        time.sleep(0.1)
+
+    prev_hwnd = int(info.get("prev_hwnd") or 0)
+    hwnd = int(info.get("hwnd") or 0)
+    restore_opt = os.environ.get("SHOWFIG_RESTORE_FOCUS", "1") != "0"
+    if restore_opt and not keep_focus and prev_hwnd and hwnd and prev_hwnd != hwnd:
+        _run_ps_helper(interop_sock, "restore", extra_env={"SHOWFIG_PREV_HWND": str(prev_hwnd)})
+
+    if ready_data is None:
+        print(
+            f"showfig: wt.exe exited 0 on HWND={hwnd} tab[{info.get('tab_index')}] "
+            f"({info.get('tab_title')}), but viewer did not signal ready within 6s",
+            file=sys.stderr,
+        )
+        return 1
+
+    print(
+        f"Opened Windows Terminal Sixel figure pane on HWND={hwnd} tab[{info.get('tab_index')}] "
+        f"({info.get('tab_title')}, pane_pid={ready_data.get('pid')}) for: " + " ".join(files)
+    )
+    return 0
+
+
+def cmd_locate(target_pid=None):
+    interop_sock, wt_session = find_tab_interop(start_pid=target_pid)
+    if not interop_sock:
+        print(json.dumps({"ok": False, "error": "no WSL_INTEROP socket found"}))
+        return 1
+    rc, loc = _run_ps_helper(interop_sock, "locate")
+    loc["wsl_interop"] = interop_sock
+    loc["wt_session"] = wt_session
+    print(json.dumps(loc))
+    return 0 if (rc == 0 and loc.get("ok")) else 1
+
+
+def main(argv):
+    if not argv or argv[0] in ("-h", "--help"):
+        print(__doc__)
+        return 0
+    mode = "auto"
+    cols = 80
+    pane_size = DEFAULT_PANE_SIZE
+    target_pid = None
+    keep_focus = False
+    keep_existing = False
+    new_window = False
+    ready_file = ""
+    pid_file = ""
+    files = []
+    i = 0
+    while i < len(argv):
+        a = argv[i]
+        if a in ("--pane", "--sixel", "--inline", "--here", "--locate"):
+            mode = a[2:]
+        elif a == "--cols":
+            i += 1
+            cols = int(argv[i])
+        elif a == "--size":
+            i += 1
+            pane_size = argv[i]
+        elif a == "--target-pid":
+            i += 1
+            target_pid = int(argv[i])
+        elif a == "--focus":
+            keep_focus = True
+        elif a == "--keep-existing":
+            keep_existing = True
+        elif a == "--new-window":
+            new_window = True
+        elif a == "--ready-file":
+            i += 1
+            ready_file = argv[i]
+        elif a == "--pid-file":
+            i += 1
+            pid_file = argv[i]
+        else:
+            files.append(resolve(a))
+        i += 1
+
+    if mode == "locate":
+        return cmd_locate(target_pid=target_pid)
+
+    for f in files:
+        if not os.path.isfile(f):
+            print("showfig: not found: " + f, file=sys.stderr)
+            return 2
+    if not files:
+        print("showfig: no files", file=sys.stderr)
+        return 2
+    if mode == "pane":
+        pane(files, ready_file=ready_file, pid_file=pid_file)
+        return 0
+    if mode == "sixel":
+        if sys.stdout.isatty():
+            r, c, xp, yp = term_pixels()
+        else:
+            xp, yp = 800, 600
+        for f in files:
+            sys.stdout.write(encode_sixel(fit(load(f), xp, yp)) + "\n")
+        return 0
+    if mode == "inline":
+        for f in files:
+            sys.stdout.write(encode_halfblocks(load(f), cols))
+        return 0
+    if mode == "here":
+        r, c, xp, yp = term_pixels()
+        for f in files:
+            sys.stdout.write(encode_sixel(fit(load(f), xp, max(1, (r - 2) * (yp // max(r, 1))))) + "\n")
+        return 0
+    if new_window:
+        return open_new_window(files, pane_size)
+    return open_pane(
+        files,
+        target_pid=target_pid,
+        pane_size=pane_size,
+        keep_focus=keep_focus,
+        keep_existing=keep_existing,
+    )
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

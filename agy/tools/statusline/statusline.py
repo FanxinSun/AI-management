@@ -39,6 +39,68 @@ def get_color_code():
 def strip_ansi(s):
     return re.sub(r"\033\[[0-9;]*m", "", s)
 
+# --- Seat-lock record (general/tools/seat-lock/seat_lock.py reads it) ---
+# The status line's input is the only live source of an agy session's title, state and model: a /model switch
+# shows here at once, while the command line and the transcript still name the old model.
+SEAT_STATE_DIR = os.path.join(
+    os.environ.get("AI_MGMT_SEAT_LOCK_DIR") or os.path.expanduser("~/.ai-management/seat-lock"), "agy")
+
+def agy_ancestor():
+    """(pid, start) of the agy process this status line belongs to, or (0, "")."""
+    pid = os.getppid()
+    for _ in range(6):
+        if pid <= 1:
+            break
+        try:
+            if os.path.isdir("/proc/self"):
+                with open(f"/proc/{pid}/stat") as f:
+                    head, rest = f.read().rsplit(") ", 1)
+                comm, fields = head.split("(", 1)[1], rest.split()
+                if comm == "agy":
+                    return pid, "t" + fields[19]
+                pid = int(fields[1])
+            else:
+                out = subprocess.check_output(
+                    ["ps", "-o", "ppid=,comm=", "-p", str(pid)], stderr=subprocess.DEVNULL).decode().split(None, 1)
+                if os.path.basename(out[1].strip()) == "agy":
+                    start = subprocess.check_output(
+                        ["ps", "-o", "lstart=", "-p", str(pid)], stderr=subprocess.DEVNULL).decode()
+                    return pid, re.sub(r"\s+", " ", start.strip())
+                pid = int(out[0])
+        except Exception:
+            return 0, ""
+    return 0, ""
+
+def record_seat_state(data):
+    pid, start = agy_ancestor()
+    if not pid:
+        return
+    model = data.get("model", {})
+    if isinstance(model, dict):
+        model_id, effort = model.get("id") or model.get("display_name") or "", model.get("effort") or ""
+    else:
+        model_id, effort = str(model or ""), ""
+    rec = {
+        "pid": pid, "start": start,
+        "title": str(data.get("conversation_title") or "").strip(),
+        "state": str(data.get("agent_state") or ""),
+        "model": str(model_id), "effort": str(effort),
+    }
+    path = os.path.join(SEAT_STATE_DIR, f"{pid}.json")
+    try:
+        with open(path) as f:
+            old = json.load(f)
+    except Exception:
+        old = {}
+    if all(old.get(k) == v for k, v in rec.items()) and time.time() - float(old.get("ts") or 0) < 30:
+        return      # nothing changed and the record is fresh: no write on this refresh
+    rec["ts"] = int(time.time())
+    os.makedirs(SEAT_STATE_DIR, exist_ok=True)
+    tmp = f"{path}.{os.getpid()}.partial"
+    with open(tmp, "w") as f:
+        json.dump(rec, f)
+    os.replace(tmp, path)
+
 def get_controlling_tty():
     try:
         ppid = os.getppid()
@@ -133,6 +195,11 @@ def main():
         data = json.loads(raw)
     except Exception:
         return
+
+    try:
+        record_seat_state(data)
+    except Exception:
+        pass
 
     title = data.get("conversation_title", "").strip()
     state = data.get("agent_state", "idle")

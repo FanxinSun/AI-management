@@ -35,10 +35,12 @@ sanitize() {
   printf '%s' "$1" | tr '/ ' '__' | tr -cd 'A-Za-z0-9._-'
 }
 
-# 0 when this id is a Claude session and the read-recording gate (v2) is installed here.
+# 0 when this id is a Claude session and a read-recording gate (v2 of 2026-11-25, or any later version) is installed
+# here. Until 2026-12-07 this asked for "v2" only, and from 2026-12-03 it missed the v3 gate: every Claude Code session
+# was then reported from its last entry in the acknowledgment folder, not from the files it had read.
 by_reading() {
   case "$1" in claude-*) ;; *) return 1 ;; esac
-  [ -x "$GATE" ] && grep -q 'rules gate v2' "$GATE" 2>/dev/null
+  [ -x "$GATE" ] && grep -qE 'rules gate v([2-9]|[1-9][0-9])' "$GATE" 2>/dev/null
 }
 
 # 0 when this id's reads can be looked up in the session's own log (agy, Codex).
@@ -108,7 +110,7 @@ case "${1:-}" in
     names="$( { for f in "$ACK_DIR"/* "$READ_DIR"/claude-*; do
                   [ -f "$f" ] || continue
                   n="${f##*/}"
-                  case "$n" in (.*|*.ok|*.ok.*) continue ;; esac
+                  case "$n" in (.*|*.ok|*.ok.*|*.lines) continue ;; esac
                   printf '%s\n' "$n"
                 done; } | sort -u )"
     for name in $names; do

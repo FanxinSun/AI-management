@@ -164,6 +164,36 @@ keystroke (§1).
     the private repository `FanxinSun/ownvoice-real-cases`: on user request, or offered once after a multi-round prose
     revision is approved or sent, and uploaded ONLY with the user's explicit yes. Never put raw drafts or case prose
     into public repos or bridge messages (counts, hashes, IDs only).
+31. **E31 · Audit and runner seats (The Team Seat Lock Rule; user, 2026-12-06).** An audit is a special executor:
+    it runs on a model or effort above the normal executor's and checks other sessions' work independently. A
+    runner runs well-planned work as it is written, on a model or effort below the normal executor's: where the
+    plan does not say what to do, it stops and reports instead of working it out. Stay on the tier of your seat.
+32. **E32 · No idling; the timer is yours (The Team Seat Lock Rule; user, 2026-12-06).** Keep the project moving:
+    while any part of your order is unblocked, work on it. Never end a turn silently: tell the manager through the
+    bridge when you finish, stop or are blocked (E15), in that same turn. When you wait for a job you started, set
+    the timer on yourself and report when it ends: a manager sets no timer on itself and does not poll you.
+33. **E33 · Beyond the handover: say it, never slip it in (The User's Words Rule; requested by the user,
+    2026-12-07).** Your report lists under **Beyond the handover** everything you did, changed or left out
+    against the order, or says "nothing". Never change silently an expectation, a tolerance, a name or an error
+    text that the order fixed, and report a failed or hung run with the others. An edit in the working tree that
+    you did not make stops your work: it may be the user's own. Report it, and do not adapt it. Report what you
+    measured: where the order announced a result, write "the order expected X; measured Y", and write your own
+    doubt down.
+34. **E34 · The difference list comes before "done" (The User's Words Rule; requested by the user, 2026-12-07).**
+    Before you report "done", "restored" or "matches", run
+    `general/rules/user-words/changed_paths.py <repository> --base <revision> --in <your report>` with the base
+    revision that the handover names (without one: the commit your work started from), and give its output.
+    Every changed path is named in your report, as ordered or under "Beyond the handover". A path that was never
+    in the repository's history is new, whatever it is called. Where there is no git tree, list the differences
+    with the command that fits, and say which.
+35. **E35 · Act on it: apply the update, keep the context, show where the user looks, do the next step (The
+    Act-On-It Rule; requested by the user, 2026-12-08).** When a message tells you that a tool, kit, template or rule
+    you work with has changed, run its checks on your work in that turn, fix what they name within your task, and
+    tell your user in one message what changed and what the checks printed: "noted" is not a reaction. After a
+    compaction, take where the user views output and what the user has ruled from your transcript and
+    `user_words.py <project>`, not from the summary. Show output where the user views it, never in the tab where the
+    user types to you unless the user views it there. Take the next step that lies within the user's words and needs
+    no user gate, and say that you did: do not end on `Do you want me to …?`.
 ```
 <!-- END GENERATED -->
 
@@ -173,4 +203,6 @@ The planner's rules are [`PLANNER_RULES_BLOCK.md`](PLANNER_RULES_BLOCK.md), inst
 Codex and Claude Code. Those that govern a handover are P2 (one page, plain words), P3 (data, not judgment), P4
 (interfaces written out; run `check_spec.py`), P9 and P10 (scripts and standards), P12 (approvals), P13 (nudges), P15
 (plans), P18 and P19 (holds and questions), P20 (the GPU order in every handover that needs a GPU), P23 (text sent out,
-and uploads) and P24 (data on WSL). The user gates at the top of the block come first in every handover.
+and uploads), P24 (data on WSL), P29 (the user's words at its head, and under "Beyond the user's words" what the
+order adds to them) and P32 (a notice of an update names the work it applies to and the check that shows it applied).
+The user gates at the top of the block come first in every handover.

@@ -37,7 +37,11 @@ Every session MUST read the entire `~/AI-management` rule set **at least once** 
 18. `general/rules/brand-neutrality/The_Brand_Neutrality_Rule.md`
 19. `general/rules/script-delivery/The_Script_Delivery_Rule.md`
 20. `general/regulations/real-case-sample-upload/The_Real_Case_Sample_Upload_Regulation.md`
-21. Platform bridge guide as applicable: `general/guides/agent-control-macos/How_to_Control_Agent_Sessions_macOS.md` or `general/guides/agent-control-wsl/How_to_Control_Agent_Sessions_WSL.md`.
+21. `agy/rules/model-tier-setup/The_Agy_Model_Tier_Rule.md`
+22. `general/rules/team-seat-locks/The_Team_Seat_Lock_Rule.md`
+23. `general/rules/user-words/The_Users_Words_Rule.md`
+24. `general/rules/act-on-it/The_Act_On_It_Rule.md`
+25. Platform bridge guide as applicable: `general/guides/agent-control-macos/How_to_Control_Agent_Sessions_macOS.md` or `general/guides/agent-control-wsl/How_to_Control_Agent_Sessions_WSL.md`.
 
 ### How to acknowledge
 
@@ -49,7 +53,7 @@ whole with the Read tool, by content, and refuses the session's other tools unti
 cover the file. A read cut short by the tool's size cap counts for nothing (before, such a read was counted). There is
 no command to run and none that can record it: `ack-rules.sh claude-<session_id>` only reports what is read. After a
 commit the hook asks only for the listed files whose content changed. The list the hook uses is
-[`reading-list.txt`](reading-list.txt) beside this file: items 1 to 20 above and the platform's bridge guide (item 21).
+[`reading-list.txt`](reading-list.txt) beside this file: items 1 to 24 above and the platform's bridge guide (item 25).
 Keep the two in step, and keep host and hardware fixes out of these files (they go in `fix/`), because every change to
 a listed file sends every session back to read it. Keep every listed file under 45,000 bytes, so that one read can
 hold it (Claude Code's Read returns about 25,000 tokens, agy's 46,080 bytes):
@@ -93,6 +97,7 @@ Whenever a task involves downloading datasets, files, or artifacts that the user
 3. **E14 (Full runnable command at the very end):** the final element of your closing message MUST be the complete, exact, copy-paste-ready command line(s) (with `cd <repo>` or absolute paths, and all options) for the user to run.
 4. **A download never ends silently (amended 2026-11-27 and 2026-12-09):** whenever the task includes data processing, skimming, filtering, or validation after download, do **not** stop silently after writing `SHA256SUMS`: the script itself tells the Manager/Committee when it ends. There are two routes. (a) **Processing follows each file on bounded disk:** follow [`general/guides/chunked-pipeline-workflow/CHUNKED_PIPELINE_GUIDE.md`](../../guides/chunked-pipeline-workflow/CHUNKED_PIPELINE_GUIDE.md): chain download -> verification -> processing/skimming -> automated checks -> bridge wakeup (`send_to_tty.sh` to Manager/Committee) inside an unattended resumable script built from `general/templates/chunked-pipeline/` (and keep raw downloads until independent Manager acceptance on bounded disk). (b) **A separate download whose data is kept for later jobs:** `download_wrapper.sh` as copied. Its end-of-run bridge line (`[DOWNLOAD <set>] …`) goes to the sessions in `PROJECT_DL_NUDGE` and names the project's standing order (`HANDOVER`). Until 2026-12-09 route (b) had no line to copy, and e11's downloads ended with no session told.
 5. **Prove the format before you claim it (2026-11-27):** capture the script's screen at 100 and 80 columns, on the path the user's run takes (the user's wrapper, a terminal, the data as it will be), run `~/AI-management/general/rules/script-delivery/check_frame.py` on the captures, and paste the commands and their output with the delivery. Without it write "format not compared". Build the script by copying the templates' files, and where no template fits what was asked, say so and ask the user. See [`The_Script_Delivery_Rule.md`](../script-delivery/The_Script_Delivery_Rule.md).
+6. **Large remote datasets exceeding local disk or bandwidth (Colab → Drive route, added 2026-12-04):** when bulk URL payloads (hundreds of GiB to multi-TB) fit Google Drive (`gdrive:`) better than local workstation disk/bandwidth, do not treat the dataset as one monolithic slab and do not stage bulk payloads on WSL/workstation disk. Break the manifest down into daily quota-safe batches (`<= 650 GiB/24h`, below Google Drive's `750 GB/day` and `5 TB/file` limits) with `colab-drive-fetch plan` and run verified remote transfers inside an ephemeral Colab CPU VM straight to `gdrive:` with `colab-drive-fetch run` / `status` (see [`general/tools/colab-drive-fetch/README.md`](../../tools/colab-drive-fetch/README.md) and the `colab-drive-fetch` skill), only after dataset acquisition is authorized.
 
 ---
 

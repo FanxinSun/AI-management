@@ -447,6 +447,37 @@ same limit line again.
 back at the 5-hour reset: a job that needs more than the weekly budget left will stop again, and then needs the
 resume above again.
 
+### agy sessions (since 2026-12-03)
+
+Seen on 2026-12-03: an agy session's model call failed with `RESOURCE_EXHAUSTED` (`Third-party quota reached ...
+Resets in 19m17s`), the quota came back 19 minutes later, and the session stayed idle until the user wrote again. An
+agy session cannot wake itself: the call that would run it is the one that failed. The incident is in
+[`Executor_Regulations_History.md`](../../regulations/executor-regulations/Executor_Regulations_History.md).
+
+The same watcher (`codex_auto_resume.py`, also linked as `~/.local/bin/agy-auto-resume`) now covers agy:
+
+- **What it reads:** every running `agy` found with `ps` (the background updater is skipped), and that process's own
+  log, `~/.gemini/antigravity-cli/log/cli-<start time>.log` (named after the second the process started, up to 3 s
+  later). The registered bridge name is the target, else `agy:<pid>`.
+- **What counts as a halt:** a `RESOURCE_EXHAUSTED` line with no later `HandleUserInput called` (the user wrote) and no
+  later `streamGenerateContent` (the model answered). Model-switch lines do not count as activity. The reset time is the
+  time of the error plus `Resets in ...`.
+- **What it does:** after the reset time plus 15 s it sends one message through `send_to_tty` ("Your quota reset at
+  HH:MM ... carry on with the user's last request ... check any file you were editing for a half-made change"), and
+  records it in `~/.claude/agy-bridge/codex_resume_state.json`, so the same halt is never messaged twice. A halt
+  older than 12 h is ignored, and a halt whose message has no reset time is logged and left to a person.
+- **Run it:**
+
+```bash
+codex-auto-resume --status     # Codex table, then the agy table: target, pid, tty, resets in, status, conversation, log
+codex-auto-resume --check      # one pass
+codex-auto-resume --install    # on macOS a LaunchAgent, com.ai-management.codex-auto-resume, every 30 s
+codex-auto-resume --uninstall
+```
+
+On macOS only agy is watched: the Codex side reads `/proc` and finds nothing there. The LaunchAgent's log is
+`~/.claude/agy-bridge/codex_resume.launchd.log`; the watcher's own log is `~/.claude/agy-bridge/codex_resume.log`.
+
 ---
 
 ## 6. The bridge script

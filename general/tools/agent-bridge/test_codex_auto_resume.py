@@ -10,6 +10,11 @@ import datetime
 
 import codex_auto_resume as car
 
+# Tests must never see the real agy sessions of the machine they run on (cmd_check would message them).
+REAL_FIND_AGY_PROCESSES = car.find_agy_processes
+car.find_agy_processes = lambda: []
+
+FIXTURES = Path(__file__).resolve().parent / "fixtures"
 
 class TestCodexAutoResume(unittest.TestCase):
     def test_format_countdown(self):
@@ -370,6 +375,231 @@ class TestCodexAutoResume(unittest.TestCase):
                 car.LOG_FILE = orig_log
                 car.get_session_records = orig_get_records
                 car.resume_session = orig_resume
+
+
+class TestAgyAutoResume(unittest.TestCase):
+    """agy: the halt is read from the session's own log (fixtures are real lines of cli-20261203_223113.log)."""
+
+    OPEN = FIXTURES / "agy-quota-halt-open.log"
+    FULL = FIXTURES / "agy-quota-halt.log"
+    LOGNAME = "cli-20261203_223113.log"
+
+    def _copy(self, tmp, src, extra="", drop_resets=False):
+        dst = Path(tmp) / self.LOGNAME
+        text = src.read_text()
+        if drop_resets:
+            text = text.replace(" Resets in 19m17s.", "")
+        dst.write_text(text + extra)
+        return dst
+
+    def test_parse_go_duration(self):
+        p = car.parse_go_duration
+        self.assertEqual(p("19m17s"), 1157)
+        self.assertEqual(p("1h2m3s"), 3723)
+        self.assertEqual(p("45s"), 45)
+        self.assertEqual(p("1.5s"), 1)
+        self.assertEqual(p("500ms"), 0)
+        self.assertEqual(p("2500ms"), 2)
+        self.assertEqual(p("19m17s."), 1157)
+        self.assertEqual(p(""), 0)
+        self.assertEqual(p("soon"), 0)
+        self.assertEqual(p("5x"), 0)
+
+    def _parse(self, src):
+        with tempfile.TemporaryDirectory() as tmp:
+            return car.parse_agy_log(self._copy(tmp, src))
+
+    def test_parse_open_halt(self):
+        halt = self._parse(self.OPEN)
+        self.assertIsNotNone(halt)
+        err = int(datetime.datetime(2026, 12, 3, 23, 15, 49).timestamp())
+        self.assertEqual(halt["error_ts"], err)
+        self.assertEqual(halt["resets_at"], err + 1157)
+        self.assertEqual(halt["conversation"], "7853b1bf-874a-4759-a623-1cbac7e2e6e4")
+        self.assertIn("Third-party quota reached", halt["message"])
+
+    def test_two_lines_of_one_event_count_once(self):
+        self.assertEqual(self.OPEN.read_text().count("RESOURCE_EXHAUSTED"), 2)
+        with tempfile.TemporaryDirectory() as tmp:
+            log = self._copy(tmp, self.OPEN)
+            self.assertEqual(car.parse_agy_log(log)["error_ts"], int(datetime.datetime(2026, 12, 3, 23, 15, 49).timestamp()))
+
+    def test_later_user_input_ends_the_halt(self):
+        # the full fixture goes on to the user's 23:42:48 message
+        self.assertIsNone(self._parse(self.FULL))
+
+    def test_later_model_call_ends_the_halt(self):
+        extra = "I1203 23:43:02.385258   71027 http_helpers.go:811] URL: https://x/v1internal:streamGenerateContent?alt=sse\n"
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertIsNone(car.parse_agy_log(self._copy(tmp, self.OPEN, extra)))
+
+    def test_model_switch_lines_are_not_activity(self):
+        self.assertIn("Propagating selected model override", self.OPEN.read_text())
+        self.assertIsNotNone(self._parse(self.OPEN))
+
+    def test_no_reset_time_gives_zero(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            halt = car.parse_agy_log(self._copy(tmp, self.OPEN, drop_resets=True))
+            self.assertIsNotNone(halt)
+            self.assertEqual(halt["resets_at"], 0)
+
+    def test_log_without_a_halt_and_missing_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            quiet = Path(tmp) / self.LOGNAME
+            quiet.write_text("I1203 22:31:13.000000   1 x.go:1] hello\n")
+            self.assertIsNone(car.parse_agy_log(quiet))
+            self.assertIsNone(car.parse_agy_log(Path(tmp) / "cli-20261203_000000.log"))
+
+    def test_year_rollover(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp) / "cli-20261231_235900.log"
+            log.write_text('E0101 00:05:00.000000   1 errorreport.go:282] x: RESOURCE_EXHAUSTED (code 429): quota. Resets in 10m0s.\n')
+            halt = car.parse_agy_log(log)
+            self.assertEqual(halt["error_ts"], int(datetime.datetime(2027, 1, 1, 0, 5, 0).timestamp()))
+
+    def test_agy_log_for_start_allows_up_to_three_seconds(self):
+        orig = car.AGY_HOME
+        with tempfile.TemporaryDirectory() as tmp:
+            car.AGY_HOME = Path(tmp)
+            try:
+                (Path(tmp) / "log").mkdir()
+                start = datetime.datetime(2026, 12, 3, 22, 31, 12)
+                self.assertIsNone(car.agy_log_for_start(start))
+                f = Path(tmp) / "log" / "cli-20261203_223113.log"
+                f.write_text("")
+                self.assertEqual(car.agy_log_for_start(start), f)
+                self.assertIsNone(car.agy_log_for_start(datetime.datetime(2026, 12, 3, 22, 31, 8)))
+            finally:
+                car.AGY_HOME = orig
+
+    def test_find_agy_processes_parses_ps(self):
+        orig_run, orig_reg = car.subprocess.run, car.get_registered_bridge_sessions
+
+        class R:
+            returncode = 0
+            stdout = (
+                " 4673 ttys003  Wed Nov 25 19:54:51 2026     agy --dangerously-skip-permissions --model gemini-4-hydrogen-high\n"
+                "21185 ttys012  Thu Dec  3 22:31:13 2026     agy --dangerously-skip-permissions\n"
+                "99 ??       Thu Dec  3 22:00:00 2026     /x/agy --bg-updater\n"
+                "50 ttys001  Thu Dec  3 22:00:00 2026     vim agy.txt\n"
+                "51 ttys001  Thu Dec  3 22:00:00 2026     /usr/local/bin/agy\n"
+            )
+
+        car.subprocess.run = lambda *a, **k: R()
+        car.get_registered_bridge_sessions = lambda: {21185: {"name": "AI management", "kind": "agy"}}
+        try:
+            procs = REAL_FIND_AGY_PROCESSES()
+        finally:
+            car.subprocess.run, car.get_registered_bridge_sessions = orig_run, orig_reg
+        self.assertEqual([p["pid"] for p in procs], [4673, 21185, 51])
+        self.assertEqual(procs[0]["target"], "agy:4673")
+        self.assertEqual(procs[1]["target"], "AI management")
+        self.assertEqual(procs[1]["start"], datetime.datetime(2026, 12, 3, 22, 31, 13))
+        self.assertEqual(procs[2]["tty"], "ttys001")
+
+    def _check_setup(self, tmp):
+        agy_home = Path(tmp) / "agy"
+        (agy_home / "log").mkdir(parents=True)
+        shutil_copy = (agy_home / "log" / self.LOGNAME)
+        shutil_copy.write_text(self.OPEN.read_text())
+        saved = {k: getattr(car, k) for k in (
+            "STATE_FILE", "LOG_FILE", "AGY_HOME", "find_agy_processes", "get_session_records", "resume_agy_session", "pid_alive")}
+        car.STATE_FILE = Path(tmp) / "state.json"
+        car.LOG_FILE = Path(tmp) / "log.txt"
+        car.AGY_HOME = agy_home
+        car.get_session_records = lambda: []
+        car.pid_alive = lambda pid: True
+        car.find_agy_processes = lambda: [{
+            "pid": 21185, "tty": "ttys012", "start": datetime.datetime(2026, 12, 3, 22, 31, 13),
+            "name": "AI management", "target": "AI management", "cmd_str": "agy",
+        }]
+        return saved
+
+    def _restore(self, saved):
+        for k, v in saved.items():
+            setattr(car, k, v)
+
+    def test_check_resumes_once_after_the_reset(self):
+        err = int(datetime.datetime(2026, 12, 3, 23, 15, 49).timestamp())
+        reset = err + 1157
+        sent = []
+        with tempfile.TemporaryDirectory() as tmp:
+            saved = self._check_setup(tmp)
+            car.resume_agy_session = lambda target, pid, resets_at: sent.append((target, pid, resets_at)) or True
+            real_time = car.time.time
+            try:
+                car.time.time = lambda: reset - 600          # before the reset: waits, returns 2, sends nothing
+                self.assertEqual(car.cmd_check(), 2)
+                self.assertEqual(sent, [])
+                car.time.time = lambda: reset + 5            # inside the settle buffer: still waiting
+                self.assertEqual(car.cmd_check(), 2)
+                self.assertEqual(sent, [])
+                car.time.time = lambda: reset + 60           # after: resumes once
+                self.assertEqual(car.cmd_check(), 0)
+                self.assertEqual(sent, [("AI management", 21185, reset)])
+                car.cmd_check()                              # the log still shows the halt: no second message
+                self.assertEqual(len(sent), 1)
+            finally:
+                car.time.time = real_time
+                self._restore(saved)
+
+    def test_check_ignores_an_old_halt_and_a_halt_without_reset_time(self):
+        err = int(datetime.datetime(2026, 12, 3, 23, 15, 49).timestamp())
+        sent = []
+        with tempfile.TemporaryDirectory() as tmp:
+            saved = self._check_setup(tmp)
+            car.resume_agy_session = lambda *a: sent.append(a) or True
+            real_time = car.time.time
+            try:
+                car.time.time = lambda: err + 13 * 3600      # older than 12 h
+                car.cmd_check()
+                self.assertEqual(sent, [])
+                (car.AGY_HOME / "log" / self.LOGNAME).write_text(self.OPEN.read_text().replace(" Resets in 19m17s.", ""))
+                car.time.time = lambda: err + 3600           # no reset time: never resumed automatically
+                car.cmd_check()
+                self.assertEqual(sent, [])
+            finally:
+                car.time.time = real_time
+                self._restore(saved)
+
+    def test_check_does_not_resume_a_session_that_answered_again(self):
+        err = int(datetime.datetime(2026, 12, 3, 23, 15, 49).timestamp())
+        sent = []
+        with tempfile.TemporaryDirectory() as tmp:
+            saved = self._check_setup(tmp)
+            car.resume_agy_session = lambda *a: sent.append(a) or True
+            (car.AGY_HOME / "log" / self.LOGNAME).write_text(self.FULL.read_text())
+            real_time = car.time.time
+            try:
+                car.time.time = lambda: err + 2000
+                self.assertEqual(car.cmd_check(), 0)
+                self.assertEqual(sent, [])
+            finally:
+                car.time.time = real_time
+                self._restore(saved)
+
+    def test_resume_message_goes_through_send_to_tty(self):
+        orig_run, orig_find = car.subprocess.run, car.find_send_to_tty
+        calls = []
+
+        class R:
+            returncode = 0
+            stdout = "sent+enter to /dev/ttys012"
+
+        car.subprocess.run = lambda cmd, **k: calls.append(cmd) or R()
+        car.find_send_to_tty = lambda: "/x/send_to_tty"
+        with tempfile.TemporaryDirectory() as tmp:
+            orig_log = car.LOG_FILE
+            car.LOG_FILE = Path(tmp) / "l.txt"
+            try:
+                reset = int(datetime.datetime(2026, 12, 3, 23, 35, 6).timestamp())
+                self.assertTrue(car.resume_agy_session("AI management", 21185, reset))
+            finally:
+                car.LOG_FILE = orig_log
+                car.subprocess.run, car.find_send_to_tty = orig_run, orig_find
+        self.assertEqual(calls[0][:2], ["/x/send_to_tty", "AI management"])
+        self.assertIn("quota reset at 23:35", calls[0][2])
+        self.assertIn("RESOURCE_EXHAUSTED", calls[0][2])
 
 
 if __name__ == "__main__":

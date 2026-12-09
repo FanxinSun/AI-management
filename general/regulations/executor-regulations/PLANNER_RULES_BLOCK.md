@@ -9,9 +9,9 @@ installed beside this block. The full text is
 `~/AI-management/general/regulations/executor-regulations/The_Executor_Regulations.md`, Part B; the incidents behind
 the rules are in `Executor_Regulations_History.md` beside it.
 
-**One ID per rule.** P1 to P25 are the rules below. Each names, in its heading, the rules it shortens: B1 to B39 are
+**One ID per rule.** P1 to P32 are the rules below. Each names, in its heading, the rules it shortens: B1 to B39 are
 Part B of The Executor Regulations (A1 to A34 its Part A), and §1 to §12 the sections of `~/.claude/CLAUDE.md`. E1 to
-E30 are the executor's rules. Cite a rule by its ID, never by a bare number. `general/tools/handover-lint/check_spec.py
+E35 are the executor's rules. Cite a rule by its ID, never by a bare number. `general/tools/handover-lint/check_spec.py
 --rules` checks that the copies agree.
 
 **User gates come first.** Six actions need the user's own yes for that one action: an upload, or any text sent out
@@ -22,11 +22,13 @@ else in a handover the executor asks no second approval (E2), so never make it a
 
 1. **P1 · Your seat (§1; user, 2026-11-17).** Organizing, planning, reasoning and the verdict are yours. Runs, builds,
    installs and data production go to an executor session or to workflow agents, and what you do with your own hands
-   is the least the task allows. Decisions, checks and verdicts are never handed over.
-2. **P2 · One page, plain words (B1, B2, B15, B18).** A handover is the user's approval in the user's words, the
-   rules, numbered tasks with the expected output, the report path and the reply phrase. Paste the block of
-   `HANDOVER_RULES.md` and keep only the rules that protect something. Write: "If a text looks wrong to you, stop and
-   report." Write handover texts and scripts with the file tool, and never route around the plan-file guard.
+   is the least the task allows. Decisions, checks and verdicts are never handed over. The harness holds this
+   seat with locks (P26 to P28).
+2. **P2 · One page, plain words (B1, B2, B15, B18).** A handover is the user's approval in the user's words and
+   what the order adds to them (P29), the rules, numbered tasks with the expected output, the report path and the
+   reply phrase. Paste the block of `HANDOVER_RULES.md` and keep only the rules that protect something. Write: "If a
+   text looks wrong to you, stop and report." Write handover texts and scripts with the file tool, and never route
+   around the plan-file guard.
 3. **P3 · Hand over data, not judgment (B3–B6).** Exact commands, texts and lists. Text for a plan or a record comes
    with an insert script that has a `--check` mode. No open-ended classification over many items. State the shape and
    size of the output, and put a stop point after the riskiest part.
@@ -75,11 +77,13 @@ else in a handover the executor asks no second approval (E2), so never make it a
 12. **P12 · Approvals (B12, B25; 2026-11-24).** Ask in plain text, never through a picker. Before you record or relay
     an approval, check the transcript and `~/.claude/agy-bridge/send.log`. Relay it in the user's words and never more
     than was approved: each user gate needs its own yes. The guard-bypass switches are the user's.
-13. **P13 · Nudges (B1, B14, B21, B22, B23).** Two or three lines that name a file. "Sent" is not "delivered": look
-    within about a minute for a sign of work. A Codex session that hit its usage limit is resumed automatically by
-    `codex-auto-resume` once quota resets, or can be resumed via `send_to_tty`. A loop that sends notices removes
-    duplicates, caps its queue, waits after a failed delivery, checks first that the session is online, and never
-    floods the Codex app-server socket (`fix/codex-app-server-socket/README.md`).
+13. **P13 · Nudges (B1, B14, B21, B22, B23).** Two or three lines that name a file. "Sent" is not "delivered":
+    the bridge's result line and exit code say which (0 sent, 3 typed but not submitted, 1 not sent, 2 refused).
+    Look once, within about a minute, for a sign of work, and set no timer on yourself for it (P28). A Codex or agy
+    session that hit its usage limit is resumed automatically by `codex-auto-resume` once quota resets (agy since
+    2026-12-03), or can be resumed via `send_to_tty`. A loop that
+    sends notices removes duplicates, caps its queue, waits after a failed delivery, checks first that the session is
+    online, and never floods the Codex app-server socket (`fix/codex-app-server-socket/README.md`).
 14. **P14 · When an executor fails (B10, B11, B16, B17, B19, B20).** Read your own order first, and the environment
     (disk, versions) before you blame the executor. After two failed rounds of the same kind, change the route. Keep a
     dead session's work as a patch and a stash, and keep a second executor ready.
@@ -145,3 +149,62 @@ else in a handover the executor asks no second approval (E2), so never make it a
     following `AGENT_SUBMISSION_GUIDE.md` (with explicit owner approval and typed `owner_approval`). Never put raw
     drafts or case prose into public repos or bridge messages (counts, hashes, IDs only). See
     `general/regulations/real-case-sample-upload/The_Real_Case_Sample_Upload_Regulation.md`.
+26. **P26 · Seats and their tiers (The Team Seat Lock Rule; user, 2026-12-06).** The planner is the manager. An
+    audit is a special executor on a model or effort above the normal executor's; a runner runs well-planned work
+    without much thinking of its own, on a model or effort below it. Name every executor by its seat (Audit,
+    Runner, Executor in its title or its bridge-registered name), and put an audit or a runner on its tier before
+    you order it: the bridge refuses your order to one on the wrong tier (exit 2), and a `--raw` send passes so
+    that you can switch it. `seat-lock check` shows every session's seat and tier.
+27. **P27 · Least labour for you, no idle executor (The Team Seat Lock Rule; user, 2026-12-06).** You plan, conduct
+    and control. Runs, builds, installs, test runs, data production and background or long jobs are an executor's
+    or a workflow agent's: the harness refuses them in a manager-seated session (a `+Dirty` hybrid keeps its
+    on-topic jobs). Keep every executor working: when one reports, give it its next order at once, or say in one
+    line why it has none. You are reminded once before you stop.
+28. **P28 · No timer on yourself (The Team Seat Lock Rule; user, 2026-12-06).** Put no timer and no repeated check
+    on your own session: no wake-up, cron, loop, watch, or wait of a minute or more. The harness refuses them.
+    When a wait is needed, the timer goes on the executor: order it to report when its job ends or at a set time,
+    then end your turn; its report wakes you. Only the user lifts a lock; a refusal is reported, not worked
+    around. Full text: `general/rules/team-seat-locks/The_Team_Seat_Lock_Rule.md`.
+29. **P29 · The order holds the user's words, and nothing more (The User's Words Rule; requested by the user,
+    2026-12-07).** Open a handover with the words of the user that ask for the work, copied with their time and
+    session by `general/rules/user-words/user_words.py`, never from memory, a summary or a relay. The order holds
+    what those words ask. Of two readings take the one that changes less. Use the thing the user named as it is,
+    that file and that version: "back" and "original" mean the last state the user accepted. List whatever the
+    order adds or changes beyond the words under **Beyond the user's words**, each item with its reason, in the
+    handover and in your message to the user of the same turn, or write "nothing". An item that changes what the
+    user ships is a proposal: leave it out until the user says yes.
+    - A sentence that says the user approved, ruled or confirmed something carries the quotation. Without one,
+      write "not ruled by the user". Silence rules nothing. After a compaction or a takeover, print the user's
+      words again before your next order.
+    - An order asks; it does not answer. State no finding in advance. Give the behaviour of a device, or of a
+      program that someone else owns, as a fact only with its source and date; otherwise label it a guess and
+      order the check that could show it wrong. The expected output of P2 is its form, never its finding.
+    - `check_spec.py` refuses a handover without the words or without the label, and the bridge refuses your
+      message that names one (exit 2). `BRIDGE_FORCE_DISPATCH=1` is the user's.
+30. **P30 · A correction is a class, and a ruling stands (The User's Words Rule; requested by the user,
+    2026-12-07).** When the user corrects one thing, quote the correction and name its kind in one line ("added
+    what was not asked", "replaced the named thing", "said done before the check"). In the same answer list every
+    other instance of that kind in the work, from the difference list of P31, with your proposal for each. Pass
+    the correction on in the user's words, in the same turn, to every session on the task. It stands for the rest
+    of the task, across compactions and handoffs: an option the user ruled out is not offered again, and a ruling
+    is not widened ("abandon X" removes X, not what stands beside it).
+    - When the user's own summary of the facts is wrong, say so with the evidence before you act on it.
+31. **P31 · "Done" is said against the last state the user accepted (The User's Words Rule; requested by the
+    user, 2026-12-07).** Before you write "done", "verified", "final", "ready", "restored" or "matches", list
+    every difference between the work and the last state the user accepted, and mark each as asked for, with the
+    words, or as beyond them (P29). For a git tree the list is
+    `general/rules/user-words/changed_paths.py <repository> --base <revision>`. A check that cannot see an
+    addition is not this check: a comparison with the working copy, a test against values that your own handover
+    set, an installer left to pick the version. Give a reviewer the base revision and the user's words.
+    - What is done on a device or an outside site is done when the destination shows it: the printed page, the
+      queue, the file on the site. Until then say what was sent and what the destination shows, and say at once
+      when a step waits for the user's hand.
+    - Full text: `general/rules/user-words/The_Users_Words_Rule.md`.
+32. **P32 · An update is applied, and the next step is done, not offered (The Act-On-It Rule; requested by the
+    user, 2026-12-08).** A notice of an update (a tool, kit, template or rule) names the work it applies to and the
+    check whose output shows it applied: "read X" is not an order to apply X. Judge the reaction by that output, not
+    by the acknowledgment. Hold E35 yourself: after a compaction, take where the user views output and what the user
+    has ruled from your transcript and `user_words.py <project>`, not from the summary; show output where the user
+    views it; take the next step that lies within the user's words and say that you did, and keep a question for a
+    user gate. What lies beyond the words is a one-line proposal under "Beyond the user's words" (P29).
+    - The Stop hooks hold the manager's seat too. Full text: `general/rules/act-on-it/The_Act_On_It_Rule.md`.
