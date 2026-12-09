@@ -16,6 +16,8 @@ Recorded on **2026-11-25** and updated on **2026-11-26** from the two production
 >   several files at once (§7, Addendum). The downloader alone is unchanged.
 > - **2026-12-09:** the download wrapper, used alone, sends a bridge line when a run ends (§6, lesson 10). The
 >   pipeline is unchanged.
+> - **2026-12-09, later:** a manager runs its own per-file check directly, with its output saved, and not under
+>   `run_logged.py`, which the seat lock refuses in a manager seat (§1, §3; The Team Seat Lock Rule, section 3).
 
 ---
 
@@ -32,7 +34,7 @@ The **Chunked All-in-One AI-Free Pipeline** moves all downloading, processing, c
 download file ──► verify ──► process / skim ──► tool checks ──► one bridge line to Manager/Committee
                                                                          │
       ┌──────────────────────────────────────────────────────────────────┘
-      ▼  (Manager runs independent filecheck tool offline/logged)
+      ▼  (Manager runs its independent filecheck tool offline: directly, output saved)
    [PASS] ──► Manager appends row to accepted-files.tsv ──► next script deletion pass logs & deletes raw files
    [FAIL] ──► Manager writes HOLD; downloads stay untouched; script stops cleanly before next file
 ```
@@ -73,7 +75,7 @@ download file ──► verify ──► process / skim ──► tool checks �
    * **Estimated download vs source size:** displays only the branch-read bytes (~11.8% data, ~10.58% sim), never the raw 357.5 GB source size.
 2. **Per-file accept-then-delete loop (D23):**
    * **Pipeline:** download file → process (`skim` + `book`) → tool's own checks → send one bridge line `[E6 READ file] ...; kept until accepted: <k> files; Committee: check per runs/E6-6/handover-file.md` to `e6 Committee`.
-   * **Independent Committee check (`tools/e6_committee_filecheck.py`, `0.8–28 s` wall):** runs logged under `run_logged.py` and checks:
+   * **Independent Committee check (`tools/e6_committee_filecheck.py`, `0.8–28 s` wall):** e6 ran it logged under `run_logged.py`; since 2026-12-09 the seat lock refuses `run_logged.py` in a manager seat, so a manager runs such a check directly, with its output and exit code saved ([The Team Seat Lock Rule](../../rules/team-seat-locks/The_Team_Seat_Lock_Rule.md), section 3). It checks:
      * **C1:** all inputs found;
      * **C2:** download size and SHA-256 equal manifest's;
      * **C3:** entries equal source's;

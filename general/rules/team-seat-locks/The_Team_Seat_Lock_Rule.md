@@ -87,6 +87,21 @@ word inside a commit message, a heredoc or an order to another session is not a 
 Reading, git, the bridge, the linters, `--version`, `--help` and `-n` pass. So does the writing of plans, orders and
 verdicts. **A hybrid (`+Dirty`) keeps its on-topic jobs:** this lock does not apply to it; Lock 3 does.
 
+**The manager's own check is not labour (2026-12-09).** A manager's independent check for its verdict (P1, P5),
+read-only and a few seconds long, such as the per-file check of a split, runs in the manager's own session, directly,
+not under `run_logged.py`, which this lock refuses. Its output and its exit code are saved beside the verdict, and
+they are its record in place of a line in the job log:
+
+```bash
+cd /path/to/project && /usr/bin/python3 -I tools/<check>.py <args> > runs/<step>/<check>-<id>.out 2> runs/<step>/<check>-<id>.err; echo "exit $?" > runs/<step>/<check>-<id>.exit
+```
+
+A check that runs long or produces data goes to an executor or a workflow agent, and the manager gives the verdict
+from its saved output. This is the check's route, not a way around a refusal: a job the lock refuses still goes to an
+executor or a workflow agent (section 6). e7's Committee found the gap on 2026-12-09, when the lock refused the check
+that the chunked-pipeline guide had put under `run_logged.py`. The route is the one it took, proposed by the session
+that installed the lock and approved by the user (2026-12-09: "yes to your proposal").
+
 **No executor idles.** Every executor works on whatever part of its order is unblocked, and tells its manager
 through the bridge when it finishes, stops or is blocked. The manager gives a reporting executor its next order at
 once, or says why it has none. Two reminders hold this, each given once, on orders and reports of the last 24 hours:
