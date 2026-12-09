@@ -1,0 +1,249 @@
+set set2: list runs/download/files-set2.tsv, folder /path/to/fx-dl-100, 2 file(s) at once, 8 range(s) per file
+DOWNLOAD START UTC: 2026-12-09T08:10:37Z
+DOWNLOAD ROOT: /path/to/fx-dl-100
+DOWNLOAD LOG: /path/to/fx-dl-100/download.log
+TOTAL FILES: 2
+TOTAL BYTES: 9437184
+ON DISK AT START: 0 files complete, 0 bytes of 9437184
+WORKERS: 2 (set PROJECT_DL_WORKERS to change); refresh every 1 s
+PROJECT download set2  |  16:10:37  |  elapsed 00:00:00  |  2 workers  |  time-out 300 s
+STEP     1 of 1  group set2  |  downloading 2, processing 0, finished 0 of 2 files
+THIS STEP ░░░░░░░░░░░░░░░░░░░░   2.3%  moved 210.00 KB of 9.00 MB
+TO DOWNLOAD (estimate)  9.00 MB in all   moved 210.00 KB
+TOTAL    █░░░░░░░░░░░░░░░░░░░░░░░░░░░░░   2.3%   210.00 KB / 9.00 MB
+FILES    0/2 complete   2 downloading   2 workers alive
+SPEED    now measuring   average 675 KB/s   ETA 00:00:13
+LINKS    1 connections open   measuring each   0 stalled right now
+HEALTH   failed attempts 0   stalls dropped 0   certificate events 0
+
+GROUPS (moved / estimate)
+  81001 █░░░░░░░░░░░░░░░░░░░   3.4%    0/1   files  210.00 KB / 6.00 MB
+  81002 ░░░░░░░░░░░░░░░░░░░░   0.0%    0/1   files  0 B / 3.00 MB
+
+RECORDS
+  81001             █░░░░░░░░░░░░░░░░░░░   3.4%     0/1   files   210.00 KB / 6.00 MB
+  81002             ░░░░░░░░░░░░░░░░░░░░   0.0%     0/1   files   0 B / 3.00 MB
+
+DOWNLOADING NOW (showing 2 of 2, nearest to done first)
+  81001 AAAA1111-a.bin       █░░░░░░░░░░░░░░░   3%  210.00 KB / 6.00 MB    measuring
+  81002 BBBB2222-b.bin       ░░░░░░░░░░░░░░░░   0%        0 B / 3.00 MB    measuring
+
+Ctrl-C stops cleanly; rerun resumes   |   log: /path/to/
+
+PROJECT download set2  |  16:10:38  |  elapsed 00:00:01  |  2 workers  |  time-out 300 s
+STEP     1 of 1  group set2  |  downloading 2, processing 0, finished 0 of 2 files
+THIS STEP ███░░░░░░░░░░░░░░░░░  17.5%  moved 1.57 MB of 9.00 MB
+TO DOWNLOAD (estimate)  9.00 MB in all   moved 1.57 MB
+TOTAL    █████░░░░░░░░░░░░░░░░░░░░░░░░░  17.5%   1.57 MB / 9.00 MB
+FILES    0/2 complete   2 downloading   2 workers alive
+SPEED    now 1.35 MB/s   average 1.19 MB/s   ETA 00:00:06
+LINKS    2 connections open   693 KB/s each   0 stalled right now
+HEALTH   failed attempts 0   stalls dropped 0   certificate events 0
+
+GROUPS (moved / estimate)
+  81001 ███░░░░░░░░░░░░░░░░░  14.8%    0/1   files  910.00 KB / 6.00 MB
+  81002 █████░░░░░░░░░░░░░░░  22.8%    0/1   files  700.00 KB / 3.00 MB
+
+RECORDS
+  81001             ███░░░░░░░░░░░░░░░░░  14.8%     0/1   files   910.00 KB / 6.00 MB
+  81002             █████░░░░░░░░░░░░░░░  22.8%     0/1   files   700.00 KB / 3.00 MB
+
+DOWNLOADING NOW (showing 2 of 2, nearest to done first)
+  81002 BBBB2222-b.bin       ████░░░░░░░░░░░░  23%  700.00 KB / 3.00 MB    693 KB/s  ETA 00:00:03
+  81001 AAAA1111-a.bin       ██░░░░░░░░░░░░░░  15%  910.00 KB / 6.00 MB    693 KB/s  ETA 00:00:07
+
+Ctrl-C stops cleanly; rerun resumes   |   log: /path/to/
+
+PROJECT download set2  |  16:10:39  |  elapsed 00:00:02  |  2 workers  |  time-out 300 s
+STEP     1 of 1  group set2  |  downloading 2, processing 0, finished 0 of 2 files
+THIS STEP ██████░░░░░░░░░░░░░░  31.1%  moved 2.80 MB of 9.00 MB
+TO DOWNLOAD (estimate)  9.00 MB in all   moved 2.80 MB
+TOTAL    █████████░░░░░░░░░░░░░░░░░░░░░  31.1%   2.80 MB / 9.00 MB
+FILES    0/2 complete   2 downloading   2 workers alive
+SPEED    now 1.29 MB/s   average 1.20 MB/s   ETA 00:00:05
+LINKS    2 connections open   658 KB/s each   0 stalled right now
+HEALTH   failed attempts 0   stalls dropped 0   certificate events 0
+
+GROUPS (moved / estimate)
+  81001 █████░░░░░░░░░░░░░░░  25.1%    0/1   files  1.50 MB / 6.00 MB
+  81002 █████████░░░░░░░░░░░  43.3%    0/1   files  1.30 MB / 3.00 MB
+
+RECORDS
+  81001             █████░░░░░░░░░░░░░░░  25.1%     0/1   files   1.50 MB / 6.00 MB
+  81002             █████████░░░░░░░░░░░  43.3%     0/1   files   1.30 MB / 3.00 MB
+
+DOWNLOADING NOW (showing 2 of 2, nearest to done first)
+  81002 BBBB2222-b.bin       ███████░░░░░░░░░  43%    1.30 MB / 3.00 MB    658 KB/s  ETA 00:00:02
+  81001 AAAA1111-a.bin       ████░░░░░░░░░░░░  25%    1.50 MB / 6.00 MB    658 KB/s  ETA 00:00:06
+
+Ctrl-C stops cleanly; rerun resumes   |   log: /path/to/
+
+PROJECT download set2  |  16:10:40  |  elapsed 00:00:03  |  2 workers  |  time-out 300 s
+STEP     1 of 1  group set2  |  downloading 2, processing 0, finished 0 of 2 files
+THIS STEP █████████░░░░░░░░░░░  46.3%  moved 4.17 MB of 9.00 MB
+TO DOWNLOAD (estimate)  9.00 MB in all   moved 4.17 MB
+TOTAL    ██████████████░░░░░░░░░░░░░░░░  46.3%   4.17 MB / 9.00 MB
+FILES    0/2 complete   2 downloading   2 workers alive
+SPEED    now 1.31 MB/s   average 1.25 MB/s   ETA 00:00:03
+LINKS    2 connections open   670 KB/s each   0 stalled right now
+HEALTH   failed attempts 0   stalls dropped 0   certificate events 0
+
+GROUPS (moved / estimate)
+  81001 ███████░░░░░░░░░░░░░  36.5%    0/1   files  2.19 MB / 6.00 MB
+  81002 █████████████░░░░░░░  66.1%    0/1   files  1.98 MB / 3.00 MB
+
+RECORDS
+  81001             ███████░░░░░░░░░░░░░  36.5%     0/1   files   2.19 MB / 6.00 MB
+  81002             █████████████░░░░░░░  66.1%     0/1   files   1.98 MB / 3.00 MB
+
+DOWNLOADING NOW (showing 2 of 2, nearest to done first)
+  81002 BBBB2222-b.bin       ███████████░░░░░  66%    1.98 MB / 3.00 MB    670 KB/s  ETA 00:00:01
+  81001 AAAA1111-a.bin       ██████░░░░░░░░░░  36%    2.19 MB / 6.00 MB    670 KB/s  ETA 00:00:05
+
+Ctrl-C stops cleanly; rerun resumes   |   log: /path/to/
+
+PROJECT download set2  |  16:10:41  |  elapsed 00:00:04  |  2 workers  |  time-out 300 s
+STEP     1 of 1  group set2  |  downloading 2, processing 0, finished 0 of 2 files
+THIS STEP ████████████░░░░░░░░  60.0%  moved 5.40 MB of 9.00 MB
+TO DOWNLOAD (estimate)  9.00 MB in all   moved 5.40 MB
+TOTAL    ██████████████████░░░░░░░░░░░░  60.0%   5.40 MB / 9.00 MB
+FILES    0/2 complete   2 downloading   2 workers alive
+SPEED    now 1.29 MB/s   average 1.24 MB/s   ETA 00:00:02
+LINKS    2 connections open   658 KB/s each   0 stalled right now
+HEALTH   failed attempts 0   stalls dropped 0   certificate events 0
+
+GROUPS (moved / estimate)
+  81001 █████████░░░░░░░░░░░  46.7%    0/1   files  2.80 MB / 6.00 MB
+  81002 █████████████████░░░  86.6%    0/1   files  2.60 MB / 3.00 MB
+
+RECORDS
+  81001             █████████░░░░░░░░░░░  46.7%     0/1   files   2.80 MB / 6.00 MB
+  81002             █████████████████░░░  86.6%     0/1   files   2.60 MB / 3.00 MB
+
+DOWNLOADING NOW (showing 2 of 2, nearest to done first)
+  81002 BBBB2222-b.bin       ██████████████░░  87%    2.60 MB / 3.00 MB    658 KB/s  ETA 00:00:00
+  81001 AAAA1111-a.bin       ███████░░░░░░░░░  47%    2.80 MB / 6.00 MB    658 KB/s  ETA 00:00:04
+
+Ctrl-C stops cleanly; rerun resumes   |   log: /path/to/
+
+PROJECT download set2  |  16:10:42  |  elapsed 00:00:05  |  2 workers  |  time-out 300 s
+STEP     1 of 1  group set2  |  downloading 1, processing 0, finished 1 of 2 files
+THIS STEP ██████████████░░░░░░  72.1%  moved 6.49 MB of 9.00 MB
+TO DOWNLOAD (estimate)  9.00 MB in all   moved 6.49 MB
+TOTAL    ██████████████████████░░░░░░░░  72.1%   6.49 MB / 9.00 MB
+FILES    1/2 complete   1 downloading   1 workers alive
+SPEED    now 1.24 MB/s   average 1.21 MB/s   ETA 00:00:02
+LINKS    1 connections open   1.24 MB/s each   0 stalled right now
+HEALTH   failed attempts 0   stalls dropped 0   certificate events 0
+
+GROUPS (moved / estimate)
+  81001 ████████████░░░░░░░░  58.1%    0/1   files  3.49 MB / 6.00 MB
+  81002 ████████████████████ 100.0%    1/1   files  3.00 MB / 3.00 MB
+
+RECORDS
+  81001             ████████████░░░░░░░░  58.1%     0/1   files   3.49 MB / 6.00 MB
+  81002             ████████████████████ 100.0%     1/1   files   3.00 MB / 3.00 MB
+
+DOWNLOADING NOW (showing 1 of 1, nearest to done first)
+  81001 AAAA1111-a.bin       █████████░░░░░░░  58%    3.49 MB / 6.00 MB    666 KB/s  ETA 00:00:03
+
+Ctrl-C stops cleanly; rerun resumes   |   log: /path/to/
+
+PROJECT download set2  |  16:10:43  |  elapsed 00:00:06  |  2 workers  |  time-out 300 s
+STEP     1 of 1  group set2  |  downloading 1, processing 0, finished 1 of 2 files
+THIS STEP ████████████████░░░░  78.9%  moved 7.10 MB of 9.00 MB
+TO DOWNLOAD (estimate)  9.00 MB in all   moved 7.10 MB
+TOTAL    ████████████████████████░░░░░░  78.9%   7.10 MB / 9.00 MB
+FILES    1/2 complete   1 downloading   1 workers alive
+SPEED    now 1.14 MB/s   average 1.12 MB/s   ETA 00:00:01
+LINKS    1 connections open   1.14 MB/s each   0 stalled right now
+HEALTH   failed attempts 0   stalls dropped 0   certificate events 0
+
+GROUPS (moved / estimate)
+  81001 ██████████████░░░░░░  68.4%    0/1   files  4.10 MB / 6.00 MB
+  81002 ████████████████████ 100.0%    1/1   files  3.00 MB / 3.00 MB
+
+RECORDS
+  81001             ██████████████░░░░░░  68.4%     0/1   files   4.10 MB / 6.00 MB
+  81002             ████████████████████ 100.0%     1/1   files   3.00 MB / 3.00 MB
+
+DOWNLOADING NOW (showing 1 of 1, nearest to done first)
+  81001 AAAA1111-a.bin       ███████████░░░░░  68%    4.10 MB / 6.00 MB    659 KB/s  ETA 00:00:02
+
+Ctrl-C stops cleanly; rerun resumes   |   log: /path/to/
+
+PROJECT download set2  |  16:10:44  |  elapsed 00:00:07  |  2 workers  |  time-out 300 s
+STEP     1 of 1  group set2  |  downloading 1, processing 0, finished 1 of 2 files
+THIS STEP █████████████████░░░  86.5%  moved 7.79 MB of 9.00 MB
+TO DOWNLOAD (estimate)  9.00 MB in all   moved 7.79 MB
+TOTAL    ██████████████████████████░░░░  86.5%   7.79 MB / 9.00 MB
+FILES    1/2 complete   1 downloading   1 workers alive
+SPEED    now 1.07 MB/s   average 1.06 MB/s   ETA 00:00:01
+LINKS    1 connections open   1.07 MB/s each   0 stalled right now
+HEALTH   failed attempts 0   stalls dropped 0   certificate events 0
+
+GROUPS (moved / estimate)
+  81001 ████████████████░░░░  79.8%    0/1   files  4.79 MB / 6.00 MB
+  81002 ████████████████████ 100.0%    1/1   files  3.00 MB / 3.00 MB
+
+RECORDS
+  81001             ████████████████░░░░  79.8%     0/1   files   4.79 MB / 6.00 MB
+  81002             ████████████████████ 100.0%     1/1   files   3.00 MB / 3.00 MB
+
+DOWNLOADING NOW (showing 1 of 1, nearest to done first)
+  81001 AAAA1111-a.bin       █████████████░░░  80%    4.79 MB / 6.00 MB    665 KB/s  ETA 00:00:01
+
+Ctrl-C stops cleanly; rerun resumes   |   log: /path/to/
+
+PROJECT download set2  |  16:10:45  |  elapsed 00:00:08  |  2 workers  |  time-out 300 s
+STEP     1 of 1  group set2  |  downloading 1, processing 0, finished 1 of 2 files
+THIS STEP ███████████████████░  93.3%  moved 8.40 MB of 9.00 MB
+TO DOWNLOAD (estimate)  9.00 MB in all   moved 8.40 MB
+TOTAL    ████████████████████████████░░  93.3%   8.40 MB / 9.00 MB
+FILES    1/2 complete   1 downloading   1 workers alive
+SPEED    now 1.02 MB/s   average 1.00 MB/s   ETA 00:00:00
+LINKS    1 connections open   1.02 MB/s each   0 stalled right now
+HEALTH   failed attempts 0   stalls dropped 0   certificate events 0
+
+GROUPS (moved / estimate)
+  81001 ██████████████████░░  90.0%    0/1   files  5.40 MB / 6.00 MB
+  81002 ████████████████████ 100.0%    1/1   files  3.00 MB / 3.00 MB
+
+RECORDS
+  81001             ██████████████████░░  90.0%     0/1   files   5.40 MB / 6.00 MB
+  81002             ████████████████████ 100.0%     1/1   files   3.00 MB / 3.00 MB
+
+DOWNLOADING NOW (showing 1 of 1, nearest to done first)
+  81001 AAAA1111-a.bin       ██████████████░░  90%    5.40 MB / 6.00 MB    660 KB/s  ETA 00:00:00
+
+Ctrl-C stops cleanly; rerun resumes   |   log: /path/to/
+
+PROJECT download set2  |  16:10:46  |  elapsed 00:00:09  |  2 workers  |  time-out 300 s
+STEP     1 of 1  group set2  |  downloading 0, processing 0, finished 2 of 2 files
+THIS STEP ████████████████████ 100.0%  moved 9.00 MB of 9.00 MB
+TO DOWNLOAD (estimate)  9.00 MB in all   moved 9.00 MB
+TOTAL    ██████████████████████████████ 100.0%   9.00 MB / 9.00 MB
+FILES    2/2 complete   0 downloading   0 workers alive
+SPEED    now 1004 KB/s   average 993 KB/s   ETA 00:00:00
+LINKS    0 connections open   - each   0 stalled right now
+HEALTH   failed attempts 0   stalls dropped 0   certificate events 0
+
+GROUPS (moved / estimate)
+  81001 ████████████████████ 100.0%    1/1   files  6.00 MB / 6.00 MB
+  81002 ████████████████████ 100.0%    1/1   files  3.00 MB / 3.00 MB
+
+RECORDS
+  81001             ████████████████████ 100.0%     1/1   files   6.00 MB / 6.00 MB
+  81002             ████████████████████ 100.0%     1/1   files   3.00 MB / 3.00 MB
+
+DOWNLOADING NOW (showing 0 of 0, nearest to done first)
+
+Ctrl-C stops cleanly; rerun resumes   |   log: /path/to/
+
+SHA256SUMS written for record 81001: /path/to/fx-dl-100/81001/SHA256SUMS
+SHA256SUMS written for record 81002: /path/to/fx-dl-100/81002/SHA256SUMS
+DOWNLOAD END UTC: 2026-12-09T08:10:46Z
+done 2 of 2 files, 9437184 of 9437184 bytes; exit reason: all files done
+DOWNLOAD COMPLETE
+nudge: delivered to 'PROJECT executor': sent+enter to /dev/fake-PRO
+nudge: delivered to 'PROJECT Committee': sent+enter to /dev/fake-PR

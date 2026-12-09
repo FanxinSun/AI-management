@@ -19,7 +19,9 @@ Usage:
   --complete   the capture holds a whole run: the start lines, the end lines and, for a pipeline, the SUMMARY,
                nudge, status and report lines must all be there (on a terminal the pipeline's own lines and the
                downloads' start and end lines go to its log, so there only the end lines are asked for), and at
-               least one frame must show a file in flight (a DOWNLOADING NOW or PROCESSING NOW line).
+               least one frame must show a file in flight (a DOWNLOADING NOW or PROCESSING NOW line). A download run
+               through its wrapper (the first line "set <SET>: list ...") that did not end with Ctrl-C must end with its
+               bridge line's result ("nudge: ..."), since 2026-12-09.
   --columns N  the terminal's width when the capture was made. A line of N-1 characters was cut there, and its
                end is not checked. Without it the width is taken as 80 or 100, whichever the longest line fits.
 
@@ -120,6 +122,11 @@ END_LINES = [("DOWNLOAD END UTC", re.compile(r"DOWNLOAD END UTC: " + UTC + "$"))
              ("done <n> of <N> files", re.compile(r"done \d+ of \d+ files, \d+ of \d+ bytes; exit reason: ."))]
 END_WORD = re.compile(r"DOWNLOAD COMPLETE$|DOWNLOAD INCOMPLETE \(.+\); rerun the script to resume\. Details: .|"
                       r"INTERRUPTED: partial files are kept\. Rerun the script to resume\.$")
+# The user's command (download_wrapper.sh) starts with this line; a pipeline's download_one.sh starts with "list ...".
+WRAPPER_START = re.compile(r"set \S+: list \S.*, folder \S")
+# After the end lines of a run through the wrapper (not after Ctrl-C), the bridge line's result (fetch_dst.py, nudge()):
+# one "nudge: ..." line per target, or "nudge: off (no target named)" (added 2026-12-09: e11's downloads woke nobody).
+NUDGE_END = re.compile(r"nudge: .|NUDGE NOT DELIVERED to any target; pass this on yourself:$")
 COMPUTE = r" \| compute \d+\.\d of " + NUM + r" min\s*$"
 JOB_START = r"\S.*? start \(limit \d+ s\)"
 JOB_END = r"\S.* \d+\.\d s"
@@ -373,8 +380,14 @@ def check_text(text, kind="download", complete=False, columns=None):
     if complete and not quiet:
         need([(name, rx, None) for name, rx in START_LINES], "the start lines")
         need([(name, rx, None) for name, rx in END_LINES], "the end lines")
-        if not any(END_WORD.match(line) for line in lines):
+        ends = [n for n, line in enumerate(lines) if END_WORD.match(line)]
+        if not ends:
             errs.append("the end lines: no 'DOWNLOAD COMPLETE', 'DOWNLOAD INCOMPLETE (...)' or 'INTERRUPTED: ...' line")
+        elif (kind == "download" and any(WRAPPER_START.match(line) for line in lines)
+              and not lines[ends[-1]].startswith("INTERRUPTED") and not any(NUDGE_END.match(line) for line in lines[ends[-1] + 1:])):
+            errs.append("the end of the run: no bridge line ('nudge: ...') after %r, so no session is told that the download "
+                        "ended (download_wrapper.sh passes --nudge: general/templates/download-ui/README.md, \"The bridge "
+                        "line at the end of a run\")" % lines[ends[-1]][:24])
     if kind == "pipeline":
         if not quiet:
             need(PIPE_LINES, "the pipeline's lines")
@@ -474,7 +487,11 @@ def fixture(name):
                                 already on disk (PROJECT_PIPE_TEST_TAG=disk): the path of a real run whose data is there
       download-piped.txt        the downloader alone (tools/download_one.sh), piped, 2 workers, a frame every second
       download-terminal-80.txt  the downloader alone in a terminal of 80 x 30
-    The pipeline README ("Tests before real use") gives the commands."""
+    and on 2026-12-09, through the user's command (tools/download_wrapper.sh set2, the test server's two files, 2 workers,
+    a frame every second, the bridge line to a test sender, PROJECT_DL_SEND):
+      download-wrapper-piped.txt        piped
+      download-wrapper-terminal-80.txt  in a terminal of 80 x 30
+    The pipeline README ("Tests before real use") and The Script Delivery Rule ("How to capture") give the commands."""
     here = os.path.dirname(os.path.abspath(__file__))
     with open(os.path.join(here, "fixtures", name), encoding="utf-8") as f:
         return f.read()
@@ -514,6 +531,27 @@ def selftest():
     expect("a download in a terminal of 80 columns (fixtures/download-terminal-80.txt)", dl_term, True, "download", True,
            columns=80)
     expect("a download frame of 80 columns", NARROW, True)
+    # the bridge line at the end of a run through the wrapper (2026-12-09)
+    wr, wr_term = fixture("download-wrapper-piped.txt"), fixture("download-wrapper-terminal-80.txt")
+    expect("a piped download through its wrapper (fixtures/download-wrapper-piped.txt)", wr, True, "download", True)
+    expect("a download through its wrapper in a terminal of 80 columns (fixtures/download-wrapper-terminal-80.txt)", wr_term,
+           True, "download", True, columns=80)
+    if wr.count("\nnudge: ") != 2 or "\nDOWNLOAD COMPLETE\n" not in wr:
+        bad.append("fixtures/download-wrapper-piped.txt no longer has its end line and two 'nudge:' lines, which the tests change")
+    silent = re.sub(r"(?m)^nudge: .*\n", "", wr)
+    expect("a wrapper's run with no bridge line at its end (e11's script, 2026-12-09)", silent, False, "download", True,
+           must_say="no bridge line")
+    expect("a wrapper's run in a terminal with no bridge line at its end", re.sub(r"(?m)^nudge: .*\r?\n", "", wr_term), False,
+           "download", True, columns=80, must_say="no bridge line")
+    expect("a wrapper's run ended by Ctrl-C (no bridge line is sent)",
+           silent.replace("\nDOWNLOAD COMPLETE\n", "\nINTERRUPTED: partial files are kept. Rerun the script to resume.\n"),
+           True, "download", True)
+    expect("a wrapper's run with the bridge line switched off", silent.replace("\nDOWNLOAD COMPLETE\n",
+           "\nDOWNLOAD COMPLETE\nnudge: off (no target named)\n"), True, "download", True)
+    expect("a wrapper's run whose bridge line no session took", silent.replace("\nDOWNLOAD COMPLETE\n",
+           "\nDOWNLOAD COMPLETE\nNUDGE NOT DELIVERED to any target; pass this on yourself:\n[DOWNLOAD set2] DOWNLOAD COMPLETE; ...\n"),
+           True, "download", True)
+    expect("the downloader alone needs no bridge line (a pipeline sends its own)", dl, True, "download", True)
     readme_errs, _, readme_rows = check_frame(clean(frame), 0, None, "pipeline")
     if readme_errs or not readme_rows:
         bad.append("the frame in the pipeline README: should pass with files in flight, but: %s" % (
@@ -612,11 +650,13 @@ def selftest():
 
     for line in bad:
         print("SELFTEST FAIL: " + line)
-    print("selftest: %s" % ("FAILED" if bad else "ok (pass: 4 real captures (a pipeline and a download, each piped and in a "
-                            "terminal of 80 columns), a real 80-column download frame, the README's frame, and a pipeline "
-                            "after 100 hours, with 150 records, after a dry run's lines and with a cut job line; fail: the "
-                            "two frames of the incident, a capture checked as the wrong kind (both ways), a terminal capture "
-                            "that scrolls, two complete captures with no file in flight, 11 broken copies and an empty "
+    print("selftest: %s" % ("FAILED" if bad else "ok (pass: 6 real captures (a pipeline, a download, and a download through "
+                            "its wrapper with its bridge line, each piped and in a terminal of 80 columns), a real 80-column "
+                            "download frame, the README's frame, a wrapper's run ended by Ctrl-C, with its bridge line off "
+                            "or not delivered, and a pipeline after 100 hours, with 150 records, after a dry run's lines and "
+                            "with a cut job line; fail: the two frames of the incident, a capture checked as the wrong kind "
+                            "(both ways), a terminal capture that scrolls, two complete captures with no file in flight, two "
+                            "wrapper runs with no bridge line at their end (e11's case), 11 broken copies and an empty "
                             "capture; the value patterns take what both templates' formatters write at the edges of their "
                             "ranges)"))
     return 1 if bad else 0

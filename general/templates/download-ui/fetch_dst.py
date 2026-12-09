@@ -18,7 +18,7 @@ usage: python -I tools/fetch_dst.py list OUT_TSV
        python -I tools/fetch_dst.py fetch LIST_TSV OUTDIR [--workers N] [--dashboard] [--report-seconds auto|S]
                   [--file-lines N|all] [--max-stalls N] [--max-seconds S] [--max-files N] [--only RECID]
                   [--retry-wait S] [--pause S] [--eos] [--cafile PATH] [--cafile-sha256 FP] [--split N]
-                  [--context JSON] [--dry-run]
+                  [--context JSON] [--dry-run] [--nudge TARGETS] [--nudge-name NAME] [--send PATH]
        python -I tools/fetch_dst.py probe URL [URL ...] [--cafile PATH] [--seconds N]
        python -I tools/fetch_dst.py status LIST_TSV OUTDIR
 Standard library only. Exit codes of fetch: 0 done or budget reached, 1 failure or block, 2 refused OUTDIR,
@@ -32,6 +32,17 @@ Every file is checked by size and adler32; a file that fails is renamed *.bad, n
 A file is given up on only after --max-stalls CONSECUTIVE attempts that added no bytes; a 4xx answer stops the run.
 --retry-wait (default 60), --pause (default 5 with one worker, else 0) and the stall options exist so the local tests
 need not wait. Downloaded files are untrusted data: written and hashed, never opened or parsed.
+
+The bridge line at the end of a run (added 2026-12-09, after e11's downloads ended and woke nobody): with --nudge
+TARGETS (comma-separated session names; download_wrapper.sh passes it, a pipeline's download_one.sh does not, because
+the pipeline sends its own lines), a run that started ends, after its end lines, with the chunked pipeline's end line in
+the downloader's words, sent to every target through the installed bridge:
+  [DOWNLOAD <set>] DOWNLOAD COMPLETE|DOWNLOAD INCOMPLETE (<reason>); done <n> of <N> files, <b> of <B> bytes;
+  moved <X> in this run; exit <code>; folder <OUTDIR>; now carry out <HANDOVER>
+It is not sent after Ctrl-C (exit 130), a dry run, or a refusal before the start. Each attempt is printed ("nudge: ...")
+and appended to OUTDIR/nudges.tsv; a send that fails never stops anything and never changes the exit code; when no
+target took it, the line is printed for the user to pass on. --nudge "" prints "nudge: off (no target named)".
+--nudge-name is the set's name in the line (default: the run's name in the title); --send another bridge script (tests).
 """
 import argparse
 import collections
@@ -73,6 +84,12 @@ RECNAME = {}  # the record names in the RECORDS lines, {recid: "name"} (e7: {305
 LOCKNAME = ".download.lock"
 RUNLOG = "download.log"
 SUMS = "SHA256SUMS"
+HANDOVER = "runs/download/handover-download.md"   # PROJECT: the manager's standing order for the end of a run, named in the bridge
+                                                  #   line (e7's pipeline: runs/S6/handover-split.md; e7's s2_download.sh sent no line)
+NUDGE_TAG = "DOWNLOAD"                            # the bridge line's tag: "[DOWNLOAD <set>] DOWNLOAD COMPLETE; ..."
+SEND = os.path.expanduser("~/.claude/agy-bridge/send_to_tty.sh")   # the installed bridge, never a repository path (guide §5)
+SEND_TIMEOUT = 180
+NUDGES = "nudges.tsv"                             # every attempt of the bridge line: utc, kind, set, target, result
 RETRY_AFTER_PROGRESS = 2.0   # seconds to wait before resuming after an attempt that added bytes
 DOWN_WINDOW = 900.0          # seconds with no byte received, while attempts fail, before HEALTH says NETWORK DOWN? (e6's default)
 CTX = None   # set by --cafile: an ssl.create_default_context(cafile=...), verification and hostname check on
@@ -226,7 +243,7 @@ def check_outdir(outdir, rows):
     for r, k, _, _, _ in rows:
         keys.setdefault(str(r), set()).add(k)
     for e in os.listdir(outdir):
-        if e in (LOGNAME, RUNLOG, LOCKNAME):
+        if e in (LOGNAME, RUNLOG, LOCKNAME, NUDGES):
             continue
         if e in keys and os.path.isdir(os.path.join(outdir, e)):
             for g in os.listdir(os.path.join(outdir, e)):
@@ -1134,6 +1151,7 @@ class Runner:
             reason, code = "all files done", 0
         else:
             reason, code = "stopped with %d files not done" % (self.n - dn), 1
+        self.end = (reason, code, dn, db, total_b)
         if self.a.dashboard or self.a.status_file:
             for rid in sums:
                 self.say("SHA256SUMS written for record %d: %s" % (rid, os.path.join(self.outdir, str(rid), SUMS)))
@@ -1149,6 +1167,46 @@ class Runner:
         else:
             self.emit("", "done %d of %d files, %d of %d bytes; exit reason: %s" % (dn, self.n, db, total_b, reason))
         return code
+
+    def nudge(self, targets, name, send):
+        """The bridge line at the end of a run: the chunked pipeline's end line (pipe.py, nudge() and bridge_send()) for a
+        download that no pipeline runs. One line to every target through the bridge (timeout 180 s; an exception means not
+        delivered and never raises), each attempt printed and appended to OUTDIR/nudges.tsv. It never changes the exit code."""
+        reason, code, dn, db, total_b = self.end
+        status = "DOWNLOAD COMPLETE" if code == 0 and dn == self.n else "DOWNLOAD INCOMPLETE (%s)" % reason
+        moved = max(0, sum(self.have) - self.baseline)
+        msg = ("[%s %s] %s; done %d of %d files, %d of %d bytes; moved %s in this run; exit %d; folder %s; now carry out %s"
+               % (NUDGE_TAG, name, status, dn, self.n, db, total_b, human(moved), code, self.outdir, HANDOVER))
+        if not targets:
+            self.say("nudge: off (no target named)")
+            return
+        test = "" if send == SEND else " [test sender %s]" % send
+        any_ok = False
+        for t in targets:
+            try:
+                r = subprocess.run([send, t, msg], capture_output=True, text=True, timeout=SEND_TIMEOUT)
+                ok = r.returncode == 0
+                if ok:
+                    res = "delivered: %s" % (r.stdout.strip() or "ok")
+                    result = "delivered to '%s': %s" % (t, (r.stdout.strip() or "ok"))
+                else:
+                    res = "failed (exit %d): %s" % (r.returncode, (r.stdout + r.stderr).strip()[:100])
+                    result = "target '%s' failed (exit %d): %s" % (t, r.returncode, (r.stdout + r.stderr).strip()[:100])
+            except (OSError, subprocess.TimeoutExpired) as e:
+                ok = False
+                res = "failed (%s: %s)" % (type(e).__name__, str(e)[:100])
+                result = "target '%s' failed (%s: %s)" % (t, type(e).__name__, str(e)[:100])
+            npath = os.path.join(self.outdir, NUDGES)
+            new = not os.path.exists(npath)
+            with open(npath, "a", encoding="utf-8") as g:
+                if new:
+                    g.write("utc\tkind\tid\ttarget\tresult\n")
+                g.write("%s\tend\t%s\t%s\t%s\n" % (utc(), name, t, (res + test).replace("\t", " ").replace("\n", " ")))
+            self.say("nudge: %s" % result[:60])
+            any_ok = any_ok or ok
+        if not any_ok:
+            self.say("NUDGE NOT DELIVERED to any target; pass this on yourself:")
+            self.say(msg)
 
 
 def dry_run(a, rows, fp):
@@ -1237,6 +1295,13 @@ def cmd_fetch(a):
                 runner.say("INTERRUPTED: stopping all workers; partial files are kept")
             runner.all_done.wait(timeout=3)
         code = runner.finish()
+        if a.nudge is not None and code != 130:          # the bridge line at the end of a run (download_wrapper.sh)
+            try:
+                runner.nudge([t.strip() for t in a.nudge.split(",") if t.strip()], a.nudge_name or runner.run_label,
+                             a.send or SEND)
+            except KeyboardInterrupt:
+                runner.say("INTERRUPTED: the bridge line may not have reached every target (%s)" % os.path.join(a.outdir, NUDGES))
+                code = 130
     finally:
         release_lock(lock)
         if runner.logf:
@@ -1338,6 +1403,10 @@ def main(argv):
     f.add_argument("--cafile-sha256", default=None, help="refuse to run unless the CA file has this SHA-256 fingerprint")
     f.add_argument("--context", default=None, help="a pipeline's run, as JSON: the split, this file's step and group, the run's totals (STEP, TO DOWNLOAD, GROUPS rows)")
     f.add_argument("--dry-run", action="store_true", help="check the list, CA file and disk; fetch nothing, create nothing")
+    f.add_argument("--nudge", default=None, help="the sessions (comma-separated) that get the bridge line at the end of a run; "
+                   "\"\" prints 'nudge: off'; not given: no line (a pipeline sends its own)")
+    f.add_argument("--nudge-name", default=None, help="the set's name in the bridge line (default: the run's name in the title)")
+    f.add_argument("--send", default=None, help="another bridge script for the bridge line (tests; default the installed bridge)")
     f.add_argument("--status-file", default=None, help="write the run's state as JSON to this file every second, for a pipeline's "
                    "dashboard; with it no frame is drawn, and the start and end lines still are")
     pr = sub.add_parser("probe")

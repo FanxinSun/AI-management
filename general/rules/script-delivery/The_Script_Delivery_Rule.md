@@ -158,7 +158,8 @@ nothing.
 - **`--complete`** says that the capture holds a whole run. Then the seven start lines, the end lines and, for a
   pipeline, `SUMMARY`, `nudge:`, `status:` and `report:` must all be there, and at least one frame must show a file
   in flight. A pipeline on a terminal sends its own lines and the downloads' to its log, so there only its end lines
-  are asked for.
+  are asked for. A download through its wrapper (the first line `set <SET>: …`) must also end with its bridge line's
+  result (`nudge: …`), unless it ended with Ctrl-C (2026-12-09).
 - **`--columns N`** gives the terminal's width. A line of N-1 characters was cut there, and only its beginning is
   checked. Without it the width is taken as 80 or 100, whichever the longest line fits.
 - **Exit status:** 0 when everything fits; 1 when something does not fit, or when no frame was found; 2 on a usage
@@ -198,6 +199,14 @@ PROJECT_DL_REPORT_SECS=1 PROJECT_DL_WORKERS=2 tools/download_one.sh "$T/srv/file
 COLUMNS=80 LINES=30 script -q -c "env PROJECT_DL_REPORT_SECS=1 PROJECT_DL_WORKERS=2 tools/download_one.sh '$T/srv/files-tst1.tsv' '$T/dl-80'" "$T/capture-80.txt"
 ~/AI-management/general/rules/script-delivery/check_frame.py --complete "$T/capture-100.txt" "$T/capture-80.txt"
 
+# the download wrapper, which a project with no pipeline has alone (2026-12-09): the test list in the place of set1's
+# list, the bridge line to a test sender; piped, then in a terminal of 80 columns
+printf '#!/bin/bash\necho "sent+enter to /dev/fake-$1"\n' > "$T/fake-send.sh"; chmod +x "$T/fake-send.sh"
+cp "$T/srv/files-tst1.tsv" runs/download/files-set1.tsv
+PROJECT_DL_SEND="$T/fake-send.sh" PROJECT_DL_REPORT_SECS=1 PROJECT_DL_WORKERS=2 tools/download_wrapper.sh set1 "$T/dl-w100" > "$T/capture-w100.txt"
+COLUMNS=80 LINES=30 script -q -c "env PROJECT_DL_SEND='$T/fake-send.sh' PROJECT_DL_REPORT_SECS=1 PROJECT_DL_WORKERS=2 tools/download_wrapper.sh set1 '$T/dl-w80'" "$T/capture-w80.txt"
+~/AI-management/general/rules/script-delivery/check_frame.py --complete "$T/capture-w100.txt" "$T/capture-w80.txt"
+
 # a pipeline: 10 files from a second, slower server, jobs of 20 s, the bridge pointed away; first piped, then in a
 # terminal of 80 columns through the wrapper the user runs, with the files already on disk
 /usr/bin/python3 -I ~/AI-management/general/rules/script-delivery/frame_test_server.py "$T/srv10" --port 18766 --files 10 --kib 150 & SERVER10=$!
@@ -210,8 +219,10 @@ COLUMNS=80 LINES=30 script -q -c "env PROJECT_PIPE_TEST_TAG=disk tools/all_in_on
 kill $SERVER $SERVER10
 ```
 
-- **A project with only the download wrapper** runs its downloader on the list:
-  `/usr/bin/python3 -I tools/fetch_dst.py fetch "$T/srv/files-tst1.tsv" "$T/dl-100" --dashboard --report-seconds 1 --workers 2`.
+- **A project with only the download wrapper** runs the wrapper's lines (since 2026-12-09; before, this rule had it
+  run `fetch_dst.py` itself, which skips the wrapper and its bridge line). Its own names replace
+  `tools/download_wrapper.sh`, `PROJECT_DL_` and `set1`, and its own list path replaces `runs/download/files-set1.tsv`.
+  Each capture ends with one `nudge: delivered to …` line per session, and nothing reaches a live session.
 - **Both pipeline runs end with exit 5.** Nobody accepts the test files, so the wait at the end of the split runs
   out. They send nothing to a live session. The second run has its own run folder (`PROJECT_PIPE_TEST_TAG=disk`) and
   finds the 10 files complete on disk, as a real run with its data in place does.
@@ -256,6 +267,18 @@ kill $SERVER $SERVER10
     capture of 22:07, which the earlier checker had passed. The downloader alone in a terminal passed.
   - `--selftest` now holds four real captures (`fixtures/`). It fails a terminal capture that scrolls, and a
     complete capture in which no frame shows a file in flight.
+
+### Checked on 2026-12-09 (the bridge line at the end of a download)
+
+- **The capture commands above,** run on macOS in a test project made of both templates' files (with its pins), with
+  the two `script` lines in the macOS form, gave six captures with nothing found: the downloader 10 and 10 frames,
+  the wrapper 10 and 11, the pipeline 5 piped and 27 in a terminal. Both wrapper captures ended with two `nudge:`
+  lines. The downloader's captures had none and wrote no `nudges.tsv`.
+- **`--selftest`** now holds six real captures; the two new ones are the wrapper's (`fixtures/download-wrapper-*.txt`).
+  It fails a wrapper's capture whose `nudge:` lines are taken out, piped and in a terminal. It passes one that ended
+  with Ctrl-C, one with the line switched off, and one whose line no session took.
+- **It fails the case it was made for:** e11's capture of its accepted run (1,033 frames), which the checker of
+  2026-12-03 passed, now fails with "no bridge line ('nudge: ...') after 'DOWNLOAD COMPLETE'".
 
 ## Paste-in form
 

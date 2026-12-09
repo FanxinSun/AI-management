@@ -4,9 +4,13 @@
 > ## MANDATORY RULE (non-negotiable — user directive, 2026-11-24)
 > Whenever a task requires delivering a download script for the user to run:
 > 1. **You MUST deliver a runnable script** built by copying and adapting `fetch_dst.py` and `download_wrapper.sh` from this folder.
-> 2. **NEVER** invent an ad-hoc `curl`/`wget`/`tqdm`/line-by-line `print` downloader, and **NEVER** drop the in-place `\033[<n>A\033[J` dashboard, the `<100`-column narrow layout, the `status` subcommand, the automatic default folder, HTTP Range resume, size/checksum verification, the `caffeinate`-safe single-instance guard, or exit codes `0`/`1`/`2`/`3`.
+> 2. **NEVER** invent an ad-hoc `curl`/`wget`/`tqdm`/line-by-line `print` downloader, and **NEVER** drop the in-place `\033[<n>A\033[J` dashboard, the `<100`-column narrow layout, the `status` subcommand, the automatic default folder, HTTP Range resume, size/checksum verification, the `caffeinate`-safe single-instance guard, exit codes `0`/`1`/`2`/`3`, or the bridge line at the end of a run.
 > 3. **Always test** through the exact launch wrapper (including `status` and `<100` col width) and place the **complete, exact, copy-paste-ready runnable command at the very end** of your closing message (E14).
-> 4. **Chain downstream processing when the task processes data (amended 2026-11-27):** `download-ui/` supplies the download/verify layer; whenever the dataset is to be skimmed, filtered, validated, or processed after download, follow [`CHUNKED_PIPELINE_GUIDE.md`](../../guides/chunked-pipeline-workflow/CHUNKED_PIPELINE_GUIDE.md) (`download -> verify -> process -> tool checks -> bridge line to Manager/Committee`), keeping raw files until Manager acceptance on bounded disk rather than stopping silently after `SHA256SUMS`. The script for that is built from [`../chunked-pipeline/`](../chunked-pipeline/README.md) (the split script).
+> 4. **A download never ends silently (amended 2026-11-27 and 2026-12-09):** when a run ends, the script itself tells the sessions that wait on the data. There are two routes, both built from the templates:
+>    - **Processing follows each file on bounded disk** (skim, filter or validate, then delete the source after the Manager's acceptance): follow [`CHUNKED_PIPELINE_GUIDE.md`](../../guides/chunked-pipeline-workflow/CHUNKED_PIPELINE_GUIDE.md) (`download -> verify -> process -> tool checks -> bridge line to Manager/Committee`) with the script built from [`../chunked-pipeline/`](../chunked-pipeline/README.md) (the split script).
+>    - **A separate download whose data is kept** (processed later by other jobs, or by a pipeline from the files on disk): `download_wrapper.sh` as copied, which sends one bridge line when the run ends (["The bridge line at the end of a run"](#the-bridge-line-at-the-end-of-a-run)). Name its sessions and write the standing order it points to. Turn it off (`none`) only on the user's word.
+>
+>    Until 2026-12-09 the second route had no bridge line to copy, and a project's downloads ended with nobody told (pitfall 8).
 > 5. **Prove the format before you claim it (2026-11-27):** capture the script's screen at 100 and 80 columns, on the path the user's run takes (the user's wrapper, a terminal, the data as it will be), run [`check_frame.py`](../../rules/script-delivery/check_frame.py) on the captures, and paste the commands and their output with the delivery. Without it write "format not compared" ([The Script Delivery Rule](../../rules/script-delivery/The_Script_Delivery_Rule.md)).
 
 Recorded 2026-11-27. On that day the user asked to "align the UI/format in the repo WITH WHAT e6/e7 ARE USING STRICTLY".
@@ -22,8 +26,11 @@ The files:
   - `RECORDS`, `API`, `URL`, `EOS`, `eos_url()` and the `list` and `probe` subcommands are a project's too. e7 uses
     none of them: each file is taken from the `url` column of the list.
 - `download_wrapper.sh` is e7's user-facing `tools/s2_download.sh`, with the project's names marked `PROJECT`. They
-  are the sets, the list folder, the default folder, the settings' prefix (`PROJECT_DL_`, e7: `E7_S2_`) and the
-  Python.
+  are the sets, the list folder, the default folder, the settings' prefix (`PROJECT_DL_`, e7: `E7_S2_`), the
+  Python and the sessions told at the end of a run.
+- **Added on 2026-12-09, in neither e6 nor e7:** the bridge line at the end of a run (`fetch_dst.py --nudge`, passed
+  by `download_wrapper.sh`). It is the chunked pipeline's end line (`pipe.py`'s `nudge()` and `bridge_send()`) for a
+  download that no pipeline drives.
 
 A pipeline calls the same downloader once per file through
 [`../chunked-pipeline/download_one.sh`](../chunked-pipeline/download_one.sh) (e7's `tools/s6_download.sh`). It passes
@@ -54,6 +61,8 @@ and `rows`, with one entry per file being downloaded (`recid`, `key`, `got`, `si
     as many connections.
   - `PROJECT_DL_MAX_ATTEMPTS` (10), `PROJECT_DL_REPORT_SECS` (auto), `PROJECT_DL_FILE_LINES` (8 or `all`),
     `PROJECT_DL_DRY_RUN`, `PROJECT_DL_CAFFEINATE` and `PROJECT_DL_PYTHON`.
+  - `PROJECT_DL_NUDGE` (`PROJECT executor,PROJECT Committee`): the sessions told when a run ends; `none` sends
+    nothing. `PROJECT_DL_SEND`: another bridge script for that line, for tests.
 - **The start lines** (e7) are `set <SET>: list <list>, folder <DEST>, <N> file(s) at once, <M> range(s) per file`
   (`download_one.sh`: `list <list>, folder <DEST>, …`). Then come `DOWNLOAD START UTC`, `DOWNLOAD ROOT`,
   `DOWNLOAD LOG`, `TOTAL FILES`, `TOTAL BYTES`, `ON DISK AT START` and `WORKERS: <N> (set <WORKERS_SETTING> to
@@ -63,12 +72,44 @@ and `rows`, with one entry per file being downloaded (`recid`, `key`, `got`, `si
     exit reason: …`;
   - then `DOWNLOAD COMPLETE`, or `DOWNLOAD INCOMPLETE (<reason>); rerun the script to resume. Details: …`, or, after
     Ctrl-C, `INTERRUPTED: partial files are kept. Rerun the script to resume.`
+  - then, through the wrapper and not after Ctrl-C, the bridge line's result: `nudge: delivered to '<session>': …`
+    or `nudge: target '<session>' failed …` for each session; `NUDGE NOT DELIVERED to any target; pass this on
+    yourself:` and the line itself when no session took it; or `nudge: off (no target named)`.
 - **Ctrl-C is safe:** partial files are kept and the exit code is 130; a rerun resumes.
 - **Exit codes:**
   - `0`: done, or an asked stop.
   - `1`: a failure, a block, give-ups or the network down.
   - `2`: usage, a foreign folder or a CA pin mismatch.
   - `3`: disk space, or another download on the folder.
+  - The bridge line never changes them.
+
+## The bridge line at the end of a run
+
+Added on 2026-12-09 (pitfall 8). When a run that started ends, complete or stopped incomplete, `fetch_dst.py` sends
+one line to each session named in `--nudge`. `download_wrapper.sh` passes `PROJECT_DL_NUDGE` there, and the set as
+`--nudge-name`:
+
+```text
+[DOWNLOAD <SET>] DOWNLOAD COMPLETE; done <n> of <N> files, <b> of <B> bytes; moved <X> in this run; exit <code>; folder <DEST>; now carry out <HANDOVER>
+[DOWNLOAD <SET>] DOWNLOAD INCOMPLETE (<reason>); done <n> of <N> files, … ; exit <code>; folder <DEST>; now carry out <HANDOVER>
+```
+
+- **The code is the pipeline's** (`pipe.py`, `bridge_send()`): the installed bridge
+  `~/.claude/agy-bridge/send_to_tty.sh` and never a repository path, a time-out of 180 s, and an error that counts
+  only as "not delivered". Each attempt is printed (`nudge: …`) and appended to `<DEST>/nudges.tsv` (`utc`, `kind`,
+  `id`, `target`, `result`; the result names a test sender). When no session took the line, it is printed for the
+  user to pass on.
+- **Unlike the pipeline's end line, it never changes the exit status** (the pipeline exits 1 when no session took its
+  line). The downloader's codes keep their meanings, and a chain `set1 && set2` goes on.
+- **No line** after Ctrl-C (130), in a dry run, or after a refusal before the start (a foreign folder, a CA pin, the
+  lock). A pipeline's `download_one.sh` passes no `--nudge`, because the pipeline sends its own lines.
+- **`HANDOVER`** (a constant in `fetch_dst.py`, default `runs/download/handover-download.md`) is the project's
+  standing order for the end of a run, written by its manager. It says: read the line's sender in
+  `~/.claude/agy-bridge/send.log` (a script sends as `user@<tty>`); run the wrapper's `status` and read the end of
+  `<DEST>/download.log`, because the line's counts are only a summary; on `COMPLETE`, start the work that the plan
+  has waiting on that set; on `INCOMPLETE`, give the user the rerun command. A rerun resumes, and nothing is deleted.
+- **`check_frame.py --complete`** fails a capture through the wrapper (first line `set <SET>: …`) that ends without
+  its `nudge:` line, unless the run ended with Ctrl-C.
 
 ## The dashboard (the merged e6/e7 format)
 
@@ -161,6 +202,12 @@ Ctrl-C stops cleanly; rerun resumes   |   log: <folder>/download.log            
 7. **e6's rows are long.** The `HEALTH` line with `LASTERR` is wider than 99 characters, so on a terminal of 100
    columns or fewer its end, `NETWORK DOWN?` included, is cut off. In 80 columns the ends of the title (`time-out …`)
    and of the `STEP` row are cut too. e6 cuts the same rows the same way.
+8. **A download that ends silently (e11, 2026-12-08).** e11 downloaded its data with a copy of this folder, for jobs
+   that were to run later. Its runs ended (one stopped incomplete, and completed hours later on a rerun) and no
+   session was told until the user asked. This folder had no bridge line, the rules asked for one only through the
+   pipeline, and `check_frame.py` passed captures without one. The wrapper now sends the line, and
+   `check_frame.py --complete` fails a wrapper's capture without it. A manager's own polling is no substitute: e11's
+   manager watched one set and missed the other.
 
 ## To reuse
 
@@ -168,8 +215,12 @@ Ctrl-C stops cleanly; rerun resumes   |   log: <folder>/download.log            
 2. Change the project's parts: `TITLE`, `WORKERS_SETTING`, `RECNAME`, the sets, the list folder, the default folder,
    `WSL_DL_ROOT` (the Windows drive on WSL), the settings' prefix and the Python. Change `RECORDS`, `API`, `URL`, `EOS`, `eos_url()` and `list`/`probe` only if
    you use them.
-3. Keep the dashboard, the guard, resume, verification and the exit codes.
-4. Re-run the tests above through the wrapper before real use.
+3. Name who is told when a run ends: the sessions in `nudge=` (`download_wrapper.sh`), and `HANDOVER`
+   (`fetch_dst.py`), the project's standing order, which the project's manager writes.
+4. Keep the dashboard, the guard, resume, verification, the exit codes and the bridge line.
+5. Re-run the tests above through the wrapper before real use, with the bridge line sent to a test sender
+   (`PROJECT_DL_SEND`; [The Script Delivery Rule](../../rules/script-delivery/The_Script_Delivery_Rule.md), "How to
+   capture").
 
 When processing follows the download, take the driver from [`../chunked-pipeline/`](../chunked-pipeline/README.md).
 
@@ -211,3 +262,18 @@ not mounted:
 - A DEST under `/tmp` printed the `WARNING` line and ran. A DEST under `/mnt/d` ran without it.
 - A real download from the rule's test server into a folder on D:, in a terminal of 80 columns and piped, passed
   `check_frame.py --complete` (10 frames each), and `status` then showed both files done.
+
+**On 2026-12-09, the bridge line,** in a copy of the template on macOS, through `download_wrapper.sh`, with the line
+sent to a test sender (`PROJECT_DL_SEND`, and once `HOME` set to a test folder whose bridge only logs):
+- **A complete run** of 10 files ended with `DOWNLOAD COMPLETE`, one `nudge: delivered to …` line for each of the two
+  sessions, their two rows in `nudges.tsv`, and exit 0. Piped and in a terminal of 80 × 30 it passed
+  `check_frame.py --complete` (45 frames each).
+- **A run with a file that the server does not have** ended with `DOWNLOAD INCOMPLETE (blocked or protocol
+  surprise)` and exit 1, and the line said so. **Ctrl-C** exited 130 and sent nothing. `PROJECT_DL_NUDGE=none`
+  printed `nudge: off (no target named)`. A dry run sent nothing and created nothing, and `status` was unchanged.
+- **A bridge that refused every session** (exit 2), and **one that hung** past the time-out (2 s in a test copy),
+  each gave `NUDGE NOT DELIVERED …` with the line, and exit 0: the exit status stayed the download's.
+- **Two sets chained with `&&`** gave four lines, two for each set, and exit 0.
+- **The pipeline is unchanged:** `download_one.sh` passes no `--nudge`. Its captures printed no `nudge:` line and
+  wrote no `nudges.tsv`, and the pipeline's captures passed as before (the rule's "How to capture", run on
+  2026-12-09).

@@ -77,8 +77,9 @@ keystroke (§1).
     pipeline cross-ref 2026-11-27).** Whenever a task requires a user-run download script, you MUST copy and adapt
     `~/AI-management/general/templates/download-ui/fetch_dst.py` and `download_wrapper.sh` keeping the exact in-place
     dashboard UI (`\033[<n>A\033[J`), `<100`-col narrow layout, `status` mode, automatic default folder, HTTP Range
-    resume, verification, `caffeinate`-safe single-instance guard, and exit codes `0`/`1`/`2`/`3`, and end your
-    delivery message with the exact copy-paste runnable command (E14). Never improvise an ad-hoc downloader.
+    resume, verification, `caffeinate`-safe single-instance guard, exit codes `0`/`1`/`2`/`3` and the bridge line at
+    the end of a run, and end your delivery message with the exact copy-paste runnable command (E14). Never improvise
+    an ad-hoc downloader.
 19. **E19 · Thought-chain, approval provenance & numerical hygiene (A20a, B25–B28; §6; 2026-11-24; scope stated
     2026-11-25).** Ask approvals in plain text (never TUI picker dialogs; verify plain user provenance in transcript +
     `~/.claude/agy-bridge/send.log`); state every `--flag`, path, schema and exit code literally, and `.partial`

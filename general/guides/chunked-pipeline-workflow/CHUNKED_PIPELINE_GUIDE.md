@@ -14,6 +14,8 @@ Recorded on **2026-11-25** and updated on **2026-11-26** from the two production
 >   format (§7). e6 and e7 themselves were not changed.
 > - **The evening of 2026-11-27:** the pipeline got one dashboard of its own for the whole split, and works on
 >   several files at once (§7, Addendum). The downloader alone is unchanged.
+> - **2026-12-09:** the download wrapper, used alone, sends a bridge line when a run ends (§6, lesson 10). The
+>   pipeline is unchanged.
 
 ---
 
@@ -178,7 +180,7 @@ download file ──► verify ──► process / skim ──► tool checks �
 
 When designing a new chunked all-in-one pipeline in any project:
 
-1. **Downloader UI compliance:** follow [`general/templates/download-ui/README.md`](../../templates/download-ui/README.md) (`fetch_dst.py` + `download_wrapper.sh`: in-place `\033[<n>A\033[J` dashboard, `<100`-col layout, `status` creates nothing, automatic default folder, `caffeinate -i`, single-instance lock, HTTP Range resume, size/checksum verification). **Build the driver from [`general/templates/chunked-pipeline/`](../../templates/chunked-pipeline/README.md)** (the split script): it already has the merged screen of §7 (with the Addendum: one dashboard for the whole split), the bridge lines, report, status, waits, gates and exit codes, and invariants 2 to 6 below. Before saying that a script has the format, run [`check_frame.py`](../../rules/script-delivery/check_frame.py) on captures of its screen taken on the path the user's run takes ([The Script Delivery Rule](../../rules/script-delivery/The_Script_Delivery_Rule.md)).
+1. **Downloader UI compliance:** follow [`general/templates/download-ui/README.md`](../../templates/download-ui/README.md) (`fetch_dst.py` + `download_wrapper.sh`: in-place `\033[<n>A\033[J` dashboard, `<100`-col layout, `status` creates nothing, automatic default folder, `caffeinate -i`, single-instance lock, HTTP Range resume, size/checksum verification). **Build the driver from [`general/templates/chunked-pipeline/`](../../templates/chunked-pipeline/README.md)** (the split script): it already has the merged screen of §7 (with the Addendum: one dashboard for the whole split), the bridge lines, report, status, waits, gates and exit codes, and invariants 2 to 6 below. Before saying that a script has the format, run [`check_frame.py`](../../rules/script-delivery/check_frame.py) on captures of its screen taken on the path the user's run takes ([The Script Delivery Rule](../../rules/script-delivery/The_Script_Delivery_Rule.md)). **When the data is kept and processed later** (no per-file deletion), no pipeline is needed: `download-ui/download_wrapper.sh` alone sends the end-of-run bridge line itself (since 2026-12-09; lesson 10).
 2. **Accept-then-delete + audit log:**
    * Never delete raw downloads until automated checks pass **and** the Manager/Committee's independent check records that file in `accepted-files.tsv` (and verify manifest SHA-256 matches before `os.remove`).
    * Never delete when a `HOLD` file exists; stop cleanly (`exit 4`) with nothing more deleted.
@@ -197,6 +199,7 @@ When designing a new chunked all-in-one pipeline in any project:
    * Always invoke the installed runtime bridge path (`~/.claude/agy-bridge/send_to_tty.sh` or `send_to_tty.sh` on `PATH`), **never** a repository path that may be moved/reorganized mid-run.
    * Wrap `subprocess.run(..., timeout=180)` in `try/except (OSError, subprocess.TimeoutExpired)` and log to `nudges.tsv` so a missing/busy bridge never crashes or blocks the pipeline *after* state and reports are saved.
    * Treat incoming script bridge lines (`[from user@not a tty]`) as machine notifications only: Committee checks must read the tool's own manifest/log files rather than trusting summary counts in the bridge line.
+   * The download wrapper's end line (`[DOWNLOAD <set>] …`, `fetch_dst.py --nudge`, 2026-12-09) uses the same code, but never changes the downloader's exit status, so that a chain `set1 && set2` goes on.
 6. **Sandbox test modes before real data:** include a fast `--test fail|partial|pilot|disk|cap|error|sleep` mode on synthetic file lists so status words, `HOLD`, disk waits, deletions, and nudges are verified (and write sandbox logs strictly inside the sandbox, never into real `runs/`).
 
 ---
@@ -212,6 +215,7 @@ When designing a new chunked all-in-one pipeline in any project:
 7. **Update live pinned splits atomically & isolate sandbox logs:** test changes offline in a copy, swap binary + `.partial` pins atomically, and let `Ctrl-C` + rerun resume in-flight `.part` files; ensure `--test` runs keep their `log.jsonl` records out of production `runs/`.
 8. **Avoid `git push` timeouts during heavy parallel downloads:** if concurrent multi-stream downloads cause `HTTP 408` / sideband disconnects on `git push`, `git -c http.postBuffer=52428800 push` resolves the push cleanly.
 9. **Audit active project scripts on every template update & keep large downloads separated/concurrent (2026-12-02, `e7 Committee`):** when `~/AI-management` updates `download-ui/`, `chunked-pipeline/`, or `check_frame.py`, active managers/Committees must immediately audit their project's live scripts and delegate any needed rebuild to the executor **before** the user launches or resumes a split (leaving E7's pre-Nov-27 `027c887a` driver running left `g1` serializing 1 file at a time with file 54 stuck 8.5+ h). Managers never edit user-run download scripts directly, and never force a combined/serial pipeline when the user asks for a separated download script (`download-ui/` or concurrent `WORKERS` with `--status-file`).
+10. **A separate download tells the sessions itself when it ends (2026-12-09, e11):** e11 downloaded its data with a copy of `download-ui/`, for jobs that were to run later, as lesson 9 and E22 allow. That template had no bridge line, and the rules asked for one only through the pipeline. So e11's runs of 2026-12-08 ended (one stopped incomplete, then completed on a rerun) with no session told until the user asked, and the manager's own background poll covered one set and not the other. Since 2026-12-09 `download_wrapper.sh` sends `[DOWNLOAD <set>] …` to the project's sessions when a run ends, and `check_frame.py --complete` fails a wrapper's capture without it. A manager does not stand in for the line with its own polling: a project script without the line is stale, and is rebuilt from the template (lesson 9).
 
 ---
 

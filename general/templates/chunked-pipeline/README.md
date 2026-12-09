@@ -5,6 +5,12 @@
 > [`CHUNKED_PIPELINE_GUIDE.md`](../../guides/chunked-pipeline-workflow/CHUNKED_PIPELINE_GUIDE.md) ask for one
 > unattended, resumable script. Build it from these files together with [`../download-ui/`](../download-ui/README.md):
 > copy, change the project's parts named below, keep the rest, and run the tests at the end before real use.
+>
+> **Which route (2026-12-09).** This split script is for processing that follows each file on bounded disk, with the
+> source deleted after the manager's acceptance. A download whose data is kept, for jobs that run later, is
+> `../download-ui/download_wrapper.sh` alone, which since 2026-12-09 sends its own bridge line when a run ends
+> ([`../download-ui/README.md`](../download-ui/README.md), "The bridge line at the end of a run"). Either way, a
+> download never ends without telling the sessions that wait on it.
 
 Recorded 2026-11-27. On that day the user asked to "align the UI/format in the repo WITH WHAT e6/e7 ARE USING STRICTLY".
 The user then chose, row by row, one merged format from e6's and e7's; the guide's §7 holds that table.

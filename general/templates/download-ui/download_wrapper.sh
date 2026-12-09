@@ -16,6 +16,14 @@
 # added no bytes. On macOS the download runs under `caffeinate -i` (closing the lid still sleeps the Mac). The terminal
 # shows a dashboard; the detail is in <DEST>/download.log.
 #
+# When a run ends (complete, or stopped incomplete; not after Ctrl-C), the sessions in PROJECT_DL_NUDGE get one bridge line,
+# so that the work waiting on the data starts without anyone watching the terminal (added 2026-12-09: e11's downloads
+# ended and woke nobody):
+#   [DOWNLOAD <SET>] DOWNLOAD COMPLETE|DOWNLOAD INCOMPLETE (<reason>); done <n> of <N> files, <b> of <B> bytes;
+#   moved <X> in this run; exit <code>; folder <DEST>; now carry out runs/download/handover-download.md
+# Each attempt is shown ("nudge: ...") and logged in <DEST>/nudges.tsv. A send that fails never stops the run or changes
+# its exit status; if no session took the line, it is printed for you to pass on.
+#
 # Usage:   tools/download_wrapper.sh [SET] [DEST] [status]
 #            SET   set1 (default) or set2: picks runs/download/files-<SET>.tsv
 #            DEST  the folder; default: downloads/download-<SET> in this repository (git-ignored); a relative DEST is
@@ -42,8 +50,11 @@
 #   PROJECT_DL_CAFFEINATE=0 do not run under caffeinate
 #   PROJECT_DL_PYTHON       the Python to use, default /usr/bin/python3 (fetch_dst.py needs only the standard library)
 #   PROJECT_DL_ROOT         on WSL, the Windows drive folder the default DEST goes under, default WSL_DL_ROOT (/mnt/d)
+#   PROJECT_DL_NUDGE        the sessions told when a run ends (comma-separated names), default "PROJECT executor,PROJECT
+#                           Committee"; none: no bridge line (the run then prints "nudge: off")
+#   PROJECT_DL_SEND         another bridge script for that line, for tests (default ~/.claude/agy-bridge/send_to_tty.sh)
 #
-# Exit status (passed through from the Python script):
+# Exit status (passed through from the Python script; the bridge line never changes it):
 #   0 all files done (or a stop that was asked for); 1 stopped: a 4xx answer from the server, the network seems down,
 #   or some files were given up (rerun resumes); 2 wrong usage or settings, or DEST holds something that is not this
 #   download's own files; 3 not enough free disk space for the next file (its size plus 2 GiB), or another download
@@ -58,6 +69,9 @@ file_lines=${PROJECT_DL_FILE_LINES:-8}
 dry_run=${PROJECT_DL_DRY_RUN:-0}
 caffeinate_on=${PROJECT_DL_CAFFEINATE:-1}
 py=${PROJECT_DL_PYTHON:-/usr/bin/python3}                 # PROJECT (e7: $HOME/system-env/e7/bin/python)
+nudge=${PROJECT_DL_NUDGE:-PROJECT executor,PROJECT Committee}   # PROJECT: who is told when a run ends (e7's pipeline: "e7 executor,e7 Committee")
+send=${PROJECT_DL_SEND:-}
+[ "$nudge" != none ] || nudge=
 
 die() { echo "ERROR: $*" >&2; exit 2; }
 usage() { echo "usage: $0 [set1|set2] [DEST] [status]   (default: set1 into <repository>/downloads/download-set1; on WSL <WSL_DL_ROOT>/<repository name>/downloads/download-set1)" >&2; exit 2; }
@@ -128,7 +142,10 @@ if [ "$dry_run" = 1 ]; then
 elif [ "$caffeinate_on" != 0 ] && command -v caffeinate >/dev/null 2>&1; then
     wrap=(caffeinate -i)                                  # no idle sleep while it runs; exit status passes through
 fi
+if [ -n "$send" ]; then
+    extra+=(--send "$send")
+fi
 echo "set $set_name: list $list, folder $dest, $workers file(s) at once, $split range(s) per file"
 exec ${wrap[@]+"${wrap[@]}"} "$py" -I tools/fetch_dst.py fetch "$list" "$dest" \
     --workers "$workers" --split "$split" --dashboard --report-seconds "$report_secs" --file-lines "$file_lines" \
-    --max-stalls "$max_attempts" ${extra[@]+"${extra[@]}"}
+    --max-stalls "$max_attempts" --nudge "$nudge" --nudge-name "$set_name" ${extra[@]+"${extra[@]}"}

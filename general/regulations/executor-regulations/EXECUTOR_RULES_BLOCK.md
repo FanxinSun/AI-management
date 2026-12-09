@@ -96,11 +96,16 @@ keystroke (§1).
     pipeline cross-ref 2026-11-27).** Whenever a task requires a user-run download script, you MUST copy and adapt
     `~/AI-management/general/templates/download-ui/fetch_dst.py` and `download_wrapper.sh` keeping the exact in-place
     dashboard UI (`\033[<n>A\033[J`), `<100`-col narrow layout, `status` mode, automatic default folder, HTTP Range
-    resume, verification, `caffeinate`-safe single-instance guard, and exit codes `0`/`1`/`2`/`3`, and end your
-    delivery message with the exact copy-paste runnable command (E14). Never improvise an ad-hoc downloader.
-    - When the downloaded dataset feeds downstream skimming/processing/validation, wire the unattended processing
-      stages and bridge wakeup per `general/guides/chunked-pipeline-workflow/CHUNKED_PIPELINE_GUIDE.md` rather than
-      stopping silently after `SHA256SUMS`.
+    resume, verification, `caffeinate`-safe single-instance guard, exit codes `0`/`1`/`2`/`3` and the bridge line at
+    the end of a run, and end your delivery message with the exact copy-paste runnable command (E14). Never improvise
+    an ad-hoc downloader.
+    - A download never ends silently (2026-12-09). When the downloaded dataset feeds downstream
+      skimming/processing/validation file by file on bounded disk, wire the unattended processing stages and bridge
+      wakeup per `general/guides/chunked-pipeline-workflow/CHUNKED_PIPELINE_GUIDE.md` (the split script of
+      `general/templates/chunked-pipeline/`) rather than stopping silently after `SHA256SUMS`. A separate download
+      whose data is kept for later jobs is `download_wrapper.sh` as copied: it sends `[DOWNLOAD <set>] …` to the
+      sessions in `PROJECT_DL_NUDGE` when a run ends. Name them and `HANDOVER`, and show the line in your captures
+      (`check_frame.py --complete` fails a wrapper's capture without it).
 19. **E19 · Thought-chain, approval provenance & numerical hygiene (A20a, B25–B28; §6; 2026-11-24; scope stated
     2026-11-25).** Ask approvals in plain text (never TUI picker dialogs; verify plain user provenance in transcript +
     `~/.claude/agy-bridge/send.log`); state every `--flag`, path, schema and exit code literally, and `.partial`
