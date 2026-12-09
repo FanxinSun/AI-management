@@ -34,9 +34,18 @@ CODEX_ROOT="${CODEX_HOME:-$HOME/.codex}"
 [ -f "$SECTION" ] || { echo "missing $SECTION" >&2; exit 1; }
 [ -f "$REMINDER" ] || { echo "missing $REMINDER" >&2; exit 1; }
 
+# The worker needs tomllib (Python 3.11 or later). macOS's /usr/bin/python3 is 3.9, so take the first python3 on
+# the PATH or of these names that has it (2026-12-09).
+PY=""
+for cand in python3 python3.14 python3.13 python3.12 python3.11 /opt/homebrew/bin/python3; do
+  command -v "$cand" >/dev/null 2>&1 || continue
+  if "$cand" -I -c 'import tomllib' >/dev/null 2>&1; then PY="$(command -v "$cand")"; break; fi
+done
+[ -n "$PY" ] || { echo "install-codex-obey-policy: needs python3 3.11 or later (tomllib); none found" >&2; exit 1; }
+
 # worker MODE ROOT SECTION_FILE REMINDER_FILE: MODE is check, apply or selftest.
 worker() {
-  python3 -I - "$@" <<'PY'
+  "$PY" -I - "$@" <<'PY'
 import ast, json, os, shutil, subprocess, sys, tempfile, tomllib
 
 BEGIN = "<!-- BEGIN codex-obey-the-user (AI-management/codex/rules/obey-the-user) -->"

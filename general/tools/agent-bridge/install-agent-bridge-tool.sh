@@ -108,14 +108,15 @@ agy_dlg="$(printf "Tool confirm\n%s\n> Allow once\nEnter to confirm · Esc to ca
 agy_scrolled="$(printf "Log output\n%s\n  ● [17:11:43] set -o pipefail; python3 run.py running\n%s\n? for shortcuts\n" "$R" "$R")"
 [ "$(printf "%s" "$agy_scrolled" | agy_prompt_state)" = "unknown" ] || exit 27
 
-# Concurrent lock serialization test on same fake TTY
+# Concurrent lock serialization test on same fake TTY. Wall-clock stamps: on macOS (Python 3.9) time.monotonic()
+# starts near 0 in every process, so it cannot order two processes (2026-12-09).
 LOCK_LOG="'"$tmp_home"'/lock_times.log"
 run_locked() {
   local id=$1
   acquire_tty_lock "pts/999"
-  python3 -c "import time; print(f\"START $id {time.monotonic():.6f}\")" >> "$LOCK_LOG"
+  python3 -c "import time; print(f\"START $id {time.time():.6f}\")" >> "$LOCK_LOG"
   sleep 0.35
-  python3 -c "import time; print(f\"END $id {time.monotonic():.6f}\")" >> "$LOCK_LOG"
+  python3 -c "import time; print(f\"END $id {time.time():.6f}\")" >> "$LOCK_LOG"
   release_tty_lock
 }
 run_locked w1 &
