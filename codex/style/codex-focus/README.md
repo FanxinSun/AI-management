@@ -38,11 +38,24 @@ For a non-default Codex home:
 CODEX_HOME=/path/to/.codex ./install-codex-style.sh
 ```
 
-The installer creates the theme directory when needed, installs the theme, and
-adds or replaces only the four recorded keys in the exact `[tui]` table. An
+The installer creates the theme directory and installs the bundled theme. It
+keeps an existing `tui.theme` selection. With no theme set, it defaults to
+`ansi` when launched from Apple Terminal on macOS earlier than 26, and
+`codex-focus` elsewhere. It updates the three other recorded keys in the
+`[tui]` table. An
 existing `config.toml` or theme is backed up with a dated `.bak-style-*` suffix
 before a changed file is replaced. Use `--dry-run` to validate the merge without
 touching the target Codex home. Restart Codex sessions after installation.
+
+## Gray replies in Apple Terminal
+
+If prose stays gray after inline code on an older Apple Terminal, run
+`/theme` in Codex and select `ansi`. This takes effect in the open session
+and saves the choice for future launches. Check a fresh reply containing inline
+code, since old scrollback can keep its original colors. This is the Codex
+workaround described in [issue #48438](https://github.com/openai/codex/issues/48438).
+The style installer only writes within the Codex home and does not edit the
+shared Terminal profile.
 
 ## Scope boundary
 

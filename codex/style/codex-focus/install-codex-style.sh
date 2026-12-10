@@ -12,7 +12,9 @@ usage() {
     cat <<'EOF'
 Usage: install-codex-style.sh [--dry-run]
 
-Install the Codex Focus theme and the recorded [tui] appearance settings.
+Install the bundled theme and the recorded [tui] appearance settings.
+Keep an existing theme selection. On Apple Terminal before macOS 26,
+default to ANSI for new configurations.
 CODEX_HOME may point at a non-default Codex home.
 EOF
 }
@@ -66,19 +68,34 @@ done
 
 "${PYTHON}" - "${CANDIDATE_CONFIG}" <<'PY'
 from pathlib import Path
+import os
+import platform
 import re
 import sys
 import tomllib
 
 path = Path(sys.argv[1])
+text = path.read_text(encoding="utf-8")
+try:
+    existing = tomllib.loads(text)
+except tomllib.TOMLDecodeError as exc:
+    raise SystemExit(f"refusing to edit invalid TOML: {exc}")
+
+theme = "codex-focus"
+if sys.platform == "darwin" and os.environ.get("TERM_PROGRAM") == "Apple_Terminal":
+    macos_major = platform.mac_ver()[0].partition(".")[0]
+    if macos_major.isdecimal() and int(macos_major) < 26:
+        theme = "ansi"
+
 values = {
-    "theme": '"codex-focus"',
+    "theme": f'"{theme}"',
     "status_line": '["thread-title", "model-with-reasoning", "current-dir", "permissions", "approval-mode", "five-hour-limit", "weekly-limit"]',
     "status_line_use_colors": "true",
     "terminal_title": '["activity", "thread-title", "project-name"]',
 }
 
-text = path.read_text(encoding="utf-8")
+if "theme" in existing.get("tui", {}):
+    del values["theme"]
 lines = text.splitlines(keepends=True)
 start = next((i for i, line in enumerate(lines) if line.strip() == "[tui]"), None)
 
@@ -101,7 +118,7 @@ else:
     found = set()
     for i in range(start + 1, end):
         match = re.match(r"^\s*(theme|status_line|status_line_use_colors|terminal_title)\s*=", lines[i])
-        if match:
+        if match and match.group(1) in values:
             key = match.group(1)
             lines[i] = f"{key} = {values[key]}\n"
             found.add(key)
