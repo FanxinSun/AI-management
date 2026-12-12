@@ -19,8 +19,8 @@ Remote high-core, high-RAM CPU compute is configured on this machine via Google 
 - Always read `/home/rog/GCP_CPU_LOCAL_CONTROL.md` first for workflows and safety rules.
 - Account credentials/IDs for **both** active Google AI accounts (`200 USD` primary + `100 USD` secondary) are stored in `/home/rog/AI-management-private/general/guides/gcp-cpu-private/GCP_ACCOUNT_CREDENTIALS.md` (`restore-gcp-config.sh`).
 - **Dual-Account Probing:** Run `gcp-cpu-ctl probe [region]` (parallel compact CPU+GPU summary across all authenticated `gcloud` configs), `gcp-cpu-ctl status`, and `gcp-cpu-ctl quotas [region]` (`--config <name>` targets one config) alongside `colab-acct probe`/`lottery` and `chrome-ai-watch --all --once`.
-- **Hard Guardrails:**
-  - Never provision VMs (`gcp-cpu-ctl up` / `gcloud compute instances create`) or upload local files/code without explicit per-action user permission.
+- **Hard Guardrails (Zero-Spend Policy across Both Accounts):**
+  - Keep **both** Google AI accounts strictly free (`Free Trial` safety lock **ON**): **never** click Upgrade to paid Pay-As-You-Go, **never** provision VMs (`gcp-cpu-ctl up` / `gcloud compute instances create`) or upload local files/code without explicit per-action user permission, and **never** incur charges beyond free promotional credits.
   - Never upload `~/sPHENIX` or any collaboration-internal/protected data.
   - Never use Spot/Preemptible VMs when relying on promotional Cloud credits (`cloud.google.com/skus/exclusions` excludes Spot/Preemptible; prefer on-demand `C4D`).
   - Always `delete` (`gcp-cpu-ctl down <name>`) rather than merely `stop` VMs so persistent disks do not keep accruing charges.
