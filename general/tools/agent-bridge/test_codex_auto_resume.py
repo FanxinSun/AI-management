@@ -10,9 +10,13 @@ import datetime
 
 import codex_auto_resume as car
 
-# Tests must never see the real agy sessions of the machine they run on (cmd_check would message them).
+# Tests must never see the real agy sessions or live CLI/screens of the machine they run on.
 REAL_FIND_AGY_PROCESSES = car.find_agy_processes
+REAL_INSPECT_AGY_SCREEN = car.inspect_agy_screen_for_limits
+REAL_FETCH_AGY_USAGE = car.fetch_agy_usage
 car.find_agy_processes = lambda: []
+car.inspect_agy_screen_for_limits = lambda target: car.parse_agy_screen_output("")
+car.fetch_agy_usage = lambda: None
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
 
@@ -600,6 +604,290 @@ class TestAgyAutoResume(unittest.TestCase):
         self.assertEqual(calls[0][:2], ["/x/send_to_tty", "AI management"])
         self.assertIn("quota reset at 23:35", calls[0][2])
         self.assertIn("RESOURCE_EXHAUSTED", calls[0][2])
+
+    def test_parse_agy_screen_output(self):
+        halted = (
+            "> [from vessel-exec-4] report ready\n\n"
+            "⚠ Your AI credits balance is too low to continue.\n"
+            "Error ID: 5deaadfc-97c6-4b11-990c-b3a74d6fbce6-11657-2008\n\n"
+            "────────────────────────────────────────────────────────────\n"
+            ">\n"
+            "────────────────────────────────────────────────────────────\n"
+            "? for shortcuts          auto · Gemini 4 Carbon (High) · high    ● STOPPED     Zindi vessel Committee\n"
+        )
+        r = car.parse_agy_screen_output(halted)
+        self.assertTrue(r["halted"])
+        self.assertFalse(r["working"])
+        self.assertEqual(r["error_id"], "5deaadfc-97c6-4b11-990c-b3a74d6fbce6-11657-2008")
+        self.assertEqual(r["trajectory_id"], "5deaadfc-97c6-4b11-990c-b3a74d6fbce6")
+        self.assertEqual(r["error_step"], 11657)
+        self.assertEqual(r["model"], "Gemini 4 Carbon (High)")
+
+        # Quoted / discussed error in user prompt or assistant reply must NOT trigger
+        discussed = (
+            "> ⚠ Your AI credits balance is too low to continue.\n"
+            "  Error ID: 5deaadfc-97c6-4b11-990c-b3a74d6fbce6-11657-2008\n"
+            "  why cannot resume?\n\n"
+            "  Because codex_auto_resume.py only looked for Resets in.\n"
+            "────────────────────────────────────────────────────────────\n"
+            ">\n"
+            "────────────────────────────────────────────────────────────\n"
+            "? for shortcuts          auto · Orchestrator (Neon) · medium    ● STOPPED     AI management\n"
+        )
+        self.assertFalse(car.parse_agy_screen_output(discussed)["halted"])
+
+        # Indented continuation lines right before prompt must NOT trigger
+        indented_paste = (
+            "> look at this:\n"
+            "  ⚠ Your AI credits balance is too low to continue.\n"
+            "  Error ID: 5deaadfc-97c6-4b11-990c-b3a74d6fbce6-11657-2008\n"
+            "────────────────────────────────────────────────────────────\n"
+            ">\n"
+            "────────────────────────────────────────────────────────────\n"
+            "? for shortcuts          auto · Gemini 4 Hydrogen (High) · high    ● STOPPED     test\n"
+        )
+        self.assertFalse(car.parse_agy_screen_output(indented_paste)["halted"])
+
+        # WORKING session must NOT trigger
+        working = halted.replace("STOPPED", "WORKING")
+        rw = car.parse_agy_screen_output(working)
+        self.assertTrue(rw["working"])
+        self.assertFalse(rw["halted"])
+
+        # /usage overlay modal must NOT trigger
+        overlay = (
+            "GEMINI MODELS\n  Weekly Limit Remaining 0.00%\n"
+            "  ↑/↓ Scroll · esc Close\n"
+            "? for shortcuts          auto · Gemini 4 Hydrogen (High) · high    ● STOPPED     e1 executor\n"
+        )
+        self.assertFalse(car.parse_agy_screen_output(overlay)["halted"])
+
+    def _sample_usage(self, gem_wk=0.24, gem_wk_reset="2026-12-18T08:52:31Z", gem_5h=0.0, gem_5h_reset="2026-12-12T00:00:00Z", tp_wk=0.0, tp_wk_reset="2026-12-18T07:07:54Z"):
+        return {
+            "groups": [
+                {
+                    "name": "Gemini Models",
+                    "description": "Models within this group: Gemini 4 Neon, Gemini 4 Carbon, Gemini 4 Hydrogen, Orchestrator (Neon)",
+                    "buckets": [
+                        {"id": "gemini-weekly", "window": "weekly", "remaining_fraction": gem_wk, "reset_time": gem_wk_reset},
+                        {"id": "gemini-5h", "window": "5h", "remaining_fraction": gem_5h, "reset_time": gem_5h_reset},
+                    ],
+                },
+                {
+                    "name": "Claude and GPT models",
+                    "description": "Models within this group: Claude Opus 5.5, Claude Sonnet 5.5",
+                    "buckets": [
+                        {"id": "3p-weekly", "window": "weekly", "remaining_fraction": tp_wk, "reset_time": tp_wk_reset},
+                        {"id": "3p-5h", "window": "5h", "disabled": True, "remaining_fraction": 1},
+                    ],
+                },
+            ]
+        }
+
+    def test_resolve_agy_usage_reset_cases(self):
+        err_ts = car._parse_iso_ts("2026-12-11T22:51:35Z")  # 2026-12-12 06:51:35 CST
+        reset_5h = car._parse_iso_ts("2026-12-11T23:52:31Z")  # 2026-12-12 07:52:31 CST
+        next_5h = car._parse_iso_ts("2026-12-12T04:52:31Z")  # 2026-12-12 12:52:31 CST
+        weekly_3p = car._parse_iso_ts("2026-12-18T07:07:54Z")
+
+        # 1. Gemini 5h exhausted -> RATE_LIMITED until reset_5h
+        u_exhausted = self._sample_usage(gem_5h=0.0, gem_5h_reset="2026-12-11T23:52:31Z")
+        st, r_at, rem = car.resolve_agy_usage_reset(u_exhausted, "Gemini 4 Carbon (High)", err_ts, err_ts + 30)
+        self.assertEqual((st, r_at), ("RATE_LIMITED", reset_5h))
+        self.assertGreater(rem, 3000)
+
+        # 2. Server lag: past reset_5h + 15s, but remaining_fraction still 0.0 -> still RATE_LIMITED
+        st, r_at, rem = car.resolve_agy_usage_reset(u_exhausted, "Gemini 4 Carbon (High)", err_ts, reset_5h + 30, prev_waiting=reset_5h)
+        self.assertEqual((st, r_at, rem), ("RATE_LIMITED", reset_5h, 0))
+
+        # 3. Reset propagated (remaining_fraction > 0) after settle -> READY_TO_RESUME
+        u_refilled = self._sample_usage(gem_5h=1.0, gem_5h_reset="2026-12-12T04:52:31Z")
+        st, r_at, rem = car.resolve_agy_usage_reset(u_refilled, "Gemini 4 Carbon (High)", err_ts, reset_5h + 30, prev_waiting=reset_5h)
+        self.assertEqual((st, r_at, rem), ("READY_TO_RESUME", reset_5h, 0))
+
+        # 4. Missed pre-reset window (daemon starts at 08:08 CST after 07:52 reset, sibling spent 5%) -> READY_TO_RESUME
+        u_post = self._sample_usage(gem_5h=0.95, gem_5h_reset="2026-12-12T04:52:31Z")
+        st, r_at, rem = car.resolve_agy_usage_reset(u_post, "Gemini 4 Carbon (High)", err_ts, reset_5h + 900, prev_waiting=0)
+        self.assertEqual((st, r_at, rem), ("READY_TO_RESUME", next_5h - 5 * 3600, 0))
+
+        # 5. Near-empty 5h bucket (0.3% remaining, same window) -> wait for reset_5h
+        u_tiny = self._sample_usage(gem_5h=0.003, gem_5h_reset="2026-12-11T23:52:31Z")
+        st, r_at, rem = car.resolve_agy_usage_reset(u_tiny, "Gemini 4 Carbon (High)", err_ts, err_ts + 120)
+        self.assertEqual((st, r_at), ("RATE_LIMITED", reset_5h))
+
+        # 6. Claude weekly exhausted (3p-5h disabled) -> wait for weekly_3p
+        st, r_at, rem = car.resolve_agy_usage_reset(u_post, "Claude Opus 5.5", err_ts, err_ts + 60)
+        self.assertEqual((st, r_at), ("RATE_LIMITED", weekly_3p))
+
+        # 7. Usage unavailable -> LIMITED_NO_RESET
+        self.assertEqual(car.resolve_agy_usage_reset(None, "Gemini 4 Carbon (High)", err_ts, err_ts + 60), ("LIMITED_NO_RESET", 0, 0))
+
+    def test_credits_low_two_phase_auto_resume_via_usage_json(self):
+        err_dt = datetime.datetime(2026, 12, 12, 6, 51, 35)
+        err_ts = int(err_dt.timestamp())
+        reset_ts = err_ts + 3600
+        reset_iso = datetime.datetime.fromtimestamp(reset_ts, tz=datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        next_iso = datetime.datetime.fromtimestamp(reset_ts + 5 * 3600, tz=datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+        log_text = (
+            "I1212 06:45:38.911078 4284027 latency_breakdown.go:168] SEND_USER_CASCADE_MESSAGE_LATENCY latency breakdown: "
+            "map[cascade_id:7fe50ecd-3547-40ad-8013-27018f811182 trajectory_id:5deaadfc-97c6-4b11-990c-b3a74d6fbce6]\n"
+            "E1212 06:51:35.580070 4289344 errorreport.go:282] agent executor error: generating and executing: "
+            "transport error (ResourceExhausted, HTTP 429): Resource has been exhausted (e.g. check quota).: "
+            "RESOURCE_EXHAUSTED (code 429): Resource has been exhausted (e.g. check quota).\n"
+        )
+        screen_text = (
+            "⚠ Your AI credits balance is too low to continue.\n"
+            "Error ID: 5deaadfc-97c6-4b11-990c-b3a74d6fbce6-11657-2008\n"
+            "────────────────────────────────────────────────────────────\n"
+            ">\n"
+            "────────────────────────────────────────────────────────────\n"
+            "? for shortcuts          auto · Gemini 4 Carbon (High) · high    ● STOPPED     Zindi vessel Committee\n"
+        )
+
+        sent = []
+        with tempfile.TemporaryDirectory() as tmp:
+            agy_home = Path(tmp) / "agy"
+            (agy_home / "log").mkdir(parents=True)
+            log_path = agy_home / "log" / "cli-20261212_060000.log"
+            log_path.write_text(log_text)
+            saved = {k: getattr(car, k) for k in (
+                "STATE_FILE", "LOG_FILE", "AGY_HOME", "SEAT_LOCK_AGY_DIR",
+                "find_agy_processes", "get_session_records", "resume_agy_session",
+                "pid_alive", "inspect_agy_screen_for_limits", "fetch_agy_usage",
+            )}
+            car.STATE_FILE = Path(tmp) / "state.json"
+            car.LOG_FILE = Path(tmp) / "log.txt"
+            car.AGY_HOME = agy_home
+            car.SEAT_LOCK_AGY_DIR = Path(tmp) / "seat"
+            car.get_session_records = lambda: []
+            car.pid_alive = lambda pid: True
+            car.find_agy_processes = lambda: [{
+                "pid": 3752, "tty": "pts/13", "start": datetime.datetime(2026, 12, 12, 6, 0, 0),
+                "name": "vessel-committee", "target": "vessel-committee", "cmd_str": "agy",
+            }]
+            car.inspect_agy_screen_for_limits = lambda target: car.parse_agy_screen_output(screen_text)
+            car.resume_agy_session = lambda target, pid, r_at: sent.append((target, pid, r_at)) or True
+            real_time = car.time.time
+            try:
+                # Phase 1: exhausted before reset -> wait (exit 2)
+                car.fetch_agy_usage = lambda: self._sample_usage(gem_5h=0.0, gem_5h_reset=reset_iso)
+                car.time.time = lambda: err_ts + 30
+                self.assertEqual(car.cmd_check(), 2)
+                self.assertEqual(sent, [])
+
+                # Phase 2: past reset + 30s, but server still says 0.0 -> keep waiting
+                car.time.time = lambda: reset_ts + 30
+                self.assertEqual(car.cmd_check(), 2)
+                self.assertEqual(sent, [])
+
+                # Phase 3: quota refilled -> resumes once
+                car.fetch_agy_usage = lambda: self._sample_usage(gem_5h=1.0, gem_5h_reset=next_iso)
+                car.time.time = lambda: reset_ts + 45
+                self.assertEqual(car.cmd_check(), 0)
+                self.assertEqual(sent, [("vessel-committee", 3752, reset_ts)])
+
+                # Phase 4: screen still shows banner on next poll -> NO duplicate resume
+                car.time.time = lambda: reset_ts + 75
+                self.assertEqual(car.cmd_check(), 0)
+                self.assertEqual(len(sent), 1)
+            finally:
+                car.time.time = real_time
+                self._restore(saved)
+
+    def test_shared_log_isolates_halted_sibling_and_skips_stale_halt(self):
+        err_dt = datetime.datetime(2026, 12, 12, 6, 51, 35)
+        err_ts = int(err_dt.timestamp())
+        reset_ts = err_ts + 3600
+        next_iso = datetime.datetime.fromtimestamp(reset_ts + 5 * 3600, tz=datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        step_iso = datetime.datetime.fromtimestamp(err_ts - 4, tz=datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+        # Shared log: vessel-committee hit 429 at 06:51:35, THEN healthy sibling logged streamGenerateContent at 06:55:00
+        shared_log_text = (
+            "I1212 06:45:38.911078 1 latency_breakdown.go:168] SEND_USER_CASCADE_MESSAGE_LATENCY latency breakdown: "
+            "map[cascade_id:7fe50ecd-3547-40ad-8013-27018f811182 trajectory_id:5deaadfc-97c6-4b11-990c-b3a74d6fbce6]\n"
+            "E1212 06:51:35.580070 2 errorreport.go:282] agent executor error: RESOURCE_EXHAUSTED (code 429): Resource has been exhausted (e.g. check quota).\n"
+            "I1212 06:55:00.000000 3 http_helpers.go:817] URL: https://x/v1internal:streamGenerateContent?alt=sse\n"
+        )
+        halted_screen = (
+            "⚠ Your AI credits balance is too low to continue.\n"
+            "Error ID: 5deaadfc-97c6-4b11-990c-b3a74d6fbce6-11657-2008\n"
+            "────────────────────────────────────────────────────────────\n>\n"
+            "────────────────────────────────────────────────────────────\n"
+            "? for shortcuts          auto · Gemini 4 Carbon (High) · high    ● STOPPED     Zindi vessel Committee\n"
+        )
+        healthy_screen = (
+            "  Standing by idle.\n"
+            "────────────────────────────────────────────────────────────\n>\n"
+            "────────────────────────────────────────────────────────────\n"
+            "? for shortcuts          auto · Gemini 4 Hydrogen (High) · high    ● STOPPED     vessel-map-exec\n"
+        )
+
+        sent = []
+        with tempfile.TemporaryDirectory() as tmp:
+            agy_home = Path(tmp) / "agy"
+            (agy_home / "log").mkdir(parents=True)
+            (agy_home / "log" / "cli-20261206_152440.log").write_text(shared_log_text)
+            tdir = agy_home / "brain" / "7fe50ecd-3547-40ad-8013-27018f811182" / ".system_generated" / "logs"
+            tdir.mkdir(parents=True)
+            (tdir / "transcript.jsonl").write_text(json.dumps({"step_index": 11656, "created_at": step_iso}) + "\n")
+
+            saved = {k: getattr(car, k) for k in (
+                "STATE_FILE", "LOG_FILE", "AGY_HOME", "SEAT_LOCK_AGY_DIR",
+                "find_agy_processes", "get_session_records", "resume_agy_session",
+                "pid_alive", "inspect_agy_screen_for_limits", "fetch_agy_usage",
+            )}
+            car.STATE_FILE = Path(tmp) / "state.json"
+            car.LOG_FILE = Path(tmp) / "log.txt"
+            car.AGY_HOME = agy_home
+            car.SEAT_LOCK_AGY_DIR = Path(tmp) / "seat"
+            car.get_session_records = lambda: []
+            car.pid_alive = lambda pid: True
+            start_dt = datetime.datetime(2026, 12, 6, 15, 24, 40)
+            car.find_agy_processes = lambda: [
+                {"pid": 3674, "tty": "pts/11", "start": start_dt, "name": "vessel-map-exec", "target": "vessel-map-exec", "cmd_str": "agy"},
+                {"pid": 3752, "tty": "pts/13", "start": start_dt, "name": "vessel-committee", "target": "vessel-committee", "cmd_str": "agy"},
+            ]
+            car.inspect_agy_screen_for_limits = lambda target: car.parse_agy_screen_output(
+                halted_screen if target == "vessel-committee" else healthy_screen
+            )
+            car.fetch_agy_usage = lambda: self._sample_usage(gem_5h=0.95, gem_5h_reset=next_iso)
+            car.resume_agy_session = lambda target, pid, r_at: sent.append((target, pid, r_at)) or True
+            real_time = car.time.time
+            try:
+                # 1. After 5h reset (08:08 CST): ONLY vessel-committee is resumed; vessel-map-exec stays OK
+                car.time.time = lambda: reset_ts + 900
+                self.assertEqual(car.cmd_check(), 0)
+                self.assertEqual([(t, p) for t, p, _ in sent], [("vessel-committee", 3752)])
+
+                # 2. If halt is > 12h old (e.g. 72h later, untracked): ignored cleanly
+                car.STATE_FILE.unlink(missing_ok=True)
+                sent.clear()
+                car.time.time = lambda: err_ts + 72 * 3600
+                self.assertEqual(car.cmd_check(), 0)
+                self.assertEqual(sent, [])
+            finally:
+                car.time.time = real_time
+                self._restore(saved)
+
+    def test_agy_log_for_proc_reads_proc_fd(self):
+        if not Path(f"/proc/{car.os.getpid()}/fd").is_dir():
+            self.skipTest("/proc/<pid>/fd not available on this OS")
+        orig = car.AGY_HOME
+        with tempfile.TemporaryDirectory() as tmp:
+            car.AGY_HOME = Path(tmp)
+            log_dir = Path(tmp) / "log"
+            log_dir.mkdir()
+            decoy = log_dir / "cli-20261206_152438.log"
+            real = log_dir / "cli-20261206_152440.log"
+            decoy.write_text("")
+            real.write_text("")
+            try:
+                with open(real, "r"):
+                    got = car.agy_log_for_proc(car.os.getpid(), datetime.datetime(2026, 12, 6, 15, 24, 38))
+                    self.assertEqual(got.resolve(), real.resolve())
+            finally:
+                car.AGY_HOME = orig
 
 
 if __name__ == "__main__":

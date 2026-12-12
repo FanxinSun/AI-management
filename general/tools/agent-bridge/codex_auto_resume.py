@@ -41,6 +41,7 @@ from pathlib import Path
 BRIDGE_DIR = Path(os.environ.get("BRIDGE_DIR", Path.home() / ".claude" / "agy-bridge"))
 CODEX_HOME = Path(os.environ.get("CODEX_HOME", Path.home() / ".codex"))
 AGY_HOME = Path(os.environ.get("AGY_HOME", Path.home() / ".gemini" / "antigravity-cli"))
+SEAT_LOCK_AGY_DIR = Path(os.environ.get("SEAT_LOCK_AGY_DIR", Path.home() / ".ai-management" / "seat-lock" / "agy"))
 STATE_FILE = BRIDGE_DIR / "codex_resume_state.json"
 LOG_FILE = BRIDGE_DIR / "codex_resume.log"
 
@@ -54,6 +55,12 @@ SEND_TO_TTY_CANDIDATES = [
     Path.home() / "AI-management" / "general" / "tools" / "agent-bridge" / "send_to_tty.sh",
 ]
 
+AGY_BIN_CANDIDATES = [
+    Path.home() / ".local" / "bin" / "agy",
+    Path("/usr/local/bin/agy"),
+    Path("/opt/homebrew/bin/agy"),
+]
+
 
 def find_send_to_tty():
     which = shutil.which("send_to_tty")
@@ -63,6 +70,16 @@ def find_send_to_tty():
         if candidate.exists() and os.access(candidate, os.X_OK):
             return str(candidate)
     return "send_to_tty"
+
+
+def find_agy_bin() -> str | None:
+    which = shutil.which("agy")
+    if which:
+        return which
+    for candidate in AGY_BIN_CANDIDATES:
+        if candidate.exists() and os.access(candidate, os.X_OK):
+            return str(candidate)
+    return None
 
 
 def log_event(message: str):
@@ -525,14 +542,26 @@ def parse_go_duration(text: str) -> int:
 
 _GLOG_PREFIX = re.compile(r"^[IWEF](\d\d)(\d\d) (\d\d):(\d\d):(\d\d)")
 _AGY_LOG_NAME = re.compile(r"cli-(\d{4})(\d\d)(\d\d)_(\d\d)(\d\d)(\d\d)\.log$")
+_AGY_ERROR_ID_RE = re.compile(r"^Error ID:\s*([0-9a-fA-F-]{36})-(\d+)-(\d+)\s*$")
+_AGY_BANNER_RE = re.compile(
+    r"^(?:[⚠!]\s*)?(?:"
+    r"Your AI credits balance is too low to continue\.?"
+    r"|Third-party quota reached.*"
+    r"|Quota exceeded.*"
+    r"|.*RESOURCE_EXHAUSTED.*"
+    r")\s*$",
+    re.IGNORECASE,
+)
+_AGY_QUOTED_PREFIX_RE = re.compile(r"^\s*(?:[>•●\-\*`'\"|│#]|Error ID:)")
+_AGY_RULE_RE = re.compile(r"^\s*[─━\-]{10,}\s*$")
+_AGY_CASCADE_TRAJ_RE = re.compile(r"cascade_id:([0-9a-fA-F-]{36})\b.*\btrajectory_id:([0-9a-fA-F-]{36})\b")
+_AGY_EFFORT_SUFFIX_RE = re.compile(r"\s*\((?:none|low|medium|high|xhigh|max)\)\s*$", re.IGNORECASE)
 
 
-def parse_agy_log(path) -> dict | None:
-    """Reads one agy process's log. Returns the open quota halt, or None when there is none.
+def parse_agy_log_details(path) -> dict | None:
+    """Reads one agy log file and returns both open-halt state and per-trajectory metadata.
 
-    A halt is a RESOURCE_EXHAUSTED error with no later user input (`HandleUserInput called`) and no later model
-    call (`streamGenerateContent`): after that the session is alive again. Lines of one event (two within 2 s)
-    count once. Returns {"error_ts", "resets_at" (0 when the message gives none), "message", "conversation"}.
+    Returns None if the filename does not match cli-YYYYMMDD_HHMMSS.log or does not exist.
     """
     path = Path(path)
     m = _AGY_LOG_NAME.search(path.name)
@@ -541,6 +570,12 @@ def parse_agy_log(path) -> dict | None:
     file_year, file_month = int(m.group(1)), int(m.group(2))
     halt = None
     conversation = ""
+    last_error_ts = 0
+    last_error_resets_at = 0
+    last_error_msg = ""
+    error_timestamps: list[int] = []
+    traj_to_conv: dict[str, str] = {}
+    traj_last_ts: dict[str, int] = {}
     try:
         with open(path, "r", errors="ignore") as f:
             for line in f:
@@ -557,20 +592,52 @@ def parse_agy_log(path) -> dict | None:
                     c = re.search(r"Forwarding user message to conversation (\S+)", line)
                     if c:
                         conversation = c.group(1)
-                if "RESOURCE_EXHAUSTED" in line:
+                if "trajectory_id:" in line:
+                    ct = _AGY_CASCADE_TRAJ_RE.search(line)
+                    if ct:
+                        cid, tid = ct.group(1), ct.group(2)
+                        traj_to_conv[tid] = cid
+                        traj_last_ts[tid] = ts
+                if "RESOURCE_EXHAUSTED" in line or "Your AI credits balance is too low" in line:
                     if halt is not None and ts - halt["error_ts"] <= 2:
                         continue
                     msg = line.split("] ", 1)[-1].strip()[:200]
                     d = re.search(r"Resets in ([0-9hms.]+)", line)
                     secs = parse_go_duration(d.group(1)) if d else 0
-                    halt = {"error_ts": ts, "resets_at": ts + secs if secs else 0, "message": msg}
+                    resets_at = ts + secs if secs else 0
+                    halt = {"error_ts": ts, "resets_at": resets_at, "message": msg}
+                    if not error_timestamps or ts - error_timestamps[-1] > 2:
+                        error_timestamps.append(ts)
+                    last_error_ts = ts
+                    last_error_resets_at = resets_at
+                    last_error_msg = msg
                 elif "HandleUserInput called" in line or "streamGenerateContent" in line:
                     halt = None
     except Exception:
         return None
     if halt is not None:
         halt["conversation"] = conversation
-    return halt
+    return {
+        "open_halt": halt,
+        "last_error_ts": last_error_ts,
+        "last_error_resets_at": last_error_resets_at,
+        "last_error_msg": last_error_msg,
+        "error_timestamps": error_timestamps,
+        "traj_to_conv": traj_to_conv,
+        "traj_last_ts": traj_last_ts,
+        "conversation": conversation,
+    }
+
+
+def parse_agy_log(path) -> dict | None:
+    """Reads one agy process's log. Returns the open quota halt, or None when there is none.
+
+    A halt is a RESOURCE_EXHAUSTED error with no later user input (`HandleUserInput called`) and no later model
+    call (`streamGenerateContent`): after that the session is alive again. Lines of one event (two within 2 s)
+    count once. Returns {"error_ts", "resets_at" (0 when the message gives none), "message", "conversation"}.
+    """
+    details = parse_agy_log_details(path)
+    return details["open_halt"] if details else None
 
 
 def find_agy_processes() -> list:
@@ -616,29 +683,519 @@ def agy_log_for_start(start: datetime.datetime):
     return None
 
 
-def get_agy_records(now: float | None = None) -> list:
+def agy_log_for_proc(pid: int, start: datetime.datetime):
+    """Resolves the exact cli-*.log open in /proc/<pid>/fd on Linux, falling back to start-time lookup."""
+    fd_dir = Path(f"/proc/{pid}/fd")
+    if fd_dir.is_dir():
+        try:
+            expected_dir = (AGY_HOME / "log").resolve()
+        except Exception:
+            expected_dir = AGY_HOME / "log"
+        try:
+            for entry in fd_dir.iterdir():
+                try:
+                    target = os.readlink(entry)
+                except OSError:
+                    continue
+                if not _AGY_LOG_NAME.search(os.path.basename(target)):
+                    continue
+                p = Path(target)
+                try:
+                    if p.parent.resolve() == expected_dir and p.exists():
+                        return p
+                except OSError:
+                    continue
+        except OSError:
+            pass
+    return agy_log_for_start(start)
+
+
+def _read_agy_transcript_tail(conversation_id: str) -> tuple[int, int]:
+    """Reads the last step_index and created_at epoch from an agy transcript.jsonl. Returns (-1, 0) if missing."""
+    if not conversation_id:
+        return -1, 0
+    tpath = AGY_HOME / "brain" / conversation_id / ".system_generated" / "logs" / "transcript.jsonl"
+    if not tpath.exists():
+        return -1, 0
+    try:
+        size = tpath.stat().st_size
+        with open(tpath, "rb") as f:
+            if size > 16384:
+                f.seek(size - 16384)
+            chunk = f.read().decode("utf-8", errors="ignore")
+        for line in reversed(chunk.splitlines()):
+            line = line.strip()
+            if not line or not line.startswith("{"):
+                continue
+            try:
+                obj = json.loads(line)
+            except Exception:
+                continue
+            step = obj.get("step_index")
+            ts = _parse_iso_ts(obj.get("created_at"))
+            if isinstance(step, int):
+                return step, ts
+    except Exception:
+        pass
+    return -1, 0
+
+
+def get_agy_model_for_proc(pid: int, cmd_str: str = "", screen_model: str = "") -> str:
+    """Returns the active agy model label from seat-lock statusline cache, screen footer, or --model arg."""
+    sf = SEAT_LOCK_AGY_DIR / f"{pid}.json"
+    if sf.exists():
+        try:
+            data = json.loads(sf.read_text(encoding="utf-8", errors="ignore"))
+            model = str(data.get("model") or "").strip()
+            if model:
+                return model
+        except Exception:
+            pass
+    if screen_model:
+        return screen_model.strip()
+    if cmd_str:
+        m = re.search(r"--model(?:=|\s+)(\S+)", cmd_str)
+        if m:
+            return m.group(1).strip()
+    return ""
+
+
+def parse_agy_screen_output(output: str) -> dict:
+    """Parses `send_to_tty --read` text for an agy TUI session."""
+    res = {
+        "readable": bool(output and output.strip()),
+        "working": False,
+        "halted": False,
+        "error_id": "",
+        "trajectory_id": "",
+        "error_step": 0,
+        "resets_in": 0,
+        "model": "",
+        "message": "",
+    }
+    if not res["readable"]:
+        return res
+
+    lines = [ln.rstrip() for ln in output.splitlines()]
+    non_empty = [(i, ln) for i, ln in enumerate(lines) if ln.strip()]
+    if not non_empty:
+        return res
+
+    # Inspect footer (? for shortcuts ... auto · <Model> · <effort> ... STOPPED|WORKING)
+    footer_idx = len(lines)
+    for idx, ln in reversed(non_empty[-5:]):
+        if "? for shortcuts" in ln or "STOPPED" in ln or "WORKING" in ln:
+            if "WORKING" in ln:
+                res["working"] = True
+            fm = re.search(r"(?:auto|accept-edits|plan)\s+·\s+([^·]+?)(?:\s+·|\s{2,}|$)", ln, re.IGNORECASE)
+            if fm:
+                res["model"] = fm.group(1).strip()
+            if "? for shortcuts" in ln:
+                footer_idx = idx
+                break
+
+    # If an interactive modal/overlay (e.g. /usage with "esc Close") is open, we cannot inspect the conversation tail.
+    tail_above_footer = [ln for idx, ln in non_empty if idx < footer_idx][-4:]
+    if any("esc Close" in ln or "Enter to confirm" in ln for ln in tail_above_footer):
+        return res
+
+    # Strip the live input box (bottom horizontal rules surrounding the `>` prompt)
+    body_end = footer_idx
+    rule_indices = [idx for idx, ln in non_empty if idx < footer_idx and _AGY_RULE_RE.match(ln)]
+    if rule_indices:
+        # Walk up across the input box (normally two rules enclosing `> ...`, or task tray + input box)
+        bottom_rule = rule_indices[-1]
+        if len(rule_indices) >= 2:
+            prev_rule = rule_indices[-2]
+            between = [ln.strip() for i, ln in non_empty if prev_rule < i < bottom_rule]
+            if any(b.startswith(">") for b in between):
+                body_end = prev_rule
+            elif len(rule_indices) >= 3:
+                prev2_rule = rule_indices[-3]
+                between2 = [ln.strip() for i, ln in non_empty if prev2_rule < i < prev_rule]
+                if any(b.startswith(">") for b in between2):
+                    body_end = prev2_rule
+                else:
+                    body_end = bottom_rule
+            else:
+                body_end = bottom_rule
+        else:
+            body_end = bottom_rule
+
+    if res["working"]:
+        return res
+
+    body_lines = [ln for idx, ln in non_empty if idx < body_end]
+    if not body_lines:
+        return res
+
+    tail = body_lines[-3:]
+    banner_line = ""
+    last_line = tail[-1]
+    em = _AGY_ERROR_ID_RE.match(last_line)
+    if em:
+        res["error_id"] = f"{em.group(1)}-{em.group(2)}-{em.group(3)}"
+        res["trajectory_id"] = em.group(1)
+        res["error_step"] = int(em.group(2))
+        if len(tail) >= 2 and not _AGY_QUOTED_PREFIX_RE.match(tail[-2]) and _AGY_BANNER_RE.match(tail[-2]):
+            banner_line = tail[-2].strip()
+    elif not _AGY_QUOTED_PREFIX_RE.match(last_line) and _AGY_BANNER_RE.match(last_line):
+        banner_line = last_line.strip()
+
+    if banner_line:
+        res["halted"] = True
+        res["message"] = banner_line[:200]
+        dm = re.search(r"Resets in ([0-9hms.]+)", banner_line)
+        if dm:
+            res["resets_in"] = parse_go_duration(dm.group(1))
+    return res
+
+
+def inspect_agy_screen_for_limits(target: str) -> dict:
+    """Reads an agy session's live screen via send_to_tty --read and checks for a trailing quota halt."""
+    send_cmd = find_send_to_tty()
+    try:
+        proc = subprocess.run(
+            [send_cmd, "--read", target],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=10,
+        )
+        if proc.returncode != 0:
+            return parse_agy_screen_output("")
+        return parse_agy_screen_output(proc.stdout)
+    except Exception:
+        return parse_agy_screen_output("")
+
+
+def fetch_agy_usage() -> dict | None:
+    """Runs `agy usage --json` once and returns its command.data dict, or None on error."""
+    agy_bin = find_agy_bin()
+    if not agy_bin:
+        return None
+    try:
+        proc = subprocess.run(
+            [agy_bin, "usage", "--json"],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=15,
+        )
+        if proc.returncode != 0 or not proc.stdout:
+            return None
+        payload = json.loads(proc.stdout)
+        cmd = payload.get("command") or {}
+        data = cmd.get("data")
+        if isinstance(data, dict) and isinstance(data.get("groups"), list):
+            return data
+    except Exception:
+        return None
+    return None
+
+
+def _norm_model_name(name: str) -> str:
+    s = _AGY_EFFORT_SUFFIX_RE.sub("", name or "").strip().lower()
+    s = re.sub(r"[-_]+", " ", s)
+    s = re.sub(r"\s+", " ", s)
+    return s
+
+
+def match_agy_usage_group(usage: dict | None, model: str) -> dict | None:
+    """Maps an agy model name (e.g. 'Gemini 4 Carbon (High)') to its group in `agy usage --json`."""
+    if not isinstance(usage, dict):
+        return None
+    groups = usage.get("groups") or []
+    if not groups:
+        return None
+
+    norm = _norm_model_name(model)
+    if norm:
+        # 1. Exact/substring match against the group's listed models
+        for g in groups:
+            desc = str(g.get("description") or "")
+            if ":" in desc:
+                listed = desc.split(":", 1)[1]
+                for item in listed.split(","):
+                    ni = _norm_model_name(item)
+                    if ni and (ni == norm or ni in norm or norm in ni):
+                        return g
+        # 2. Family keyword fallback
+        is_3p = bool(re.search(r"\b(?:claude|opus|sonnet|haiku|gpt|o1|o3|o4|3p)\b", norm))
+        is_gemini = bool(re.search(r"\b(?:gemini|orchestrator|hydrogen|neon|carbon|argon)\b", norm))
+        for g in groups:
+            gname = str(g.get("name") or "").lower()
+            bucket_ids = " ".join(str(b.get("id") or "").lower() for b in (g.get("buckets") or []))
+            if is_3p and ("claude" in gname or "gpt" in gname or "3p" in bucket_ids):
+                return g
+            if is_gemini and ("gemini" in gname or "gemini" in bucket_ids):
+                return g
+
+    # 3. If model is unknown, only auto-select when exactly one group is currently exhausted
+    exhausted = []
+    for g in groups:
+        for b in g.get("buckets") or []:
+            if not b.get("disabled") and float(b.get("remaining_fraction", 1.0)) <= 0.0:
+                exhausted.append(g)
+                break
+    if len(exhausted) == 1:
+        return exhausted[0]
+    return None
+
+
+def resolve_agy_usage_reset(
+    usage: dict | None,
+    model: str,
+    error_ts: int,
+    now: float,
+    prev_waiting: int = 0,
+) -> tuple[str, int, int]:
+    """Determines (status, resets_at, seconds_remaining) for an agy halt using `agy usage --json`.
+
+    Handles both 5-hour and weekly buckets, including halts where `agy` logged HTTP 429
+    RESOURCE_EXHAUSTED ("Your AI credits balance is too low to continue.") without `Resets in`.
+    """
+    group = match_agy_usage_group(usage, model)
+    if not group:
+        return "LIMITED_NO_RESET", 0, 0
+
+    weekly = None
+    fiveh = None
+    for b in group.get("buckets") or []:
+        w = str(b.get("window") or "").lower()
+        if w == "weekly":
+            weekly = b
+        elif w == "5h":
+            fiveh = b
+
+    weekly_rem = float(weekly.get("remaining_fraction", 1.0)) if weekly else 1.0
+    weekly_reset = _parse_iso_ts(weekly.get("reset_time")) if weekly else 0
+    fiveh_disabled = bool(fiveh.get("disabled")) if fiveh else False
+    fiveh_rem = float(fiveh.get("remaining_fraction", 1.0)) if (fiveh and not fiveh_disabled) else 1.0
+    fiveh_reset = _parse_iso_ts(fiveh.get("reset_time")) if (fiveh and not fiveh_disabled) else 0
+
+    # 1. Weekly quota exhausted -> blocked until weekly reset
+    if weekly and not weekly.get("disabled") and weekly_rem <= 0.0:
+        if weekly_reset > 0:
+            return "RATE_LIMITED", weekly_reset, max(0, int(weekly_reset - now))
+        return "LIMITED_NO_RESET", 0, 0
+
+    # 2. 5-hour quota exhausted -> blocked until 5h reset
+    if fiveh and not fiveh_disabled and fiveh_rem <= 0.0:
+        if fiveh_reset > 0:
+            return "RATE_LIMITED", fiveh_reset, max(0, int(fiveh_reset - now))
+        return "LIMITED_NO_RESET", 0, 0
+
+    # 3. Both weekly and 5h buckets currently report remaining_fraction > 0
+    if prev_waiting > 0:
+        if now < prev_waiting + RESET_SETTLE:
+            return "RATE_LIMITED", prev_waiting, max(0, int(prev_waiting - now))
+        # Guard against server clock skew where the same near-empty 5h window hasn't rolled over yet
+        if fiveh_reset and fiveh_reset == prev_waiting and fiveh_rem < 0.05:
+            return "RATE_LIMITED", prev_waiting, 0
+        return "READY_TO_RESUME", prev_waiting, 0
+
+    # Missed the pre-reset window (e.g. daemon started/woke after reset): check if 5h window rolled over after error_ts
+    if fiveh_reset > 0:
+        window_start = fiveh_reset - 5 * 3600
+        if window_start > error_ts - 60:
+            if now < window_start + RESET_SETTLE:
+                return "RATE_LIMITED", window_start, max(0, int(window_start - now))
+            return "READY_TO_RESUME", window_start, 0
+        # Still inside the same 5h window where the halt happened (e.g., <1% left, too small for prompt, or cache lag)
+        if fiveh_rem < 0.999 and fiveh_reset > now:
+            return "RATE_LIMITED", fiveh_reset, max(0, int(fiveh_reset - now))
+
+    # Fresh 100% full window with no active reset_time yet (no call made since reset)
+    if fiveh_rem >= 0.999 and now - error_ts >= 60:
+        return "READY_TO_RESUME", int(now - RESET_SETTLE), 0
+
+    return "LIMITED_NO_RESET", 0, 0
+
+
+def _nearest_error_ts(error_timestamps: list[int], anchor_ts: int, fallback_ts: int) -> int:
+    if anchor_ts and error_timestamps:
+        best = 0
+        best_dist = 10**9
+        for ts in error_timestamps:
+            if -10 <= ts - anchor_ts <= 600:
+                dist = abs(ts - anchor_ts)
+                if dist < best_dist:
+                    best = ts
+                    best_dist = dist
+        if best:
+            return best
+    return anchor_ts or fallback_ts
+
+
+def _find_prev_agy_state(state: dict, pid: int, halt_key: str) -> dict:
+    if not state:
+        return {}
+    if halt_key in state:
+        return state[halt_key] or {}
+    for k, v in state.items():
+        if k.startswith(f"agy:{pid}:") and isinstance(v, dict) and v.get("waiting_for_reset"):
+            return v
+    return {}
+
+
+def get_agy_records(now: float | None = None, state: dict | None = None) -> list:
     now = time.time() if now is None else now
+    state = state or {}
+    procs = find_agy_processes()
+
+    # Resolve open logs for every live agy process first so we know which logs are shared across PIDs.
+    proc_logs = []
+    log_counts: dict[Path, int] = {}
+    for p in procs:
+        log = agy_log_for_proc(p["pid"], p["start"])
+        proc_logs.append((p, log))
+        if log is not None:
+            log_counts[log] = log_counts.get(log, 0) + 1
+
+    log_details_cache: dict[Path, dict | None] = {}
+    usage_fetched = False
+    usage_data = None
+
+    def get_usage():
+        nonlocal usage_fetched, usage_data
+        if not usage_fetched:
+            usage_data = fetch_agy_usage()
+            usage_fetched = True
+        return usage_data
+
     records = []
-    for p in find_agy_processes():
-        log = agy_log_for_start(p["start"])
+    for p, log in proc_logs:
+        pid = p["pid"]
         rec = {
-            "pid": p["pid"], "tty": p["tty"], "target": p["target"], "log": str(log) if log else "",
-            "status": "OK", "error_ts": 0, "resets_at": 0, "seconds_remaining": 0, "conversation": "",
+            "pid": pid, "tty": p["tty"], "target": p["target"], "log": str(log) if log else "",
+            "status": "OK", "error_ts": 0, "resets_at": 0, "seconds_remaining": 0,
+            "conversation": "", "error_id": "", "state_key": "",
         }
         if log is None:
             rec["status"] = "NO_LOG"
             records.append(rec)
             continue
-        halt = parse_agy_log(log)
-        if halt and now - halt["error_ts"] <= AGY_MAX_HALT_AGE:
-            rec.update(error_ts=halt["error_ts"], resets_at=halt["resets_at"], conversation=halt["conversation"])
-            if not halt["resets_at"]:
-                rec["status"] = "LIMITED_NO_RESET"
-            elif now < halt["resets_at"] + RESET_SETTLE:
+
+        if log not in log_details_cache:
+            log_details_cache[log] = parse_agy_log_details(log)
+        details = log_details_cache[log]
+        if not details:
+            records.append(rec)
+            continue
+
+        shared_log = log_counts.get(log, 0) > 1
+        open_halt = details["open_halt"]
+        last_error_ts = details["last_error_ts"]
+        has_tracked_wait = any(
+            k.startswith(f"agy:{pid}:") and isinstance(v, dict) and v.get("waiting_for_reset")
+            for k, v in state.items()
+        )
+
+        # Only spend a screen read when this process's log has a recent quota error or an active tracked wait.
+        recent_log_err = bool(last_error_ts and (now - last_error_ts <= AGY_MAX_HALT_AGE))
+        should_read_screen = bool(
+            (open_halt and (not shared_log) and (now - open_halt["error_ts"] <= AGY_MAX_HALT_AGE or has_tracked_wait))
+            or (shared_log and (recent_log_err or has_tracked_wait))
+            or has_tracked_wait
+        )
+        screen = inspect_agy_screen_for_limits(p["target"]) if should_read_screen else {
+            "readable": False, "working": False, "halted": False,
+            "error_id": "", "trajectory_id": "", "error_step": 0, "resets_in": 0, "model": "", "message": "",
+        }
+
+        halt_error_ts = 0
+        halt_resets_at = 0
+        halt_conv = ""
+        halt_error_id = screen["error_id"]
+
+        if shared_log:
+            # Shared log across multiple agy PIDs: require live screen confirmation so healthy siblings are untouched.
+            if screen["halted"]:
+                tid = screen["trajectory_id"]
+                halt_conv = details["traj_to_conv"].get(tid, "") if tid else ""
+                last_step, last_ts = _read_agy_transcript_tail(halt_conv) if halt_conv else (-1, 0)
+                if screen["error_step"] > 0 and last_step > screen["error_step"]:
+                    # Conversation already progressed past this error step.
+                    records.append(rec)
+                    continue
+                anchor_ts = last_ts or (details["traj_last_ts"].get(tid, 0) if tid else 0)
+                halt_error_ts = _nearest_error_ts(details["error_timestamps"], anchor_ts, last_error_ts)
+                if screen["resets_in"] > 0 and halt_error_ts:
+                    halt_resets_at = halt_error_ts + screen["resets_in"]
+            elif has_tracked_wait and not screen["working"]:
+                # Preserve an already-tracked wait if an overlay (e.g. /usage) temporarily hides the banner,
+                # unless the conversation transcript progressed past the halted step.
+                prev = _find_prev_agy_state(state, pid, "")
+                prev_conv = prev.get("conversation") or ""
+                prev_step = int(prev.get("error_step") or 0)
+                last_step, _ = _read_agy_transcript_tail(prev_conv) if prev_conv else (-1, 0)
+                if not (prev_step > 0 and last_step > prev_step):
+                    halt_error_ts = int(prev.get("error_ts") or last_error_ts or 0)
+                    halt_conv = prev_conv
+                    halt_error_id = prev.get("error_id") or ""
+        else:
+            # Dedicated log for this PID
+            if open_halt and not screen["working"]:
+                halt_error_ts = open_halt["error_ts"]
+                halt_resets_at = open_halt["resets_at"]
+                halt_conv = open_halt["conversation"]
+                if not halt_resets_at and screen["resets_in"] > 0:
+                    halt_resets_at = halt_error_ts + screen["resets_in"]
+            elif screen["halted"]:
+                tid = screen["trajectory_id"]
+                halt_conv = details["traj_to_conv"].get(tid, "") or details["conversation"]
+                last_step, last_ts = _read_agy_transcript_tail(halt_conv) if halt_conv else (-1, 0)
+                if screen["error_step"] > 0 and last_step > screen["error_step"]:
+                    records.append(rec)
+                    continue
+                anchor_ts = last_ts or (details["traj_last_ts"].get(tid, 0) if tid else 0)
+                halt_error_ts = _nearest_error_ts(details["error_timestamps"], anchor_ts, last_error_ts)
+                if screen["resets_in"] > 0 and halt_error_ts:
+                    halt_resets_at = halt_error_ts + screen["resets_in"]
+
+        if not halt_error_ts:
+            records.append(rec)
+            continue
+
+        halt_key = f"agy:{pid}:{halt_error_id}" if halt_error_id else f"agy:{pid}:{halt_error_ts}"
+        prev_entry = _find_prev_agy_state(state, pid, halt_key)
+        prev_waiting = int(prev_entry.get("waiting_for_reset") or 0)
+
+        # Enforce halt age limits: ignore untracked halts older than AGY_MAX_HALT_AGE,
+        # while allowing tracked weekly waits to survive until their reset + AGY_MAX_HALT_AGE.
+        if halt_resets_at > 0:
+            if now >= halt_resets_at + RESET_SETTLE and now - halt_error_ts > AGY_MAX_HALT_AGE and now - halt_resets_at > AGY_MAX_HALT_AGE:
+                records.append(rec)
+                continue
+        else:
+            if prev_waiting > 0:
+                if now > prev_waiting + AGY_MAX_HALT_AGE:
+                    records.append(rec)
+                    continue
+            elif now - halt_error_ts > AGY_MAX_HALT_AGE:
+                records.append(rec)
+                continue
+
+        rec.update(
+            error_ts=halt_error_ts,
+            resets_at=halt_resets_at,
+            conversation=halt_conv,
+            error_id=halt_error_id,
+            state_key=halt_key,
+            error_step=screen["error_step"] or int(prev_entry.get("error_step") or 0),
+        )
+
+        if halt_resets_at > 0:
+            if now < halt_resets_at + RESET_SETTLE:
                 rec["status"] = "RATE_LIMITED"
-                rec["seconds_remaining"] = max(0, int(halt["resets_at"] - now))
+                rec["seconds_remaining"] = max(0, int(halt_resets_at - now))
             else:
                 rec["status"] = "READY_TO_RESUME"
+        elif prev_entry.get("resumed_for_reset"):
+            rec["status"] = "READY_TO_RESUME"
+            rec["resets_at"] = int(prev_entry["resumed_for_reset"])
+        else:
+            model = get_agy_model_for_proc(pid, p["cmd_str"], screen["model"])
+            st, r_at, rem = resolve_agy_usage_reset(get_usage(), model, halt_error_ts, now, prev_waiting=prev_waiting)
+            rec["status"] = st
+            rec["resets_at"] = r_at
+            rec["seconds_remaining"] = rem
+
         records.append(rec)
     return records
 
@@ -667,10 +1224,10 @@ def check_agy(state: dict, now: float) -> tuple[bool, bool]:
     changed = False
     waiting = False
     live_keys = set()
-    for r in get_agy_records(now):
+    for r in get_agy_records(now, state=state):
         if r["status"] not in ("RATE_LIMITED", "READY_TO_RESUME", "LIMITED_NO_RESET"):
             continue
-        key = f"agy:{r['pid']}:{r['error_ts']}"
+        key = r.get("state_key") or f"agy:{r['pid']}:{r['error_ts']}"
         live_keys.add(key)
         entry = state.get(key) or {}
         if r["status"] == "LIMITED_NO_RESET":
@@ -682,7 +1239,15 @@ def check_agy(state: dict, now: float) -> tuple[bool, bool]:
             waiting = True
             if entry.get("waiting_for_reset") != r["resets_at"]:
                 log_event(f"agy session {r['target']} (pid {r['pid']}) entered quota limit. Resets in {format_countdown(r['seconds_remaining'])}")
-                state[key] = {"waiting_for_reset": r["resets_at"], "pid": r["pid"], "target": r["target"]}
+                state[key] = {
+                    "waiting_for_reset": r["resets_at"],
+                    "pid": r["pid"],
+                    "target": r["target"],
+                    "error_ts": r["error_ts"],
+                    "conversation": r.get("conversation") or "",
+                    "error_id": r.get("error_id") or "",
+                    "error_step": r.get("error_step") or 0,
+                }
                 changed = True
         elif not entry.get("resumed_for_reset"):
             if resume_agy_session(r["target"], r["pid"], r["resets_at"]):
@@ -720,7 +1285,7 @@ def cmd_status():
             used_wk = f"{r['weekly_used']:.1f}%"
             print(f"{r['target']:<16} {r['pid']:<8} {r['tty']:<8} {used_5h:<10} {countdown:<12} {used_wk:<10} {r['status']:<15} {r['cwd']}")
 
-    agy = get_agy_records()
+    agy = get_agy_records(state=load_state())
     print()
     if not agy:
         print("No active agy sessions found.")
