@@ -35,6 +35,7 @@ When any AI agent needs Chrome remote control (including dual-account Colab GPU 
 2. **Start / probe / open URL across one or both slots:**
    ```bash
    ~/.local/bin/chrome-ai --all --status                                       # probe both ports 9223 and 9224 at once
+   ~/.local/bin/chrome-ai --all --ensure                                       # ensure both slots 1 & 2 are running and print WS URLs
    ~/.local/bin/chrome-ai --open https://colab.research.google.com             # slot 1 (port 9223)
    ~/.local/bin/chrome-ai --slot 2 --open https://colab.research.google.com    # slot 2 (port 9224)
    ~/.local/bin/chrome-ai [--slot 1|2] --stop                                  # stop only that slot (--all stops both)
@@ -51,16 +52,19 @@ powershell.exe -NoProfile -NonInteractive -Command "(Invoke-WebRequest -UseBasic
 
 ## Zero-Gap CDP Watcher (`chrome-ai-watch`)
 
-Instead of hand-chaining LLM `schedule` turns or writing ad-hoc `.mjs` scripts, run `~/.local/bin/chrome-ai-watch` (`--port 9223` for slot 1 or `--port 9224` for slot 2) as a background command (`</dev/null` is handled automatically):
+Instead of hand-chaining LLM `schedule` turns or writing ad-hoc `.mjs` scripts, run `~/.local/bin/chrome-ai-watch` (`--slot 1` / port `9223` or `--slot 2` / port `9224`, or `--all --once` to probe both slots in parallel) as a background command (`</dev/null` is handled automatically):
 
 ```bash
-# One-shot JSON inspection of the matching Colab tab + outputframe.html iframes
-~/.local/bin/chrome-ai-watch --once
+# Parallel one-shot JSON inspection across both Chrome AI Control slots (9223 & 9224)
+~/.local/bin/chrome-ai-watch --all --once
+
+# Single-slot inspection for slot 2 (port 9224)
+~/.local/bin/chrome-ai-watch --slot 2 --once
 
 # Continuous 30s wall-clock watch (with keepalive + atomic status JSON) until a download file stabilizes or runtime disconnects
-~/.local/bin/chrome-ai-watch --interval 30 --until-file /mnt/c/Users/ROG/Downloads/outputs.tar.gz --fail-on-disconnect --status-file /mnt/d/project/watch.json
+~/.local/bin/chrome-ai-watch --slot 2 --interval 30 --until-file /mnt/c/Users/ROG/Downloads/outputs.tar.gz --fail-on-disconnect --status-file /mnt/d/project/watch.json
 ```
 
-Supported flags: `--port N`, `--target-id ID`, `--url-match SUBSTR`, `--interval SEC` (default `30`, min `5`), `--max-seconds SEC` (exit `124`), `--once`, `--status-file PATH`, `--keep-awake` / `--no-keep-awake`, `--until-file PATH`, `--until-upload-done`, `--until-text REGEX`, `--until-idle`, `--fail-on-disconnect` (exit `3`), and `--selftest`.
+Supported flags: `--slot N`, `--all` (with `--once`), `--port N`, `--target-id ID`, `--url-match SUBSTR`, `--interval SEC` (default `30`, min `5`), `--max-seconds SEC` (exit `124`), `--once`, `--status-file PATH`, `--keep-awake` / `--no-keep-awake`, `--until-file PATH`, `--until-upload-done`, `--until-text REGEX`, `--until-idle`, `--fail-on-disconnect` (exit `3`), and `--selftest`.
 
 - **Windows Node 24 `UV_HANDLE_CLOSING` (`exit 9`) pitfall:** Calling `ws.close()` on Node 24's built-in `WebSocket` immediately before `process.exit()` triggers `Assertion failed: !(handle->flags & UV_HANDLE_CLOSING), file src\win\async.c` (`exit 9`). `chrome_ai_watch.mjs` awaits the WebSocket `close` event cleanly (`300ms` bounded) and sets `process.exitCode` rather than forcing `process.exit()`.

@@ -23,8 +23,8 @@ colab-drive-fetch plan --manifest resources_or_urls.tsv --out-dir /tmp/batches
 # 2. Dry-run preflight against the Drive ledger
 colab-drive-fetch run --job mars_batch1 --manifest /tmp/batches/batch_001.tsv --dest gdrive:Datasets/mars --dry-run
 
-# 3. Execute batch remotely in a Colab CPU VM (auto-tears down on finish)
-colab-drive-fetch run --job mars_batch1 --manifest /tmp/batches/batch_001.tsv --dest gdrive:Datasets/mars
+# 3. Execute batch remotely in a Colab CPU VM (auto-tears down on finish; --account selects colab-acct slot)
+colab-drive-fetch run --job mars_batch1 --manifest /tmp/batches/batch_001.tsv --dest gdrive:Datasets/mars --account primary
 
 # 4. Inspect verified count and rolling 24h Drive usage
 colab-drive-fetch status --job mars_batch1 --dest gdrive:Datasets/mars

@@ -88,7 +88,13 @@ class TestColabAcct(unittest.TestCase):
                     if args == ["usage"]:
                         return subprocess.CompletedProcess(args, 0, "Current balance: 1933.07 compute units\nUsage rate: 6.78/hr\nActive assignments: 1\n", "")
                     if args == ["sessions"]:
-                        return subprocess.CompletedProcess(args, 0, "[run1] ep | Hardware: L4", "")
+                        banner = (
+                            "[colab] A new version of Colab CLI is available: 0.8.1 (current: 0.8.0)\n"
+                            "[colab] Run 'colab update' to update.\n"
+                            "[colab] To silence this check, set \"enable_update_check\": false in ~/.config/colab-cli/settings.json\n\n"
+                            "[run1] ep | Hardware: L4 | Shape: Standard | Variant: GPU\n"
+                        )
+                        return subprocess.CompletedProcess(args, 0, banner, "")
                     return subprocess.CompletedProcess(args, 0, "", "")
 
                 ca.run_colab_for = fake_run
@@ -102,6 +108,11 @@ class TestColabAcct(unittest.TestCase):
                 self.assertEqual(r_auth["email"], "secondary@example.com")
                 self.assertAlmostEqual(r_auth["balance"], 1933.07)
                 self.assertEqual(r_auth["active_assignments"], 1)
+                self.assertNotIn("A new version of Colab CLI", r_auth["sessions_raw"])
+                self.assertEqual(
+                    r_auth["sessions"],
+                    [{"name": "run1", "endpoint": "ep", "hardware": "L4"}],
+                )
                 self.assertEqual(ca.cmd_probe(["primary", "default"], as_json=True), 0)
             finally:
                 ca.REAL_HOME, ca.ACCTS_BASE, ca.PROFILES_DIR, ca.run_colab_for = orig

@@ -27,6 +27,12 @@ ACCTS_BASE = Path(os.environ.get("COLAB_ACCTS_DIR") or (REAL_HOME / ".config" / 
 PROFILES_DIR = ACCTS_BASE / "profiles"
 
 _SESSION_ENDPOINT_RE = re.compile(r"\[([^\]]+)\]\s+(\S+)")
+_SESSION_FULL_RE = re.compile(r"\[([^\]]+)\]\s+(\S+)\s*\|\s*Hardware:\s*([^|]+)")
+_BANNER_PREFIXES = (
+    "[colab] A new version of Colab CLI",
+    "[colab] Run 'colab update'",
+    "[colab] To silence this check",
+)
 _CU_BALANCE_RE = re.compile(r"Current balance:\s*([0-9.]+)\s*compute units", re.IGNORECASE)
 _CU_RATE_RE = re.compile(r"Usage rate:\s*([0-9.]+/hr)", re.IGNORECASE)
 _ACTIVE_RE = re.compile(r"Active assignments:\s*(\d+)", re.IGNORECASE)
@@ -177,7 +183,42 @@ def parse_usage_text(text: str) -> dict:
     }
 
 
-def probe_one_account(alias: str, timeout: int = 20) -> dict:
+def _strip_update_banner(text: str) -> str:
+    """Drop colab-cli self-update banner lines and trim blank edges."""
+    kept = [
+        line
+        for line in (text or "").splitlines()
+        if not any(line.strip().startswith(p) for p in _BANNER_PREFIXES)
+    ]
+    return "\n".join(kept).strip()
+
+
+def _parse_sessions(text: str) -> list[dict]:
+    """Parse cleaned `colab sessions` output lines into structured dicts."""
+    sessions: list[dict] = []
+    for line in _strip_update_banner(text).splitlines():
+        s = line.strip()
+        if not s:
+            continue
+        m = _SESSION_FULL_RE.search(s)
+        if m:
+            sessions.append({
+                "name": m.group(1).strip(),
+                "endpoint": m.group(2).strip(),
+                "hardware": m.group(3).strip(),
+            })
+            continue
+        m2 = _SESSION_ENDPOINT_RE.search(s)
+        if m2:
+            sessions.append({
+                "name": m2.group(1).strip(),
+                "endpoint": m2.group(2).strip(),
+                "hardware": "",
+            })
+    return sessions
+
+
+def probe_one_account(alias: str, timeout: int = 45) -> dict:
     res = {
         "account": alias,
         "home": str(profile_home_for(alias)),
@@ -186,6 +227,7 @@ def probe_one_account(alias: str, timeout: int = 20) -> dict:
         "balance": None,
         "rate": "",
         "active_assignments": None,
+        "sessions": [],
         "sessions_raw": "",
         "error": "",
     }
@@ -193,33 +235,54 @@ def probe_one_account(alias: str, timeout: int = 20) -> dict:
         res["error"] = "NEEDS_AUTH"
         return res
 
-    # Run whoami, usage, sessions without ever blocking on stdin
-    try:
-        w = run_colab_for(alias, ["whoami"], timeout=timeout)
+    # Run whoami, usage, sessions concurrently without blocking on stdin
+    cmds = {
+        "whoami": ["whoami"],
+        "usage": ["usage"],
+        "sessions": ["sessions"],
+    }
+    outputs: dict[str, tuple[subprocess.CompletedProcess[str] | None, str | None]] = {}
+    with concurrent.futures.ThreadPoolExecutor(max_workers=3) as subpool:
+        futs = {
+            subpool.submit(run_colab_for, alias, args, timeout): key
+            for key, args in cmds.items()
+        }
+        for fut in concurrent.futures.as_completed(futs):
+            key = futs[fut]
+            try:
+                outputs[key] = (fut.result(), None)
+            except Exception as e:
+                outputs[key] = (None, str(e))
+
+    w, w_err = outputs["whoami"]
+    if w_err:
+        res["error"] = f"whoami error: {w_err}"
+    elif w is not None:
         em = _EMAIL_RE.search(w.stdout or "")
         if em:
             res["email"] = em.group(1)
         elif w.returncode != 0:
-            res["error"] = (w.stderr or w.stdout or "whoami failed").strip().splitlines()[-1][:140]
-    except Exception as e:
-        res["error"] = f"whoami error: {e}"
+            cleaned_w = _strip_update_banner((w.stderr or "") + "\n" + (w.stdout or ""))
+            res["error"] = (cleaned_w or "whoami failed").splitlines()[-1][:140]
 
-    try:
-        u = run_colab_for(alias, ["usage"], timeout=timeout)
+    u, u_err = outputs["usage"]
+    if u_err:
+        if not res["error"]:
+            res["error"] = f"usage error: {u_err}"
+    elif u is not None:
         parsed = parse_usage_text((u.stdout or "") + "\n" + (u.stderr or ""))
         res["balance"] = parsed["balance"]
         res["rate"] = parsed["rate"]
         res["active_assignments"] = parsed["active"]
-    except Exception as e:
-        if not res["error"]:
-            res["error"] = f"usage error: {e}"
 
-    try:
-        s = run_colab_for(alias, ["sessions"], timeout=timeout)
-        res["sessions_raw"] = (s.stdout or "").strip()
-    except Exception as e:
+    s, s_err = outputs["sessions"]
+    if s_err:
         if not res["error"]:
-            res["error"] = f"sessions error: {e}"
+            res["error"] = f"sessions error: {s_err}"
+    elif s is not None:
+        cleaned_s = _strip_update_banner(s.stdout or "")
+        res["sessions_raw"] = cleaned_s
+        res["sessions"] = _parse_sessions(cleaned_s)
 
     return res
 
@@ -247,7 +310,7 @@ def cmd_list(accounts: list[str], as_json: bool = False) -> int:
     return 0
 
 
-def cmd_probe(accounts: list[str], timeout: int = 20, as_json: bool = False) -> int:
+def cmd_probe(accounts: list[str], timeout: int = 45, as_json: bool = False) -> int:
     with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, len(accounts))) as pool:
         futs = {pool.submit(probe_one_account, a, timeout): a for a in accounts}
         by_name = {}
@@ -478,7 +541,7 @@ def main(argv: list[str] | None = None) -> int:
     if sub == "probe":
         p = argparse.ArgumentParser(prog="colab-acct probe")
         p.add_argument("--accounts", help="Comma-separated aliases (default: all discovered)")
-        p.add_argument("--timeout", type=int, default=20)
+        p.add_argument("--timeout", type=int, default=45)
         p.add_argument("--json", action="store_true")
         ns = p.parse_args(sub_args)
         targets = [x.strip() for x in ns.accounts.split(",") if x.strip()] if ns.accounts else all_accounts

@@ -158,12 +158,31 @@ def fetch_remote_ledger(dest: str, job: str) -> list[dict[str, str]]:
     return list(csv.DictReader(res.stdout.splitlines(), delimiter="\t"))
 
 
-def run_colab(cmd: list[str], capture: bool = False) -> subprocess.CompletedProcess[str]:
+def resolve_colab_cmd(account: str = "") -> list[str]:
+    acct = (account or os.environ.get("COLAB_ACCOUNT", "")).strip()
+    if acct:
+        acct_bin = shutil.which("colab-acct")
+        if not acct_bin:
+            for cand in (
+                Path.home() / ".local" / "bin" / "colab-acct",
+                Path.home() / "AI-management" / "general" / "guides" / "colab-local-control" / "colab-acct",
+            ):
+                if cand.is_file():
+                    acct_bin = str(cand)
+                    break
+        if not acct_bin:
+            raise FileNotFoundError("cannot locate colab-acct for --account selection")
+        return [acct_bin, "--account", acct]
     colab_bin = shutil.which("colab") or str(Path.home() / ".local/bin/colab")
-    return subprocess.run([colab_bin] + cmd, capture_output=capture, text=True, check=True)
+    return [colab_bin]
 
 
-def upload_chunked_file(session: str, local_path: Path, remote_content_name: str) -> None:
+def run_colab(cmd: list[str], capture: bool = False, account: str = "") -> subprocess.CompletedProcess[str]:
+    base = resolve_colab_cmd(account)
+    return subprocess.run(base + cmd, capture_output=capture, text=True, check=True)
+
+
+def upload_chunked_file(session: str, local_path: Path, remote_content_name: str, account: str = "") -> None:
     """Upload file to /content/<remote_content_name> respecting COLAB_LOCAL_CONTROL 8 MiB rule."""
     clean_name = remote_content_name.lstrip("/")
     if not clean_name.startswith("content/"):
@@ -173,7 +192,7 @@ def upload_chunked_file(session: str, local_path: Path, remote_content_name: str
     if size <= chunk_limit:
         for attempt in range(3):
             try:
-                run_colab(["upload", "-s", session, str(local_path), clean_name])
+                run_colab(["upload", "-s", session, str(local_path), clean_name], account=account)
                 return
             except subprocess.CalledProcessError:
                 if attempt == 2:
@@ -191,7 +210,7 @@ def upload_chunked_file(session: str, local_path: Path, remote_content_name: str
                 part_local.write_bytes(chunk)
                 for attempt in range(3):
                     try:
-                        run_colab(["upload", "-s", session, str(part_local), f"content/{part_name}"])
+                        run_colab(["upload", "-s", session, str(part_local), f"content/{part_name}"], account=account)
                         break
                     except subprocess.CalledProcessError:
                         if attempt == 2:
@@ -208,8 +227,7 @@ def upload_chunked_file(session: str, local_path: Path, remote_content_name: str
             "for p in parts:\n"
             "    os.unlink(p)\n"
         )
-        colab_bin = shutil.which("colab") or str(Path.home() / ".local/bin/colab")
-        subprocess.run([colab_bin, "exec", "-s", session, "--timeout", "300"], input=assemble_py, text=True, check=True)
+        subprocess.run(resolve_colab_cmd(account) + ["exec", "-s", session, "--timeout", "300"], input=assemble_py, text=True, check=True)
 
 
 def cmd_plan(args: argparse.Namespace) -> int:
@@ -314,7 +332,8 @@ def cmd_run(args: argparse.Namespace) -> int:
 
     worker_src = resolve_worker_path()
     session = args.session or f"fetch-{args.job}"
-    colab_bin = shutil.which("colab") or str(Path.home() / ".local/bin/colab")
+    account = getattr(args, "account", "") or ""
+    colab_base = resolve_colab_cmd(account)
 
     with tempfile.TemporaryDirectory(prefix="colab_drive_fetch_") as td:
         tmp_dir = Path(td)
@@ -332,13 +351,13 @@ def cmd_run(args: argparse.Namespace) -> int:
             new_cmd += ["--gpu", args.gpu]
         if args.high_mem:
             new_cmd.append("--high-mem")
-        run_colab(new_cmd)
+        run_colab(new_cmd, account=account)
         try:
             time.sleep(15)  # Post-allocation proxy warmup per COLAB_LOCAL_CONTROL.md
-            upload_chunked_file(session, worker_src, "content/vm_worker.py")
-            upload_chunked_file(session, pending_tsv, "content/pending_manifest.tsv")
-            upload_chunked_file(session, ledger_tsv, "content/ledger_seed.tsv")
-            upload_chunked_file(session, rclone_conf_tmp, "content/.rclone_remote.conf")
+            upload_chunked_file(session, worker_src, "content/vm_worker.py", account=account)
+            upload_chunked_file(session, pending_tsv, "content/pending_manifest.tsv", account=account)
+            upload_chunked_file(session, ledger_tsv, "content/ledger_seed.tsv", account=account)
+            upload_chunked_file(session, rclone_conf_tmp, "content/.rclone_remote.conf", account=account)
             rclone_conf_tmp.unlink(missing_ok=True)
 
             exec_script = (
@@ -362,24 +381,24 @@ def cmd_run(args: argparse.Namespace) -> int:
                 "print('WORKER_EXIT=' + str(res.returncode))\n"
             )
             subprocess.run(
-                [colab_bin, "exec", "-s", session, "--timeout", str(args.timeout)],
+                colab_base + ["exec", "-s", session, "--timeout", str(args.timeout)],
                 input=exec_script,
                 text=True,
                 check=False,
             )
             subprocess.run(
-                [colab_bin, "download", "-s", session, "content/DONE.json", str(done_local)],
+                colab_base + ["download", "-s", session, "content/DONE.json", str(done_local)],
                 check=False,
             )
         finally:
             rclone_conf_tmp.unlink(missing_ok=True)
             subprocess.run(
-                [colab_bin, "rm", "-s", session, "content/.rclone_remote.conf"],
+                colab_base + ["rm", "-s", session, "content/.rclone_remote.conf"],
                 capture_output=True,
                 check=False,
             )
             if not args.keep_session:
-                subprocess.run([colab_bin, "stop", "-s", session], check=False)
+                subprocess.run(colab_base + ["stop", "-s", session], check=False)
 
         if not done_local.is_file():
             print("[colab-drive-fetch] error: missing /content/DONE.json sentinel", file=sys.stderr)
@@ -415,6 +434,7 @@ def build_parser() -> argparse.ArgumentParser:
     sr.add_argument("--daily-budget-gib", type=float, default=DEFAULT_DAILY_BUDGET_GIB)
     sr.add_argument("--vm-scratch-gib", type=float, default=DEFAULT_VM_SCRATCH_GIB)
     sr.add_argument("--session", default="")
+    sr.add_argument("--account", default="", help="Optional colab-acct alias (e.g. primary, default)")
     sr.add_argument("--gpu", default="", help="Optional Colab GPU (defaults to CPU runtime)")
     sr.add_argument("--high-mem", action="store_true")
     sr.add_argument("--timeout", type=int, default=7200)

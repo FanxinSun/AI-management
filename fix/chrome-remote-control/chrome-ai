@@ -50,7 +50,7 @@ slot_data_dir() {
 
 usage() {
     cat <<'EOF'
-Usage: chrome-ai [--slot N] [--all] [--status | --ws | --json | --open URL | --stop | --selftest | --help]
+Usage: chrome-ai [--slot N] [--all] [--ensure | --status | --ws | --json | --open URL | --stop | --selftest | --help]
 
 Manages dedicated "Chrome (AI Control)" browser instances on Windows from WSL2:
   Slot 1 (default): port 9223, C:\Users\<WinUser>\AppData\Local\Google\Chrome\RemoteControl
@@ -59,8 +59,8 @@ Manages dedicated "Chrome (AI Control)" browser instances on Windows from WSL2:
 
 Options:
   --slot N, --profile N  Target instance slot N (default: CHROME_AI_SLOT or 1)
-  --all                  With --status or --stop, operate across slots 1 and 2
-  (no args)              Ensure target slot is running and print its WebSocket URL
+  --all                  With --ensure, --ws, --status, or --stop, operate across slots 1 and 2
+  (no args) / --ensure   Ensure target slot is running and print its WebSocket URL
   --status               Check if slot port is listening (exit 0 running, 1 stopped; does not launch)
   --ws                   Ensure running and print only ws://127.0.0.1:<port>/devtools/browser/...
   --json                 Ensure running and print raw /json/version JSON
@@ -158,6 +158,8 @@ assert pat.search(f'chrome.exe --user-data-dir="{d1}" --remote-debugging-port=92
 assert pat.search(f'chrome.exe --user-data-dir={d1}')
 assert not pat.search(f'chrome.exe --user-data-dir="{d2}" --remote-debugging-port=9224'), "slot 1 pattern must not match slot 2!"
 PY
+    usage_out="$(usage)"
+    [[ "$usage_out" == *"--ensure"* ]] || { echo "FAIL usage missing --ensure" >&2; return 1; }
     echo "chrome-ai selftest: ok"
 }
 
@@ -172,6 +174,7 @@ while (($#)); do
         --slot=*|--profile=*)
             SLOT="${1#*=}"; shift ;;
         --all) ALL_SLOTS=1; shift ;;
+        --ensure) MODE="ensure"; shift ;;
         --status) MODE="status"; shift ;;
         --ws) MODE="ws"; shift ;;
         --json) MODE="json"; shift ;;
@@ -189,6 +192,19 @@ done
 
 if (( ALL_SLOTS )); then
     case "$MODE" in
+        ensure|ws)
+            for s in 1 2; do
+                p="$(slot_port "$s")"
+                d="$(slot_data_dir "$s")"
+                if ! json="$(fetch_version_json "$p")" || [[ -z "$json" ]]; then
+                    launch_chrome "$p" "$d" "about:blank"
+                    json="$(wait_for_ready "$p")"
+                fi
+                ws="$(printf '%s' "$json" | extract_ws)"
+                printf 'slot=%s port=%s ws=%s\n' "$s" "$p" "$ws"
+            done
+            exit 0
+            ;;
         status)
             any_running=1
             for s in 1 2; do
@@ -208,7 +224,7 @@ if (( ALL_SLOTS )); then
             exit 0
             ;;
         *)
-            echo "chrome-ai: --all is only valid with --status or --stop" >&2
+            echo "chrome-ai: --all is only valid with --ensure, --ws, --status, or --stop" >&2
             exit 2
             ;;
     esac

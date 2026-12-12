@@ -94,5 +94,18 @@ class ColabDriveFetchTests(unittest.TestCase):
         self.assertEqual(len(batches), 1)
 
 
+    def test_resolve_colab_cmd_and_account_flag(self) -> None:
+        base_default = cdf.resolve_colab_cmd("")
+        self.assertTrue(base_default[0].endswith("colab"))
+        if shutil_path := (Path.home() / ".local" / "bin" / "colab-acct"):
+            if shutil_path.is_file():
+                cmd_primary = cdf.resolve_colab_cmd("primary")
+                self.assertEqual(cmd_primary[-2:], ["--account", "primary"])
+                self.assertTrue(cmd_primary[0].endswith("colab-acct"))
+        parser = cdf.build_parser()
+        ns = parser.parse_args(["run", "--job", "j1", "--manifest", "m.tsv", "--dest", "gdrive:x", "--account", "primary"])
+        self.assertEqual(ns.account, "primary")
+
+
 if __name__ == "__main__":
     unittest.main()

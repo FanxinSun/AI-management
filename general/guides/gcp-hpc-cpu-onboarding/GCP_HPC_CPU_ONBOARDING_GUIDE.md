@@ -64,7 +64,7 @@ System safety policies strictly prohibit an agent from clicking browser security
 ## 4. Local Control Installation (`~/sw`)
 
 - **Installed SDK:** `/home/rog/sw/google-cloud-sdk` (`gcloud 594.0.1`, `alpha`, `beta`, `gsutil`, `bq`, bundled Python 3.14 — isolated from Conda, `torch_env`, and ROOT/Geant4 stacks).
-- **Wrapper & Env:** `/home/rog/sw/gcp-cpu-ctl.sh` (`~/.local/bin/gcp-cpu-ctl`) and `/home/rog/sw/env-gcloud.sh`.
+- **Wrapper & Env:** `/home/rog/sw/gcp-cpu-ctl.sh` (`~/.local/bin/gcp-cpu-ctl`, installed from `gcp-cpu-ctl.sh` here) and `/home/rog/sw/env-gcloud.sh`.
 - **Cross-Project Routing & Skill:** Machine-wide guide at `/home/rog/GCP_CPU_LOCAL_CONTROL.md` + cross-brand skill installed to Claude Code, Codex, Antigravity/Gemini CLI, and `~/.agents/skills` via [`install-gcp-cpu-skill.sh`](install-gcp-cpu-skill.sh).
 
 ---
@@ -75,10 +75,11 @@ Any AI session choosing CPU compute on this machine must first inspect the live 
 
 ### Live Quota Check Across Both Accounts Before Choosing Mode 1 vs. Mode 2
 ```bash
-# Probe ALL authenticated gcloud configurations/accounts and project-wide/per-family CPU quotas:
+# Parallel compact probe of ALL authenticated gcloud configs (VMs, CPUS_ALL_REGIONS, GPUS_ALL_REGIONS, C4D/N4D/C3D/H4D + non-zero GPU quotas):
+gcp-cpu-ctl probe asia-southeast1
+# Detailed status & full regional CPU+GPU quota tables across all configs (or --config primary / default):
 gcp-cpu-ctl status
 gcp-cpu-ctl quotas asia-southeast1
-# Or target a specific named gcloud configuration (`--config primary` vs `--config default`):
 gcp-cpu-ctl quotas asia-southeast1 --config primary
 ```
 

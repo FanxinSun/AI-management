@@ -35,6 +35,7 @@ colab-drive-fetch run \
   --job my_job_batch1 \
   --manifest /tmp/fetch_batches/batch_001.tsv \
   --dest gdrive:RemoteDatasets/my_job \
+  --account primary \
   --timeout 7200
 ```
 

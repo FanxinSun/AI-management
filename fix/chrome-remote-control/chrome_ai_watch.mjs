@@ -10,9 +10,24 @@ import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
 
-function parseArgs(argv) {
+export function slotToPort(slot) {
+  const n = Number(slot);
+  if (!Number.isInteger(n) || n < 1) {
+    throw new Error(`invalid --slot: ${slot}`);
+  }
+  return 9222 + n;
+}
+
+export function parseArgs(argv) {
+  const defaultPort = process.env.CHROME_AI_PORT
+    ? Number(process.env.CHROME_AI_PORT)
+    : process.env.CHROME_AI_SLOT
+      ? slotToPort(process.env.CHROME_AI_SLOT)
+      : 9223;
   const opts = {
-    port: Number(process.env.CHROME_AI_PORT || 9223),
+    slot: process.env.CHROME_AI_SLOT ? Number(process.env.CHROME_AI_SLOT) : 1,
+    port: defaultPort,
+    all: false,
     targetId: "",
     urlMatch: "colab.research.google.com",
     interval: 30,
@@ -33,7 +48,14 @@ function parseArgs(argv) {
       if (i + 1 >= argv.length) throw new Error(`missing value for ${a}`);
       return argv[++i];
     };
-    if (a === "--port") opts.port = Number(next());
+    if (a === "--slot") {
+      opts.slot = Number(next());
+      opts.port = slotToPort(opts.slot);
+    } else if (a.startsWith("--slot=")) {
+      opts.slot = Number(a.slice("--slot=".length));
+      opts.port = slotToPort(opts.slot);
+    } else if (a === "--all") opts.all = true;
+    else if (a === "--port") opts.port = Number(next());
     else if (a === "--target-id") opts.targetId = next();
     else if (a === "--url-match") opts.urlMatch = next();
     else if (a === "--interval") opts.interval = Number(next());
@@ -50,7 +72,7 @@ function parseArgs(argv) {
     else if (a === "--selftest") opts.selftest = true;
     else if (a === "-h" || a === "--help") {
       console.log(
-        "Usage: chrome-ai-watch [--port N] [--target-id ID] [--url-match SUBSTR] [--interval SEC] " +
+        "Usage: chrome-ai-watch [--slot N] [--all] [--port N] [--target-id ID] [--url-match SUBSTR] [--interval SEC] " +
         "[--max-seconds SEC] [--once] [--status-file PATH] [--keep-awake|--no-keep-awake] " +
         "[--until-file PATH] [--until-upload-done] [--until-text REGEX] [--until-idle] " +
         "[--fail-on-disconnect] [--selftest]"
@@ -62,6 +84,7 @@ function parseArgs(argv) {
     }
   }
   if (!Number.isFinite(opts.port) || opts.port <= 0) throw new Error(`invalid --port: ${opts.port}`);
+  if (opts.all && !opts.once && !opts.selftest) throw new Error("--all requires --once");
   if (!Number.isFinite(opts.interval) || opts.interval < 5) opts.interval = Math.max(5, Number(opts.interval) || 30);
   if (!Number.isFinite(opts.maxSeconds) || opts.maxSeconds < 0) opts.maxSeconds = 0;
   if (opts.keepAwake === null) opts.keepAwake = !opts.once;
@@ -344,10 +367,65 @@ async function runSelftest() {
     assert(hitDisc && hitDisc.code === 3 && hitDisc.event === "runtime_disconnected", "failOnDisconnect should exit 3");
     const hitIdle = await evaluateExitCondition({ untilIdle: true }, { found: true, ...s2 }, 1);
     assert(hitIdle && hitIdle.code === 0 && hitIdle.event === "idle", "untilIdle should exit 0 when not executing");
+
+    // 6. Multi-slot & --all flag validation
+    assert(slotToPort(1) === 9223 && slotToPort(2) === 9224, "slotToPort mapping");
+    const pSlot = parseArgs(["--slot", "2", "--once"]);
+    assert(pSlot.slot === 2 && pSlot.port === 9224 && pSlot.once === true, "--slot 2 should set port 9224");
+    const pAll = parseArgs(["--all", "--once"]);
+    assert(pAll.all === true && pAll.once === true, "--all --once should parse");
+    let threwAllWithoutOnce = false;
+    try {
+      parseArgs(["--all"]);
+    } catch {
+      threwAllWithoutOnce = true;
+    }
+    assert(threwAllWithoutOnce, "--all without --once must throw");
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
   console.log("chrome_ai_watch selftest: ok");
+}
+
+async function probeAllSlotsOnce(opts) {
+  const slots = [1, 2];
+  const slotResults = await Promise.all(
+    slots.map(async (slot) => {
+      const port = slotToPort(slot);
+      let raw;
+      let probeErr = "";
+      try {
+        raw = await probeOnce({ ...opts, port, targetId: "" });
+      } catch (err) {
+        raw = { found: false, targetId: "", url: "", title: "", mainText: "", iframeTexts: [] };
+        probeErr = err.message;
+      }
+      const parsed = parseColabState(raw.mainText, raw.iframeTexts);
+      return {
+        slot,
+        port,
+        ts: new Date().toISOString(),
+        found: raw.found,
+        target_id: raw.targetId,
+        url: raw.url,
+        title: raw.title,
+        badge: parsed.badge,
+        executing: parsed.executing,
+        upload_pct: parsed.uploadPct,
+        disconnected: parsed.disconnected,
+        tail: parsed.tail,
+        event: raw.found ? "once" : "tab_missing",
+        error: probeErr,
+      };
+    })
+  );
+  const payload = {
+    ts: new Date().toISOString(),
+    slots: slotResults,
+  };
+  writeJsonAtomic(opts.statusFile, payload);
+  console.log(JSON.stringify(payload, null, 2));
+  return slotResults.some((s) => s.found) ? 0 : 1;
 }
 
 async function main() {
@@ -363,6 +441,10 @@ async function main() {
   if (opts.selftest) {
     await runSelftest();
     process.exitCode = 0;
+    return;
+  }
+  if (opts.all && opts.once) {
+    process.exitCode = await probeAllSlotsOnce(opts);
     return;
   }
 

@@ -18,7 +18,7 @@ Remote high-core, high-RAM CPU compute is configured on this machine via Google 
 
 - Always read `/home/rog/GCP_CPU_LOCAL_CONTROL.md` first for workflows and safety rules.
 - Account credentials/IDs for **both** active Google AI accounts (`200 USD` primary + `100 USD` secondary) are stored in `/home/rog/AI-management-private/general/guides/gcp-cpu-private/GCP_ACCOUNT_CREDENTIALS.md` (`restore-gcp-config.sh`).
-- **Dual-Account Probing:** Run `gcp-cpu-ctl status` and `gcp-cpu-ctl quotas` (which inspect **all** authenticated `gcloud` configurations simultaneously, or pass `--config <name>` to target a specific account/project) alongside `colab-acct probe` for Colab GPU/CPU lottery availability.
+- **Dual-Account Probing:** Run `gcp-cpu-ctl probe [region]` (parallel compact CPU+GPU summary across all authenticated `gcloud` configs), `gcp-cpu-ctl status`, and `gcp-cpu-ctl quotas [region]` (`--config <name>` targets one config) alongside `colab-acct probe`/`lottery` and `chrome-ai-watch --all --once`.
 - **Hard Guardrails:**
   - Never provision VMs (`gcp-cpu-ctl up` / `gcloud compute instances create`) or upload local files/code without explicit per-action user permission.
   - Never upload `~/sPHENIX` or any collaboration-internal/protected data.
