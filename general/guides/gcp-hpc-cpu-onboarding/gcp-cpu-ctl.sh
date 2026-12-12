@@ -162,7 +162,38 @@ run_selftest() {
         return 1
     }
 
+    local ordered_cfgs expected_cfgs
+    ordered_cfgs="$(sort_configs_tsv $'default\ta@example.com\tp1\nzeta\tz@example.com\tp3\nprimary\tb@example.com\tp2' $'a@example.com')"
+    expected_cfgs=$'primary\tb@example.com\tp2\tNEEDS_AUTH\ndefault\ta@example.com\tp1\tREADY\nzeta\tz@example.com\tp3\tNEEDS_AUTH'
+    [[ "$ordered_cfgs" == "$expected_cfgs" ]] || {
+        echo "FAIL: unexpected ordered configs: $ordered_cfgs" >&2
+        return 1
+    }
+
     echo "gcp-cpu-ctl selftest: ok"
+}
+
+sort_configs_tsv() {
+    "$PYTHON_BIN" -c '
+import sys
+raw_cfgs = sys.argv[1].splitlines()
+active_accts = {ln.strip() for ln in sys.argv[2].splitlines() if ln.strip()}
+rows = []
+for ln in raw_cfgs:
+    if not ln.strip():
+        continue
+    parts = ln.split("\t")
+    cname = parts[0] if len(parts) > 0 else ""
+    acct = parts[1] if len(parts) > 1 else ""
+    proj = parts[2] if len(parts) > 2 else ""
+    if not cname:
+        continue
+    state = "READY" if (acct and acct in active_accts) else "NEEDS_AUTH"
+    rank = (0, "") if cname == "primary" else ((1, "") if cname == "default" else (2, cname))
+    rows.append((rank, f"{cname}\t{acct}\t{proj}\t{state}"))
+for _, row in sorted(rows, key=lambda x: x[0]):
+    print(row)
+' "${1:-}" "${2:-}"
 }
 
 if [[ "${1:-}" == "--selftest" ]]; then
@@ -206,15 +237,22 @@ run_gcloud_cfg() {
     fi
 }
 
-list_ready_configs() {
-    local active_accounts
+config_auth_state() {
+    local acct="${1:-}" active_accounts
+    [ -n "$acct" ] || { printf 'NEEDS_AUTH'; return 0; }
     active_accounts="$("$GCLOUD" auth list --format='value(account)' </dev/null 2>/dev/null || true)"
-    while IFS=$'\t' read -r cname acct proj; do
-        [ -n "$cname" ] || continue
-        if [ -n "$acct" ] && printf '%s\n' "$active_accounts" | grep -qxF "$acct"; then
-            printf '%s\t%s\t%s\n' "$cname" "$acct" "$proj"
-        fi
-    done < <("$GCLOUD" config configurations list --format='value(name,properties.core.account,properties.core.project)' </dev/null 2>/dev/null || true)
+    if printf '%s\n' "$active_accounts" | grep -qxF "$acct"; then
+        printf 'READY'
+    else
+        printf 'NEEDS_AUTH'
+    fi
+}
+
+list_all_configs() {
+    local active_accounts cfg_rows
+    active_accounts="$("$GCLOUD" auth list --format='value(account)' </dev/null 2>/dev/null || true)"
+    cfg_rows="$("$GCLOUD" config configurations list --format='value(name,properties.core.account,properties.core.project)' </dev/null 2>/dev/null || true)"
+    sort_configs_tsv "$cfg_rows" "$active_accounts"
 }
 
 run_parallel_for_cfgs() {
@@ -222,10 +260,10 @@ run_parallel_for_cfgs() {
     local cfgs=()
     while IFS= read -r line; do
         [ -n "$line" ] && cfgs+=("$line")
-    done < <(list_ready_configs)
+    done < <(list_all_configs)
 
     if [ "${#cfgs[@]}" -eq 0 ]; then
-        echo "(Not authenticated yet — run: gcloud auth login --no-launch-browser)"
+        echo "(No gcloud configurations found — run: gcloud auth login --no-launch-browser)"
         return 0
     fi
 
@@ -234,9 +272,9 @@ run_parallel_for_cfgs() {
     trap 'rm -rf "$tmpdir"' RETURN
 
     for row in "${cfgs[@]}"; do
-        IFS=$'\t' read -r cname acct proj <<<"$row"
+        IFS=$'\t' read -r cname acct proj auth_state <<<"$row"
         (
-            "$fn" "$cname" "$acct" "$proj" "$@" >"$tmpdir/$idx.out" 2>&1 || true
+            "$fn" "$cname" "$acct" "$proj" "$auth_state" "$@" >"$tmpdir/$idx.out" 2>&1 || true
         ) &
         pids+=("$!")
         idx=$((idx + 1))
@@ -255,19 +293,27 @@ run_parallel_for_cfgs() {
 }
 
 show_status_for_cfg() {
-    local cname="$1" acct="$2" proj="$3"
-    echo "--- config=$cname account=$acct project=${proj:-unset} ---"
+    local cname="$1" acct="$2" proj="$3" auth_state="${4:-READY}"
+    echo "--- config=$cname account=${acct:-unset} project=${proj:-unset} auth=$auth_state ---"
+    if [ "$auth_state" != "READY" ]; then
+        echo "NEEDS_AUTH (run: CLOUDSDK_ACTIVE_CONFIG_NAME=$cname $GCLOUD auth login ${acct:-<account>} --no-launch-browser)"
+        return 0
+    fi
     timeout -k 3 20s env CLOUDSDK_ACTIVE_CONFIG_NAME="$cname" "$GCLOUD" compute instances list </dev/null \
         || echo "(Compute Engine API not enabled yet or no instances)"
 }
 
 show_quotas_for_cfg() {
-    local cname="$1" acct="$2" proj="$3" req_region="${4:-}" region
+    local cname="$1" acct="$2" proj="$3" auth_state="${4:-READY}" req_region="${5:-}" region
     region="${req_region:-$(run_gcloud_cfg "$cname" config get-value compute/region 2>/dev/null || echo asia-southeast1)}"
     [ -n "$region" ] || region="asia-southeast1"
     [ -n "$proj" ] || proj="$(run_gcloud_cfg "$cname" config get-value core/project 2>/dev/null || true)"
     [ -n "$acct" ] || acct="$(run_gcloud_cfg "$cname" config get-value core/account 2>/dev/null || true)"
-    echo "=== Regional CPU & GPU quotas [config=$cname account=${acct:-unset} project=${proj:-unset} region=$region] ==="
+    echo "=== Regional CPU & GPU quotas [config=$cname account=${acct:-unset} project=${proj:-unset} auth=$auth_state region=$region] ==="
+    if [ "$auth_state" != "READY" ]; then
+        echo "NEEDS_AUTH (run: CLOUDSDK_ACTIVE_CONFIG_NAME=$cname $GCLOUD auth login ${acct:-<account>} --no-launch-browser)"
+        return 0
+    fi
     if [ -z "$proj" ]; then
         echo "(no project configured in '$cname')"
         return 0
@@ -300,11 +346,17 @@ show_quotas_for_cfg() {
 }
 
 probe_one_cfg() {
-    local cname="$1" acct="$2" proj="$3" req_region="${4:-}" region
+    local cname="$1" acct="$2" proj="$3" auth_state="${4:-READY}" req_region="${5:-}" region
     region="${req_region:-$(run_gcloud_cfg "$cname" config get-value compute/region 2>/dev/null || echo asia-southeast1)}"
     [ -n "$region" ] || region="asia-southeast1"
     [ -n "$proj" ] || proj="$(run_gcloud_cfg "$cname" config get-value core/project 2>/dev/null || true)"
     [ -n "$acct" ] || acct="$(run_gcloud_cfg "$cname" config get-value core/account 2>/dev/null || true)"
+
+    if [ "$auth_state" != "READY" ]; then
+        printf '%-10s %-28s %-30s %-5s %-8s %-8s %-30s %s\n' \
+            "$cname" "${acct:-unset}" "${proj:-unset}" "-" "-" "-" "-" "NEEDS_AUTH"
+        return 0
+    fi
 
     if [ -z "$proj" ]; then
         printf '%-10s %-28s %-28s %-5s %-8s %-8s %-28s %s\n' \
@@ -370,7 +422,8 @@ case "$cmd" in
         if [ -n "$CFG_NAME" ]; then
             acct="$(run_gcloud_cfg "$CFG_NAME" config get-value core/account 2>/dev/null || true)"
             proj="$(run_gcloud_cfg "$CFG_NAME" config get-value core/project 2>/dev/null || true)"
-            probe_one_cfg "$CFG_NAME" "$acct" "$proj" "$req_region"
+            auth_state="$(config_auth_state "$acct")"
+            probe_one_cfg "$CFG_NAME" "$acct" "$proj" "$auth_state" "$req_region"
         else
             run_parallel_for_cfgs probe_one_cfg "$req_region"
         fi
@@ -380,8 +433,11 @@ case "$cmd" in
             echo "=== gcloud configuration ($CFG_NAME) ==="
             run_gcloud_cfg "$CFG_NAME" config list
             echo ""
+            acct="$(run_gcloud_cfg "$CFG_NAME" config get-value core/account 2>/dev/null || true)"
+            proj="$(run_gcloud_cfg "$CFG_NAME" config get-value core/project 2>/dev/null || true)"
+            auth_state="$(config_auth_state "$acct")"
             echo "=== Compute Engine instances ($CFG_NAME) ==="
-            run_gcloud_cfg "$CFG_NAME" compute instances list || echo "(Compute Engine API not enabled yet or no instances)"
+            show_status_for_cfg "$CFG_NAME" "$acct" "$proj" "$auth_state"
         else
             echo "=== gcloud configurations ==="
             "$GCLOUD" config configurations list </dev/null || true
@@ -389,7 +445,7 @@ case "$cmd" in
             echo "=== Authenticated accounts ==="
             "$GCLOUD" auth list </dev/null || true
             echo ""
-            echo "=== Compute Engine instances (all authenticated configurations, parallel) ==="
+            echo "=== Compute Engine instances (all configurations, parallel) ==="
             run_parallel_for_cfgs show_status_for_cfg
         fi
         ;;
@@ -398,7 +454,8 @@ case "$cmd" in
         if [ -n "$CFG_NAME" ]; then
             acct="$(run_gcloud_cfg "$CFG_NAME" config get-value core/account 2>/dev/null || true)"
             proj="$(run_gcloud_cfg "$CFG_NAME" config get-value core/project 2>/dev/null || true)"
-            show_quotas_for_cfg "$CFG_NAME" "$acct" "$proj" "$req_region"
+            auth_state="$(config_auth_state "$acct")"
+            show_quotas_for_cfg "$CFG_NAME" "$acct" "$proj" "$auth_state" "$req_region"
         else
             run_parallel_for_cfgs show_quotas_for_cfg "$req_region"
         fi
