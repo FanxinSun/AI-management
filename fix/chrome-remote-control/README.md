@@ -7,12 +7,15 @@ Chrome 136+ / 144+ (observed here on Windows Chrome `158.0.8127.37`):
 2. When using `chrome://inspect/#remote-debugging` on `User Data` (`Local State` key `devtools.remote_debugging.user-enabled`), Chrome enforces `DevTools.RemoteDebugging.ConnectionPermission` (`"Allow remote debugging?"`) on **every new CDP WebSocket client connection**.
 3. There is **no built-in setting, `Local State` key, `chrome://flags` flag, or Enterprise Policy** to remember or permanently disable that `Allow` modal on `User Data` (`RemoteDebuggingAllowed` only enables or disables remote debugging globally; `DevToolsDebuggingRestrictions` is absent in Chrome `158.0.8127.37`).
 
-## Permanent Fix: Dedicated `--user-data-dir` + `--remote-debugging-port=9223`
+## Permanent Fix: Dedicated `--user-data-dir` + Multi-Slot CDP Ports (`9223`, `9224`)
 
-Running a separate Chrome instance with its own `--user-data-dir` (`C:\Users\ROG\AppData\Local\Google\Chrome\RemoteControl`) and `--remote-debugging-port=9223`:
-- Runs side-by-side with your regular Chrome (`User Data`) without port or lock conflicts (`9222` stays untouched if `User Data` holds it).
+Running dedicated Chrome instances with separate `--user-data-dir` folders (`RemoteControl` on port `9223`, `RemoteControl-2` on port `9224`, etc.):
+- Runs side-by-side with your regular Chrome (`User Data`) **and** with each other, allowing **two Google AI accounts (`200 USD` primary + `100 USD` secondary)** to probe Colab GPUs simultaneously with zero port or cookie conflicts (`9222` stays untouched if `User Data` holds it).
 - Never shows the `"Allow remote debugging?"` dialog — verified with two consecutive WebSocket `Target.getTargets` clients on headed Chrome `158.0.8127.37` connecting in 5 ms and 2 ms with zero prompts (and re-verified post-login at 57 ms and 1 ms).
-- **Persistent Login:** Signed in once to its Google account inside `Chrome (AI Control)` (`RemoteControl\Default`, `clear_on_exit` unset/`None`), so cookies and Google/Colab sessions persist across restarts and reboots. Note that regular Chrome (`User Data`) stores its own encrypted profiles separately (`Default`, `Profile 1`, `Profile 2`, `Profile 3`, each signed in to its own account); never copy cookies across directories and never launch an ad-hoc `--user-data-dir` (it will not have the saved login).
+- **Persistent Logins per Slot:**
+  - `--slot 1` (default, port `9223`, `C:\Users\<WinUser>\AppData\Local\Google\Chrome\RemoteControl`, shortcut `Chrome (AI Control).lnk`): signed in persistently to the secondary (`100 USD`) Google account.
+  - `--slot 2` (port `9224`, `C:\Users\<WinUser>\AppData\Local\Google\Chrome\RemoteControl-2`, shortcut `Chrome (AI Control 2).lnk`): dedicated isolated browser for the primary (`200 USD`) Google account (requires one-time sign-in).
+  - Never copy cookies across directories and never launch an ad-hoc `--user-data-dir` (it will not have saved logins).
 
 ## Install
 
@@ -21,30 +24,24 @@ bash ~/AI-management/fix/chrome-remote-control/install-chrome-remote-control.sh
 ```
 
 This creates:
-- `~/.local/bin/chrome-ai`
-- `C:\Users\<WinUser>\Desktop\Chrome (AI Control).lnk`
-- `C:\Users\<WinUser>\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Chrome (AI Control).lnk`
+- `~/.local/bin/chrome-ai` & `~/.local/bin/chrome-ai-watch`
+- `C:\Users\<WinUser>\Desktop\Chrome (AI Control).lnk` (port `9223`) and `Chrome (AI Control 2).lnk` (port `9224`)
+- Start Menu shortcuts for both slots under `Programs\`
 
-Both shortcuts launch:
+## Mandatory Agent Workflow (Always Open Dedicated Chrome AI Control Slots)
 
-```text
-"C:\Program Files\Google\Chrome\Application\chrome.exe" --remote-debugging-port=9223 --user-data-dir="C:\Users\ROG\AppData\Local\Google\Chrome\RemoteControl" --remote-allow-origins=* --no-first-run --no-default-browser-check
-```
-
-## Mandatory Agent Workflow (Always Open This Dedicated Chrome)
-
-When any AI agent needs Chrome remote control on this machine:
-1. **Always use `~/.local/bin/chrome-ai`** (port `9223`, `RemoteControl` dir, already signed in to its Google account). **Never** connect to regular Chrome (`User Data` / port `9222` / `DevToolsActivePort`, which prompts `"Allow remote debugging?"` on every WebSocket client) and **never** invent another `--user-data-dir`.
-2. **Start / open URL / discover WS endpoint:**
+When any AI agent needs Chrome remote control (including dual-account Colab GPU probing) on this machine:
+1. **Always use `~/.local/bin/chrome-ai`** (`--slot 1` port `9223` / `--slot 2` port `9224`). **Never** connect to regular Chrome (`User Data` / port `9222` / `DevToolsActivePort`, which prompts `"Allow remote debugging?"` on every WebSocket client) and **never** invent another `--user-data-dir`.
+2. **Start / probe / open URL across one or both slots:**
    ```bash
-   ~/.local/bin/chrome-ai                                   # ensure running, print ws://127.0.0.1:9223/devtools/browser/...
-   ~/.local/bin/chrome-ai --status                          # check status without launching
-   ~/.local/bin/chrome-ai --open https://colab.research.google.com  # open URL in RemoteControl Chrome
-   ~/.local/bin/chrome-ai --stop                            # stop only the RemoteControl Chrome instance
+   ~/.local/bin/chrome-ai --all --status                                       # probe both ports 9223 and 9224 at once
+   ~/.local/bin/chrome-ai --open https://colab.research.google.com             # slot 1 (port 9223)
+   ~/.local/bin/chrome-ai --slot 2 --open https://colab.research.google.com    # slot 2 (port 9224)
+   ~/.local/bin/chrome-ai [--slot 1|2] --stop                                  # stop only that slot (--all stops both)
    ```
 3. **Connect from Windows runtime (`node.exe` / `powershell.exe`) with `</dev/null`:**
-   - `--remote-debugging-port=9223` serves `http://127.0.0.1:9223/json/version` (`webSocketDebuggerUrl`) and does **not** write a `DevToolsActivePort` file.
-   - Because WSL2 NAT mode separates Linux `127.0.0.1` from Windows `127.0.0.1`, connect using Windows `node.exe` (`/mnt/c/Program Files/nodejs/node.exe`) or `powershell.exe` on `http://127.0.0.1:9223/json/version`.
+   - Each slot serves `http://127.0.0.1:<9223|9224>/json/version` (`webSocketDebuggerUrl`) and does **not** write a `DevToolsActivePort` file.
+   - Because WSL2 NAT mode separates Linux `127.0.0.1` from Windows `127.0.0.1`, connect using Windows `node.exe` (`/mnt/c/Program Files/nodejs/node.exe`) or `powershell.exe` on `http://127.0.0.1:<port>/json/version`.
    - **Critical WSL2 hang guard:** Always pass **`</dev/null`** when invoking Windows executables (`powershell.exe`, `cmd.exe`, `node.exe`, `tasklist.exe`) from non-interactive agent shells so they never hang reading open stdin.
 
 ```bash
@@ -54,7 +51,7 @@ powershell.exe -NoProfile -NonInteractive -Command "(Invoke-WebRequest -UseBasic
 
 ## Zero-Gap CDP Watcher (`chrome-ai-watch`)
 
-Instead of hand-chaining LLM `schedule` turns or writing ad-hoc `.mjs` scripts, run `~/.local/bin/chrome-ai-watch` as a background command (`</dev/null` is handled automatically):
+Instead of hand-chaining LLM `schedule` turns or writing ad-hoc `.mjs` scripts, run `~/.local/bin/chrome-ai-watch` (`--port 9223` for slot 1 or `--port 9224` for slot 2) as a background command (`</dev/null` is handled automatically):
 
 ```bash
 # One-shot JSON inspection of the matching Colab tab + outputframe.html iframes

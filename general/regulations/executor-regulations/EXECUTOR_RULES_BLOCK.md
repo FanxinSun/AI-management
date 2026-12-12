@@ -183,20 +183,24 @@ keystroke (§1).
     the design of what you build: a resumable script keeps what is on disk, and a run the user turned away from is a
     test (E22). A question whose answer is there is not asked, and the format of a script is never a question. If one
     thing truly blocks the work, ask that one thing in one line and say where you looked.
-26. **E26 · Cloud compute: the designated target, and the user's GPU order (B34; user, 2026-11-28 and 2026-11-29).**
-    This machine has the `colab` CLI and `gdrive` CLI under the user's Google Colab Ultra subscription (`T4`, `L4`,
-    `A100`, `H100` GPUs), and `gcp-cpu-ctl` / `gcloud` for heavy parallel or high-RAM CPU jobs. When a plan, handover or
-    instruction calls for remote cloud compute (Google Colab or GCP Compute), never substitute local machine hardware or
-    provision a local environment without the user's explicit yes. **GPU order (user, 2026-11-29), for any session that
-    wants a GPU:** (1) check through the Colab CLI for a GPU stronger than the local RTX 5080; (2) if the CLI fails, open
-    Colab in the browser through the dedicated AI-control Chrome (`~/.local/bin/chrome-ai`, never the user's own
-    Chrome), and if a stronger GPU is available, upload the script there, run it and watch it; (3) only if both failed,
-    use the local RTX 5080. Start the job on the CLI's `T4` at once while you check for a stronger GPU (user,
-    2026-12-02: "run on CLI T4 first, meanwhile check other GPU's availability"), and `colab stop` a runtime you leave.
-    Evidence of the GPU is the connected-runtime badge or `nvidia-smi`, never the request.
-    - How: `general/guides/colab-local-control/COLAB_LOCAL_CONTROL.md` (the `colab-cli` skill),
-      `~/GCP_CPU_LOCAL_CONTROL.md` (the `gcp-cpu-compute` skill), and `fix/chrome-remote-control/README.md` (the
-      AI-control Chrome: its port, its profile folder, and `</dev/null` for Windows programs called from WSL).
+26. **E26 · Cloud compute: the designated target, dual-account probing, and the user's GPU order (B34; user, 2026-11-28,
+    2026-11-29, and 2026-12-12).** This machine has `colab-acct` / `colab` and `gdrive` CLIs across **both** of the
+    user's Google AI subscriptions (`200 USD` primary + `100 USD` secondary; `T4`, `L4`, `A100`, `H100` GPUs), plus
+    `gcp-cpu-ctl` / `gcloud` across both accounts for heavy parallel or high-RAM CPU jobs. Probe **both** accounts at
+    the same time (`colab-acct probe`/`lottery`, `chrome-ai --slot 1|2`, `gcp-cpu-ctl status`/`quotas`) for stronger GPU/CPU
+    lottery capacity. When a plan, handover or instruction calls for remote cloud compute (Google Colab or GCP Compute),
+    never substitute local machine hardware or provision a local environment without the user's explicit yes. **GPU order
+    (user, 2026-11-29), for any session that wants a GPU:** (1) probe **both** accounts through the Colab CLI
+    (`colab-acct lottery` / `colab`) for a GPU stronger than the local RTX 5080; (2) if CLI fails, open Colab in the
+    browser across both AI-control Chrome slots (`~/.local/bin/chrome-ai` port `9223` and `--slot 2` port `9224`, never
+    the user's own `User Data` Chrome), and if a stronger GPU is available, upload the script there, run it and watch it
+    (`chrome-ai-watch`); (3) only if both failed across both accounts, use the local RTX 5080. Start the job on the
+    CLI's `T4` at once while probing stronger GPUs across both accounts (user, 2026-12-02: "run on CLI T4 first, meanwhile
+    check other GPU's availability"), and `colab stop` any runtime you leave or spare winner. Evidence of the GPU is the
+    connected-runtime badge or `nvidia-smi`, never the request.
+    - How: `general/guides/colab-local-control/COLAB_LOCAL_CONTROL.md` (the `colab-cli` skill & `colab-acct`),
+      `~/GCP_CPU_LOCAL_CONTROL.md` (the `gcp-cpu-compute` skill & `~/AI-management-private`), and
+      `fix/chrome-remote-control/README.md` (AI-control Chrome `--slot 1|2`, `</dev/null` for Windows programs from WSL).
 27. **E27 · Restore what was there, in the same mode; read the screen first; relaunch a job in its own tab (B36; user,
     2026-11-28 and 2026-12-02).** When restoring sessions after a crash, restore tabs into their original windows
     identically, and resume with the exact same mode and flags as the previous run: if a session was run with

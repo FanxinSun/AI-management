@@ -450,23 +450,20 @@ These are suggestions from the manager's own mistakes. Several executor failures
       say where you looked.
     - The format of a script is never put to the user.
 34. **B34 · Cloud compute and execution target governance (user, 2026-11-28; GPU order 2026-11-29; parallel start
-    2026-12-02).**
-    - **Capability and fidelity:** this machine has the `colab` and `gdrive` CLIs under the user's Google Colab Ultra
-      subscription (`T4`, `L4`, `A100`, `H100` GPUs and TPUs) and `gcp-cpu-ctl` / `gcloud` for large CPU jobs. Never
-      overlook them, and never call Colab unavailable without checking (`colab version; colab sessions`). Where a
-      plan, step or user designates cloud compute, never substitute local hardware without the user's explicit yes.
-    - **GPU order (user, 2026-11-29):** (1) the Colab CLI, for a GPU stronger than the local RTX 5080; (2) if the CLI
-      fails, Colab in the browser through the AI-control Chrome (`~/.local/bin/chrome-ai`, never the user's own
-      Chrome): if a stronger GPU is available there, upload the script, run it and watch it; (3) only if both failed,
-      the local RTX 5080. A tier at capacity falls back to another tier inside step 1 or 2. The GPU's evidence is
-      the connected-runtime badge or `nvidia-smi`, never the request.
-    - **Parallel start-fast (user, 2026-12-02: "run on CLI T4 first, meanwhile check other GPU's availability"):**
-      start on the CLI's `T4` at once while stronger GPUs are checked; move to one that is confirmed, and
-      `colab stop` the runtime you leave.
-    - How: [`COLAB_LOCAL_CONTROL.md`](../../guides/colab-local-control/COLAB_LOCAL_CONTROL.md) (limits and errors:
-      `HTTP 503` on assignment is capacity, `HTTP 408` on an upload is the chunk size),
-      [`fix/chrome-remote-control/README.md`](../../../fix/chrome-remote-control/README.md) (the AI-control Chrome)
-      and `~/GCP_CPU_LOCAL_CONTROL.md`.
+    2026-12-02; dual accounts 2026-12-12).**
+    - **Capability and fidelity:** two Google AI accounts (`200 USD` primary + `100 USD` secondary; IDs in private repo)
+      run `colab-acct`/`colab` (`T4`, `L4`, `A100`, `H100`, TPUs), `gdrive`, and `gcp-cpu-ctl`/`gcloud` for large CPU
+      jobs. Probe **both** accounts simultaneously for Colab GPU and Cloud CPU/GPU (`colab-acct probe`/`lottery`,
+      `gcp-cpu-ctl status`/`quotas`); never call Colab unavailable without checking, or substitute local hardware on a
+      cloud-designated step without the user's yes.
+    - **GPU order (user, 2026-11-29):** (1) Colab CLI across **both** accounts (`colab-acct lottery` / `colab`) for a
+      GPU above local RTX 5080; (2) if CLI fails, Chrome AI Control (`chrome-ai` ports `9223`/`9224`) across both
+      accounts; (3) only if both failed, local RTX 5080. Evidence is the connected-runtime badge or `nvidia-smi`.
+    - **Parallel start-fast (user, 2026-12-02):** start CLI `T4` at once while probing stronger GPUs across both
+      accounts; move to a confirmed one and `colab stop` spare runtimes.
+    - How: [`COLAB_LOCAL_CONTROL.md`](../../guides/colab-local-control/COLAB_LOCAL_CONTROL.md),
+      [`fix/chrome-remote-control/README.md`](../../../fix/chrome-remote-control/README.md) and
+      `~/GCP_CPU_LOCAL_CONTROL.md`.
 35. **B35 · Dispatch non-conflicting idle workers immediately; never serialize on background jobs (user,
     2026-11-28).** When an executor stops (quota, rate limit or blocker) while another worker sits idle at its prompt,
     even one that owns a background job with no file or write conflict (a local GBDT job beside Colab GPU training),

@@ -185,7 +185,7 @@ case "$mode" in
 Rules from these files that sessions have broken:
 - A download the user will run is delivered as a script copied and adapted from $REPO/general/templates/download-ui/fetch_dst.py and download_wrapper.sh (in-place dashboard, narrow layout below 100 columns, status subcommand, resume, verification, single-instance guard, exit codes 0/1/2/3); never an improvised downloader. If the task processes the downloaded files, wire processing, checks, and bridge wakeup per $REPO/general/guides/chunked-pipeline-workflow/CHUNKED_PIPELINE_GUIDE.md rather than stopping silently after SHA256SUMS.
 - When the user has to run something, the complete copy-paste command is the last thing in your closing message (E14).
-- Cloud compute awareness & fidelity (B34 / E26): colab CLI (~/.local/bin/colab, Google Colab Ultra: T4/L4/A100/H100) + gdrive CLI and gcp-cpu-ctl (GCP C4D/H4D) are available on this machine; never unilaterally substitute local machine hardware when a plan/task designates cloud compute."
+- Cloud compute awareness & fidelity (B34 / E26): dual Google AI subscriptions (200 USD primary + 100 USD secondary; private mappings in ~/AI-management-private) power colab-acct / colab (~/.local/bin/colab, T4/L4/A100/H100), chrome-ai (--slot 1 port 9223 / --slot 2 port 9224), gdrive, and gcp-cpu-ctl (GCP C4D/H4D). Probe both accounts simultaneously for Colab GPU and Cloud CPU/GPU; never unilaterally substitute local machine hardware when a plan/task designates cloud compute."
     jq -n --arg e "$mode" --arg n "$note" '{hookSpecificOutput:{hookEventName:$e, additionalContext:$n}}'
     exit 0
     ;;

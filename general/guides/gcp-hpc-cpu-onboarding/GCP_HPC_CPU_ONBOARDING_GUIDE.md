@@ -19,16 +19,17 @@ Recorded on **2026-11-27** from a live WSL2 onboarding session evaluating Google
 
 ---
 
-## 2. Google AI Ultra Cloud Credits: Avoiding the $5 Prepay Trap
+## 2. Google AI Plan Cloud Credits & Dual-Account Setup (Avoiding the $5 Prepay Trap)
 
 Per `developers.google.com/program/plans-and-pricing`, `developers.google.com/profile/help/benefits`, `ai.google.dev/gemini-api/docs/billing`, and `cloud.google.com/skus/exclusions`:
 
 1. **Colab Compute Units vs. Google Developer Program Cloud Credits:**
-   - **Colab Compute Units** (e.g., up to 2,000/month on Ultra) cover **only** consumer Colab GPUs/TPUs and preset runtimes — never Compute Engine `H4D`/`C4D`.
+   - The user maintains **two Google AI subscriptions** (**`200 USD` primary account** + **`100 USD` secondary account**; emails, Chrome profiles, and `gcloud` configs live in `~/AI-management-private/general/guides/gcp-cpu-private/GCP_ACCOUNT_CREDENTIALS.md`). Probe **both** accounts simultaneously (`gcp-cpu-ctl status`, `gcp-cpu-ctl quotas`, `colab-acct probe`/`lottery`, `chrome-ai --all --status`) for stronger Cloud CPU/GPU quota and lottery allocation.
+   - **Colab Compute Units** cover **only** consumer Colab GPUs/TPUs and preset runtimes — never Compute Engine `H4D`/`C4D`.
    - **Monthly GenAI & Cloud Developer Credits** (via Google Developer Program, bundled with Google One AI tiers):
      - Google AI Pro: **$10 USD/month**
-     - Google AI Ultra (20 TB / 5x): **$40 USD/month** (e.g., `$51.32 SGD` converted at claim time)
-     - Google AI Ultra (30 TB / 20x): **$100 USD/month**
+     - Google AI Ultra 5x ($100/month tier): **$40 USD/month** (e.g., `$51.32 SGD` converted at claim time)
+     - Google AI Ultra 20x ($200/month flagship tier): **$100 USD/month**
      - Valid **12 months** per monthly grant; non-retroactive before creating your Developer Program profile.
 2. **Do NOT click "Set up billing" inside `aistudio.google.com/billing` for Compute Engine:**
    - Since March 23, 2026, AI Studio defaults new accounts to **Prepay**, requiring a **$5 USD minimum non-refundable credit purchase** upfront — and per Google's docs, *"Prepay credits apply only to Gemini API usage costs; you can't use them to pay for other Google Cloud services."*
@@ -44,7 +45,7 @@ Per `developers.google.com/program/plans-and-pricing`, `developers.google.com/pr
 
 ## 3. Human–Agent Co-Execution Pattern ("Break-Down Teaching" on WSL2 Chrome)
 
-> **Zero-Prompt AI Browser Default (`chrome-ai`, added 2026-12-01):** Always open and use the dedicated `Chrome (AI Control)` profile (`~/.local/bin/chrome-ai` -> `http://127.0.0.1:9223/json/version`, `--user-data-dir="...\Google\Chrome\RemoteControl"`, persistently signed in to its Google account, zero `"Allow remote debugging?"` popups; see [`fix/chrome-remote-control/`](../../../fix/chrome-remote-control/README.md)) instead of regular Chrome `User Data\DevToolsActivePort` (port `9222`). Always pass `</dev/null` to Windows executables (`powershell.exe`, `node.exe`) called from WSL2 so stdin never hangs. The steps below only apply when specifically attaching to the user's main `User Data` profile instead.
+> **Zero-Prompt AI Browser Default (`chrome-ai`, added 2026-12-01; `--slot 1|2` 2026-12-12):** Always open and use the dedicated `Chrome (AI Control)` instances (`~/.local/bin/chrome-ai` slot `1` port `9223` `...\Google\Chrome\RemoteControl` and `--slot 2` port `9224` `...\Google\Chrome\RemoteControl-2`, zero `"Allow remote debugging?"` popups; see [`fix/chrome-remote-control/`](../../../fix/chrome-remote-control/README.md)) instead of regular Chrome `User Data\DevToolsActivePort` (port `9222`). Always pass `</dev/null` to Windows executables (`powershell.exe`, `node.exe`) called from WSL2 so stdin never hangs. The steps below only apply when specifically attaching to the user's main `User Data` profile instead.
 
 System safety policies strictly prohibit an agent from clicking browser security consent gates (`chrome://inspect/#remote-debugging` toggle, CDP **"Allow"** popups, Google OAuth consent) or filling personal payment/card forms — even when the user grants blanket permission in chat. Rather than stopping at a monolithic refusal ("I cannot do this"), breaking the workflow into atomic agent-prepared steps + single human gate clicks makes the collaboration fast and seamless:
 
@@ -72,9 +73,13 @@ System safety policies strictly prohibit an agent from clicking browser security
 
 Any AI session choosing CPU compute on this machine must first inspect the live project-wide cap (`CPUS-ALL-REGIONS-per-project`) and per-family quotas (`CPUS-PER-VM-FAMILY-per-project-region`) before provisioning:
 
+### Live Quota Check Across Both Accounts Before Choosing Mode 1 vs. Mode 2
 ```bash
+# Probe ALL authenticated gcloud configurations/accounts and project-wide/per-family CPU quotas:
 gcp-cpu-ctl status
-gcloud beta quotas info describe CPUS-ALL-REGIONS-per-project --service=compute.googleapis.com --format="value(dimensionsInfos[0].details.value)"
+gcp-cpu-ctl quotas asia-southeast1
+# Or target a specific named gcloud configuration (`--config primary` vs `--config default`):
+gcp-cpu-ctl quotas asia-southeast1 --config primary
 ```
 
 ### Mode 1 — Parallel Co-Execution with Local 9800X3D (when `CPUS_ALL_REGIONS <= 24`)

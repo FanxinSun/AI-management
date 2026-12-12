@@ -100,10 +100,10 @@ The repository is organized at the top level by **target AI brand** (`general/`,
   Windows Terminal console input injection, `tmux send-keys`, the dialog guard, session titles and model switching. Host fixes (clipboard paste, keyboard, Codex `app-server` socket) are in `fix/`.
 * **[Muse CLI Local WSL2 Connection Guide](general/guides/muse-cli-wsl/MUSE_CLI_WSL_GUIDE.md)**  
   WSL2 installation (`muse-cli`), zero-interruption background Windows Chrome `NetworkService` memory cookie sync (`sync_muse_cookies_wsl.sh`), token lifecycle, and agent-safe commands.
-* **[Google Colab Ultra & Drive Local Control Guide](general/guides/colab-local-control/COLAB_LOCAL_CONTROL.md)**  
-  Drive Google Colab GPU runtimes (T4, L4, A100, H100) and Google Drive CLI (`gdrive`) from the terminal under the user's Colab Ultra subscription, session lifecycle, non-interactive execution (`colab exec`), Drive mounting, and cross-brand `colab-cli` skill.
+* **[Google Colab Dual-Account & Drive Local Control Guide](general/guides/colab-local-control/COLAB_LOCAL_CONTROL.md)**  
+  Drive Google Colab GPU runtimes (`T4`, `L4`, `A100`, `H100`) and Google Drive CLI (`gdrive`) from the terminal across **both** active Google AI subscriptions (`200 USD` primary + `100 USD` secondary) via isolated `colab-acct` profiles (`probe`/`lottery`), session lifecycle, non-interactive execution (`colab exec`), Drive mounting, and cross-brand `colab-cli` skill.
 * **[Google Cloud HPC CPU Onboarding & Co-Execution Guide](general/guides/gcp-hpc-cpu-onboarding/GCP_HPC_CPU_ONBOARDING_GUIDE.md)**  
-  Colab CPU vs. Zen 5 desktop vs. GCP `H4D`/`C4D`, `$0`-upfront Ultra Developer Program credit onboarding (avoiding the `$5` Prepay trap), SKU exclusions, WSL2 multi-profile CDP human–agent break-down workflow, and cross-brand `gcp-cpu-compute` skill installer ([`install-gcp-cpu-skill.sh`](general/guides/gcp-hpc-cpu-onboarding/install-gcp-cpu-skill.sh)).
+  Colab CPU vs. Zen 5 desktop vs. GCP `H4D`/`C4D`, `$0`-upfront Developer Program credit onboarding (avoiding the `$5` Prepay trap), dual-account quota probing (`gcp-cpu-ctl status`/`quotas`), SKU exclusions, WSL2 multi-profile CDP human–agent break-down workflow, and cross-brand `gcp-cpu-compute` skill installer ([`install-gcp-cpu-skill.sh`](general/guides/gcp-hpc-cpu-onboarding/install-gcp-cpu-skill.sh)).
 * **[Poe.com CLI Local WSL2 Connection Guide](general/guides/poe-cli-wsl/POE_CLI_WSL_GUIDE.md)**  
   Drive Poe.com models (Claude-Fable-5.1, Claude 3.5/4.5, Gemini 3.8/4 Flash, Grok, GPT) from the terminal via points-billed execution on the user's Poe account, zero-interruption background Windows Chrome cookie sync (`sync_poe_cookies_wsl.sh`), and cross-brand `poe-cli` skill.
 * **[macOS iMessage & chat.db Automation Guide](general/guides/macos-messages-automation/MACOS_MESSAGES_AUTOMATION_GUIDE.md)**  
@@ -162,7 +162,7 @@ The repository is organized at the top level by **target AI brand** (`general/`,
 * **[ASUS Aura Sync Box Fan LEDs (`asus-aura-fans`)](fix/asus-aura-fans/README.md)**: CLI tool (`set-fan-leds.sh` / `set-fan-leds.ps1`) for chassis ARGB dimming.
 * **[Samsung Odyssey G8 (`samsung-odyssey-g8`)](fix/samsung-odyssey-g8/README.md)**: Display configuration, VSS auditing, and Night Light / Iris triage.
 * **[Codex `app-server` Socket Starvation (`codex-app-server-socket`)](fix/codex-app-server-socket/README.md)**: "workspace routing discovery timed out" when a supervisor floods the Codex socket; diagnosis and fix.
-* **[Dedicated Chrome AI Control (`chrome-remote-control`)](fix/chrome-remote-control/README.md)**: Permanent zero-prompt CDP Chrome profile (`~/.local/bin/chrome-ai`, port `9223`, `--user-data-dir=...\RemoteControl`, persistently signed in to its Google account) with Windows shortcuts (`Chrome (AI Control).lnk`). AI agents must always open/attach to this dedicated Chrome instead of regular Chrome (`User Data` / port `9222`), avoiding `"Allow remote debugging?"` prompts.
+* **[Dedicated Chrome AI Control (`chrome-remote-control`)](fix/chrome-remote-control/README.md)**: Permanent zero-prompt multi-slot CDP Chrome profiles (`~/.local/bin/chrome-ai` slot `1` port `9223` `...\RemoteControl` and `--slot 2` port `9224` `...\RemoteControl-2`, persistently signed in per Google AI account, plus `chrome-ai-watch`) with Windows shortcuts (`Chrome (AI Control).lnk`, `Chrome (AI Control 2).lnk`). AI agents must probe/attach across these dedicated slots rather than regular Chrome (`User Data` / port `9222`), avoiding `"Allow remote debugging?"` prompts.
 
 ## 6. Project Visualization Kit — `viz/` (a git submodule)
 
@@ -245,7 +245,7 @@ If Buy Me a Coffee is not convenient, [Alipay](assets/alipay.jpg) is also availa
 │       ├── agent-control-macos/       # How_to_Control_Agent_Sessions_macOS.md
 │       ├── agent-control-wsl/         # How_to_Control_Agent_Sessions_WSL.md
 │       ├── chunked-pipeline-workflow/ # CHUNKED_PIPELINE_GUIDE.md
-│       ├── colab-local-control/       # COLAB_LOCAL_CONTROL.md, SKILL.md, install-colab-cli-skill.sh
+│       ├── colab-local-control/       # COLAB_LOCAL_CONTROL.md, SKILL.md, colab-acct, install-colab-cli-skill.sh
 │       ├── gcp-hpc-cpu-onboarding/    # GCP_HPC_CPU_ONBOARDING_GUIDE.md, SKILL.md, install-gcp-cpu-skill.sh
 │       ├── macos-messages-automation/ # MACOS_MESSAGES_AUTOMATION_GUIDE.md
 │       ├── muse-cli-wsl/              # MUSE_CLI_WSL_GUIDE.md, sync_muse_cookies_wsl.sh
@@ -284,7 +284,7 @@ If Buy Me a Coffee is not convenient, [Alipay](assets/alipay.jpg) is also availa
 │       └── agent-bridge/              # SKILL.md, install-agent-bridge.sh
 ├── fix/
 │   ├── asus-aura-fans/                # README.md, set-fan-leds.ps1, set-fan-leds.sh
-│   ├── chrome-remote-control/         # README.md, chrome-ai, install-chrome-remote-control.sh
+│   ├── chrome-remote-control/         # README.md, chrome-ai, chrome-ai-watch, install-chrome-remote-control.sh
 │   ├── codex-app-server-socket/       # README.md
 │   ├── nuphy-air96/                   # README.md, apply-nuphy-air96-mappings.sh, default.json
 │   ├── samsung-odyssey-g8/            # README.md, check-display.ps1, check-display.sh

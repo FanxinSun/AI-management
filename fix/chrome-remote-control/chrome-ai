@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Manage and connect to the dedicated zero-prompt Chrome (AI Control) instance on WSL2.
-# Uses a non-default --user-data-dir (RemoteControl) with --remote-debugging-port=9223 so Chrome
-# never shows the "Allow remote debugging?" modal on CDP WebSocket connections.
+# Manage and connect to the dedicated zero-prompt Chrome (AI Control) instances on WSL2.
+# Supports multiple isolated account slots running side-by-side:
+#   --slot 1 (default): port 9223, C:\Users\<WinUser>\AppData\Local\Google\Chrome\RemoteControl
+#   --slot 2:           port 9224, C:\Users\<WinUser>\AppData\Local\Google\Chrome\RemoteControl-2
+# Never shows the "Allow remote debugging?" modal on CDP WebSocket connections.
 set -euo pipefail
 
-PORT="${CHROME_AI_PORT:-9223}"
-CHROME_EXE_WIN="${CHROME_AI_EXE:-C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe}"
 CMD_EXE="/mnt/c/WINDOWS/System32/cmd.exe"
 PS_EXE="/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe"
 if [[ ! -x "$PS_EXE" ]]; then
@@ -21,30 +21,66 @@ else
     WIN_USER="ROG"
 fi
 
-WIN_DATA_DIR="${CHROME_AI_DATA_DIR:-C:\\Users\\${WIN_USER}\\AppData\\Local\\Google\\Chrome\\RemoteControl}"
+SLOT="${CHROME_AI_SLOT:-1}"
+PORT_OVERRIDE="${CHROME_AI_PORT:-}"
+DATA_DIR_OVERRIDE="${CHROME_AI_DATA_DIR:-}"
+
+slot_port() {
+    local s="$1"
+    if [[ "$s" == "1" && -n "$PORT_OVERRIDE" ]]; then
+        printf '%s' "$PORT_OVERRIDE"
+    elif [[ "$s" -ge 1 ]] 2>/dev/null; then
+        printf '%s' "$((9222 + s))"
+    else
+        echo "chrome-ai: invalid --slot '$s' (expected integer >= 1)" >&2
+        return 2
+    fi
+}
+
+slot_data_dir() {
+    local s="$1"
+    if [[ -n "$DATA_DIR_OVERRIDE" ]]; then
+        printf '%s' "$DATA_DIR_OVERRIDE"
+    elif [[ "$s" == "1" ]]; then
+        printf 'C:\\Users\\%s\\AppData\\Local\\Google\\Chrome\\RemoteControl' "$WIN_USER"
+    else
+        printf 'C:\\Users\\%s\\AppData\\Local\\Google\\Chrome\\RemoteControl-%s' "$WIN_USER" "$s"
+    fi
+}
 
 usage() {
     cat <<'EOF'
-Usage: chrome-ai [--status | --ws | --json | --open URL | --stop | --help]
+Usage: chrome-ai [--slot N] [--all] [--status | --ws | --json | --open URL | --stop | --selftest | --help]
 
-Manages the dedicated "Chrome (AI Control)" browser instance on Windows from WSL2:
-  User Data Dir : C:\Users\<WinUser>\AppData\Local\Google\Chrome\RemoteControl
-  Debug Port    : 9223 (override with CHROME_AI_PORT)
+Manages dedicated "Chrome (AI Control)" browser instances on Windows from WSL2:
+  Slot 1 (default): port 9223, C:\Users\<WinUser>\AppData\Local\Google\Chrome\RemoteControl
+  Slot 2:           port 9224, C:\Users\<WinUser>\AppData\Local\Google\Chrome\RemoteControl-2
+  Slot N (N >= 2):  port 9222+N, ...\Google\Chrome\RemoteControl-N
 
 Options:
-  (no args)     Ensure Chrome (AI Control) is running and print its WebSocket URL
-  --status      Check if port 9223 is listening (exit 0 running, 1 stopped; does not launch)
-  --ws          Ensure running and print only ws://127.0.0.1:<port>/devtools/browser/...
-  --json        Ensure running and print raw /json/version JSON
-  --open URL    Ensure running and open URL in the RemoteControl Chrome instance
-  --stop        Stop only Chrome processes using the RemoteControl user-data-dir
-  --help, -h    Show this help
+  --slot N, --profile N  Target instance slot N (default: CHROME_AI_SLOT or 1)
+  --all                  With --status or --stop, operate across slots 1 and 2
+  (no args)              Ensure target slot is running and print its WebSocket URL
+  --status               Check if slot port is listening (exit 0 running, 1 stopped; does not launch)
+  --ws                   Ensure running and print only ws://127.0.0.1:<port>/devtools/browser/...
+  --json                 Ensure running and print raw /json/version JSON
+  --open URL             Ensure running and open URL in the target Chrome AI Control instance
+  --stop                 Stop only Chrome processes matching the target slot's user-data-dir
+  --selftest             Run offline slot/port/dir parsing & stop-filter unit checks
+  --help, -h             Show this help
 EOF
 }
 
 fetch_version_json() {
+    local port="$1"
     (cd /mnt/c && "$PS_EXE" -NoProfile -NonInteractive -Command \
-        "try { (Invoke-WebRequest -UseBasicParsing -Uri 'http://127.0.0.1:${PORT}/json/version' -TimeoutSec 2).Content } catch { exit 1 }" </dev/null 2>/dev/null) | tr -d '\r'
+        "try { (Invoke-WebRequest -UseBasicParsing -Uri 'http://127.0.0.1:${port}/json/version' -TimeoutSec 2).Content } catch { exit 1 }" </dev/null 2>/dev/null) | tr -d '\r'
+}
+
+fetch_pages_summary() {
+    local port="$1"
+    (cd /mnt/c && "$PS_EXE" -NoProfile -NonInteractive -Command \
+        "try { (Invoke-WebRequest -UseBasicParsing -Uri 'http://127.0.0.1:${port}/json/list' -TimeoutSec 2).Content } catch { exit 1 }" </dev/null 2>/dev/null) | tr -d '\r'
 }
 
 extract_ws() {
@@ -52,12 +88,13 @@ extract_ws() {
 }
 
 launch_chrome() {
-    local url="${1:-about:blank}"
+    local port="$1" win_dir="$2" url="${3:-about:blank}"
+    local chrome_exe="${CHROME_AI_EXE:-C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe}"
     (cd /mnt/c && "$PS_EXE" -NoProfile -NonInteractive -Command "
-        New-Item -ItemType Directory -Force -Path '${WIN_DATA_DIR}' | Out-Null
-        Start-Process -FilePath '${CHROME_EXE_WIN}' -ArgumentList @(
-            '--remote-debugging-port=${PORT}',
-            '--user-data-dir=${WIN_DATA_DIR}',
+        New-Item -ItemType Directory -Force -Path '${win_dir}' | Out-Null
+        Start-Process -FilePath '${chrome_exe}' -ArgumentList @(
+            '--remote-debugging-port=${port}',
+            '--user-data-dir=${win_dir}',
             '--remote-allow-origins=*',
             '--no-first-run',
             '--no-default-browser-check',
@@ -67,22 +104,74 @@ launch_chrome() {
 }
 
 wait_for_ready() {
-    local i json=""
+    local port="$1" i json=""
     for i in $(seq 1 30); do
-        if json="$(fetch_version_json)" && [[ -n "$json" ]]; then
+        if json="$(fetch_version_json "$port")" && [[ -n "$json" ]]; then
             printf '%s\n' "$json"
             return 0
         fi
         sleep 0.5
     done
-    echo "chrome-ai: timed out waiting for http://127.0.0.1:${PORT}/json/version" >&2
+    echo "chrome-ai: timed out waiting for http://127.0.0.1:${port}/json/version" >&2
     return 1
 }
 
+stop_slot() {
+    local win_dir="$1" s="$2"
+    (cd /mnt/c && WSLENV="${WSLENV:+${WSLENV}:}CHROME_AI_STOP_DIR" CHROME_AI_STOP_DIR="$win_dir" "$PS_EXE" -NoProfile -NonInteractive -Command '
+        $pat = [regex]::Escape($env:CHROME_AI_STOP_DIR) + "(?=[\x22\s]|$)"
+        Get-CimInstance Win32_Process -Filter "name='\''chrome.exe'\''" |
+          Where-Object { $_.CommandLine -match $pat } |
+          ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+    ' </dev/null)
+    echo "stopped Chrome AI Control slot ${s} (${win_dir}, if running)"
+}
+
+status_slot() {
+    local s="$1" port="$2" win_dir="$3"
+    local json ws pages count
+    if json="$(fetch_version_json "$port")" && [[ -n "$json" ]]; then
+        ws="$(printf '%s' "$json" | extract_ws)"
+        pages="$(fetch_pages_summary "$port" || true)"
+        count="$(printf '%s' "$pages" | python3 -c 'import json,sys
+try:
+    d=json.load(sys.stdin); print(len([x for x in d if x.get("type")=="page"]))
+except Exception:
+    print("?")' 2>/dev/null)"
+        printf 'slot=%s port=%s dir=%s running pages=%s %s\n' "$s" "$port" "$win_dir" "$count" "$ws"
+        return 0
+    fi
+    printf 'slot=%s port=%s dir=%s stopped\n' "$s" "$port" "$win_dir"
+    return 1
+}
+
+run_selftest() {
+    [[ "$(slot_port 1)" == "9223" ]] || { echo "FAIL slot 1 port" >&2; return 1; }
+    [[ "$(slot_port 2)" == "9224" ]] || { echo "FAIL slot 2 port" >&2; return 1; }
+    [[ "$(slot_data_dir 1)" == *"\\Google\\Chrome\\RemoteControl" ]] || { echo "FAIL slot 1 dir" >&2; return 1; }
+    [[ "$(slot_data_dir 2)" == *"\\Google\\Chrome\\RemoteControl-2" ]] || { echo "FAIL slot 2 dir" >&2; return 1; }
+    python3 - "$(slot_data_dir 1)" "$(slot_data_dir 2)" <<'PY'
+import re, sys
+d1, d2 = sys.argv[1], sys.argv[2]
+pat = re.compile(re.escape(d1) + r'(?=["\s]|$)')
+assert pat.search(f'chrome.exe --user-data-dir="{d1}" --remote-debugging-port=9223')
+assert pat.search(f'chrome.exe --user-data-dir={d1}')
+assert not pat.search(f'chrome.exe --user-data-dir="{d2}" --remote-debugging-port=9224'), "slot 1 pattern must not match slot 2!"
+PY
+    echo "chrome-ai selftest: ok"
+}
+
 MODE="ensure"
+ALL_SLOTS=0
 OPEN_URL=""
 while (($#)); do
     case "$1" in
+        --slot|--profile)
+            [[ $# -ge 2 ]] || { echo "missing value for $1" >&2; exit 2; }
+            SLOT="$2"; shift 2 ;;
+        --slot=*|--profile=*)
+            SLOT="${1#*=}"; shift ;;
+        --all) ALL_SLOTS=1; shift ;;
         --status) MODE="status"; shift ;;
         --ws) MODE="ws"; shift ;;
         --json) MODE="json"; shift ;;
@@ -90,6 +179,7 @@ while (($#)); do
         --open)
             [[ $# -ge 2 ]] || { echo "missing URL for --open" >&2; exit 2; }
             MODE="open"; OPEN_URL="$2"; shift 2 ;;
+        --selftest) run_selftest; exit 0 ;;
         --help|-h) usage; exit 0 ;;
         *) echo "unknown option: $1" >&2; usage >&2; exit 2 ;;
     esac
@@ -97,9 +187,39 @@ done
 
 [[ -x "$PS_EXE" ]] || { echo "chrome-ai: powershell.exe not found (WSL2 required)" >&2; exit 1; }
 
+if (( ALL_SLOTS )); then
+    case "$MODE" in
+        status)
+            any_running=1
+            for s in 1 2; do
+                p="$(slot_port "$s")"
+                d="$(slot_data_dir "$s")"
+                if status_slot "$s" "$p" "$d"; then
+                    any_running=0
+                fi
+            done
+            exit "$any_running"
+            ;;
+        stop)
+            for s in 1 2; do
+                d="$(slot_data_dir "$s")"
+                stop_slot "$d" "$s"
+            done
+            exit 0
+            ;;
+        *)
+            echo "chrome-ai: --all is only valid with --status or --stop" >&2
+            exit 2
+            ;;
+    esac
+fi
+
+PORT="$(slot_port "$SLOT")"
+WIN_DATA_DIR="$(slot_data_dir "$SLOT")"
+
 case "$MODE" in
     status)
-        if json="$(fetch_version_json)" && [[ -n "$json" ]]; then
+        if json="$(fetch_version_json "$PORT")" && [[ -n "$json" ]]; then
             ws="$(printf '%s' "$json" | extract_ws)"
             printf 'running %s\n' "$ws"
             exit 0
@@ -108,23 +228,18 @@ case "$MODE" in
         exit 1
         ;;
     stop)
-        (cd /mnt/c && "$PS_EXE" -NoProfile -NonInteractive -Command "
-            Get-CimInstance Win32_Process -Filter \"name='chrome.exe'\" |
-              Where-Object { \$_.CommandLine -like '*\\Google\\Chrome\\RemoteControl*' } |
-              ForEach-Object { Stop-Process -Id \$_.ProcessId -Force -ErrorAction SilentlyContinue }
-        " </dev/null)
-        echo "stopped RemoteControl Chrome (if running)"
+        stop_slot "$WIN_DATA_DIR" "$SLOT"
         exit 0
         ;;
     open)
-        launch_chrome "$OPEN_URL"
-        json="$(wait_for_ready)"
+        launch_chrome "$PORT" "$WIN_DATA_DIR" "$OPEN_URL"
+        json="$(wait_for_ready "$PORT")"
         printf '%s' "$json" | extract_ws
         ;;
     ensure|ws|json)
-        if ! json="$(fetch_version_json)" || [[ -z "$json" ]]; then
-            launch_chrome "about:blank"
-            json="$(wait_for_ready)"
+        if ! json="$(fetch_version_json "$PORT")" || [[ -z "$json" ]]; then
+            launch_chrome "$PORT" "$WIN_DATA_DIR" "about:blank"
+            json="$(wait_for_ready "$PORT")"
         fi
         if [[ "$MODE" == "json" ]]; then
             printf '%s\n' "$json"

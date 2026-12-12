@@ -1,0 +1,510 @@
+#!/usr/bin/env python3
+"""Multi-account wrapper & parallel lottery prober for Google Colab CLI.
+
+Allows multiple Google AI accounts (for example a 200 USD primary account and a
+100 USD secondary account) to stay authenticated in isolated Colab CLI profiles
+and be probed simultaneously without disturbing ~/.config/colab-cli or active
+sessions on the default account.
+"""
+
+from __future__ import annotations
+
+import argparse
+import concurrent.futures
+import configparser
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+COLAB_BIN = os.environ.get("COLAB_CLI_BIN") or shutil.which("colab") or str(Path.home() / ".local" / "bin" / "colab")
+REAL_HOME = Path(os.environ.get("COLAB_REAL_HOME") or Path.home()).expanduser()
+ACCTS_BASE = Path(os.environ.get("COLAB_ACCTS_DIR") or (REAL_HOME / ".config" / "colab-accounts")).expanduser()
+PROFILES_DIR = ACCTS_BASE / "profiles"
+
+_SESSION_ENDPOINT_RE = re.compile(r"\[([^\]]+)\]\s+(\S+)")
+_CU_BALANCE_RE = re.compile(r"Current balance:\s*([0-9.]+)\s*compute units", re.IGNORECASE)
+_CU_RATE_RE = re.compile(r"Usage rate:\s*([0-9.]+/hr)", re.IGNORECASE)
+_ACTIVE_RE = re.compile(r"Active assignments:\s*(\d+)", re.IGNORECASE)
+_EMAIL_RE = re.compile(r"Email:\s*(\S+)")
+
+_UNSUPPORTED_LOCAL_FLAGS = {"-a", "--account"}
+
+
+def find_colab_bin() -> str:
+    if Path(COLAB_BIN).exists():
+        return COLAB_BIN
+    found = shutil.which("colab")
+    return found or COLAB_BIN
+
+
+def profile_home_for(alias: str) -> Path:
+    if alias == "default":
+        return REAL_HOME
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", alias):
+        raise ValueError(f"invalid account alias: {alias!r}")
+    return PROFILES_DIR / alias
+
+
+def ensure_profile_home(alias: str) -> Path:
+    ph = profile_home_for(alias)
+    if alias == "default":
+        return ph
+    ph.mkdir(parents=True, exist_ok=True, mode=0o700)
+    os.chmod(ph, 0o700)
+    cfg_dir = ph / ".config" / "colab-cli"
+    cfg_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+    settings_path = cfg_dir / "settings.json"
+    if not settings_path.exists():
+        settings_path.write_text(json.dumps({"enable_update_check": False}, indent=2) + "\n", encoding="utf-8")
+        os.chmod(settings_path, 0o600)
+    # Share user-level ssh/rclone config by symlink if present, keeping colab-cli & keyring isolated.
+    real_ssh = REAL_HOME / ".ssh"
+    link_ssh = ph / ".ssh"
+    if real_ssh.exists() and not link_ssh.exists():
+        try:
+            os.symlink(real_ssh, link_ssh)
+        except OSError:
+            pass
+    real_rclone = REAL_HOME / ".config" / "rclone"
+    link_rclone = ph / ".config" / "rclone"
+    if real_rclone.exists() and not link_rclone.exists():
+        try:
+            os.symlink(real_rclone, link_rclone)
+        except OSError:
+            pass
+    return ph
+
+
+def has_credentials(alias: str) -> bool:
+    ph = profile_home_for(alias)
+    if not ph.exists():
+        return False
+    # Check plaintext keyring used on Linux/WSL2 without printing or unlocking secrets.
+    # PlaintextKeyring escapes non-alphanumerics (e.g. '-' -> '_2D', '_' -> '_5F'), so check both forms.
+    kr_file = ph / ".local" / "share" / "python_keyring" / "keyring_pass.cfg"
+    if kr_file.exists():
+        cp = configparser.RawConfigParser()
+        try:
+            cp.read(kr_file, encoding="utf-8")
+            for sec in ("google_2Dcolab_2Dcli", "google-colab-cli"):
+                if not cp.has_section(sec):
+                    continue
+                for opt in ("oauth_5ftoken", "oauth_token"):
+                    if cp.has_option(sec, opt) and str(cp.get(sec, opt) or "").strip():
+                        return True
+        except Exception:
+            pass
+    legacy = ph / ".config" / "colab-cli" / "token.json"
+    if legacy.exists() and legacy.stat().st_size > 10:
+        return True
+    # On macOS (or SecretService hosts where credentials live outside keyring_pass.cfg),
+    # treat an already initialized profile with colab-cli history/sessions as possibly authed.
+    if sys.platform == "darwin" and alias == "default":
+        return True
+    return False
+
+
+def discover_accounts() -> list[str]:
+    names: list[str] = []
+    if PROFILES_DIR.is_dir():
+        for entry in sorted(PROFILES_DIR.iterdir(), key=lambda p: p.name):
+            if entry.is_dir() and not entry.name.startswith("."):
+                names.append(entry.name)
+    ordered: list[str] = []
+    # Prefer primary before default if a 'primary' profile is configured
+    if "primary" in names:
+        ordered.append("primary")
+    ordered.append("default")
+    for n in names:
+        if n not in ordered:
+            ordered.append(n)
+    return ordered
+
+
+def env_for_account(alias: str) -> dict[str, str]:
+    env = dict(os.environ)
+    env["HOME"] = str(ensure_profile_home(alias))
+    # Prevent accidental stdin hangs if credentials expire
+    return env
+
+
+def run_colab_for(
+    alias: str,
+    colab_args: list[str],
+    timeout: int = 30,
+    interactive: bool = False,
+) -> subprocess.CompletedProcess[str]:
+    cmd = [find_colab_bin()] + colab_args
+    env = env_for_account(alias)
+    if interactive:
+        return subprocess.run(cmd, env=env, text=True, check=False)
+    return subprocess.run(
+        cmd,
+        env=env,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        timeout=timeout,
+        check=False,
+    )
+
+
+def read_local_sessions(alias: str) -> dict:
+    p = profile_home_for(alias) / ".config" / "colab-cli" / "sessions.json"
+    if not p.exists():
+        return {}
+    try:
+        data = json.loads(p.read_text(encoding="utf-8", errors="ignore"))
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def parse_usage_text(text: str) -> dict:
+    bal = _CU_BALANCE_RE.search(text or "")
+    rate = _CU_RATE_RE.search(text or "")
+    act = _ACTIVE_RE.search(text or "")
+    return {
+        "balance": float(bal.group(1)) if bal else None,
+        "rate": rate.group(1) if rate else "",
+        "active": int(act.group(1)) if act else None,
+    }
+
+
+def probe_one_account(alias: str, timeout: int = 20) -> dict:
+    res = {
+        "account": alias,
+        "home": str(profile_home_for(alias)),
+        "auth_ready": has_credentials(alias),
+        "email": "",
+        "balance": None,
+        "rate": "",
+        "active_assignments": None,
+        "sessions_raw": "",
+        "error": "",
+    }
+    if not res["auth_ready"]:
+        res["error"] = "NEEDS_AUTH"
+        return res
+
+    # Run whoami, usage, sessions without ever blocking on stdin
+    try:
+        w = run_colab_for(alias, ["whoami"], timeout=timeout)
+        em = _EMAIL_RE.search(w.stdout or "")
+        if em:
+            res["email"] = em.group(1)
+        elif w.returncode != 0:
+            res["error"] = (w.stderr or w.stdout or "whoami failed").strip().splitlines()[-1][:140]
+    except Exception as e:
+        res["error"] = f"whoami error: {e}"
+
+    try:
+        u = run_colab_for(alias, ["usage"], timeout=timeout)
+        parsed = parse_usage_text((u.stdout or "") + "\n" + (u.stderr or ""))
+        res["balance"] = parsed["balance"]
+        res["rate"] = parsed["rate"]
+        res["active_assignments"] = parsed["active"]
+    except Exception as e:
+        if not res["error"]:
+            res["error"] = f"usage error: {e}"
+
+    try:
+        s = run_colab_for(alias, ["sessions"], timeout=timeout)
+        res["sessions_raw"] = (s.stdout or "").strip()
+    except Exception as e:
+        if not res["error"]:
+            res["error"] = f"sessions error: {e}"
+
+    return res
+
+
+def cmd_list(accounts: list[str], as_json: bool = False) -> int:
+    rows = []
+    for a in accounts:
+        ph = profile_home_for(a)
+        sess = read_local_sessions(a)
+        rows.append({
+            "account": a,
+            "home": str(ph),
+            "initialized": ph.exists(),
+            "auth_ready": has_credentials(a),
+            "local_sessions": list(sess.keys()),
+        })
+    if as_json:
+        print(json.dumps(rows, indent=2))
+        return 0
+    print(f"{'ACCOUNT':<14} {'AUTH':<10} {'SESSIONS':<8} {'PROFILE HOME'}")
+    print("-" * 78)
+    for r in rows:
+        auth_s = "READY" if r["auth_ready"] else "NEEDS_AUTH"
+        print(f"{r['account']:<14} {auth_s:<10} {len(r['local_sessions']):<8} {r['home']}")
+    return 0
+
+
+def cmd_probe(accounts: list[str], timeout: int = 20, as_json: bool = False) -> int:
+    with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, len(accounts))) as pool:
+        futs = {pool.submit(probe_one_account, a, timeout): a for a in accounts}
+        by_name = {}
+        for fut in concurrent.futures.as_completed(futs):
+            a = futs[fut]
+            try:
+                by_name[a] = fut.result()
+            except Exception as e:
+                by_name[a] = {"account": a, "auth_ready": False, "error": str(e)}
+    results = [by_name[a] for a in accounts]
+    if as_json:
+        print(json.dumps(results, indent=2))
+        return 0
+    print(f"{'ACCOUNT':<12} {'AUTH':<11} {'EMAIL':<30} {'CUs':<10} {'ACTIVE':<7} {'NOTE'}")
+    print("-" * 96)
+    for r in results:
+        auth_s = "READY" if r.get("auth_ready") else "NEEDS_AUTH"
+        email = r.get("email") or "-"
+        bal = f"{r['balance']:.2f}" if r.get("balance") is not None else "-"
+        act = str(r["active_assignments"]) if r.get("active_assignments") is not None else "-"
+        note = r.get("error") or r.get("rate") or "ok"
+        print(f"{r['account']:<12} {auth_s:<11} {email:<30} {bal:<10} {act:<7} {note}")
+        if r.get("sessions_raw"):
+            for line in r["sessions_raw"].splitlines():
+                print(f"  {line}")
+    return 0 if any(r.get("auth_ready") for r in results) else 1
+
+
+def _try_allocate_candidate(
+    alias: str,
+    gpu: str,
+    session_name: str,
+    high_mem: bool,
+    timeout: int,
+) -> dict:
+    args = ["new", "-s", session_name, "--gpu", gpu]
+    if high_mem:
+        args.append("--high-mem")
+    t0 = time.monotonic()
+    try:
+        proc = run_colab_for(alias, args, timeout=timeout)
+        elapsed = round(time.monotonic() - t0, 2)
+        out = ((proc.stdout or "") + "\n" + (proc.stderr or "")).strip()
+        ok = proc.returncode == 0 and ("Error" not in out or "Created" in out or "Connected" in out)
+        return {
+            "account": alias,
+            "gpu": gpu,
+            "session": session_name,
+            "ok": ok,
+            "returncode": proc.returncode,
+            "elapsed_s": elapsed,
+            "output": out[-300:] if out else "",
+        }
+    except subprocess.TimeoutExpired:
+        # Clean up if a session somehow registered right before timing out
+        try:
+            run_colab_for(alias, ["stop", "-s", session_name], timeout=15)
+        except Exception:
+            pass
+        return {
+            "account": alias,
+            "gpu": gpu,
+            "session": session_name,
+            "ok": False,
+            "returncode": 124,
+            "elapsed_s": timeout,
+            "output": "timeout",
+        }
+    except Exception as e:
+        return {
+            "account": alias,
+            "gpu": gpu,
+            "session": session_name,
+            "ok": False,
+            "returncode": 1,
+            "elapsed_s": round(time.monotonic() - t0, 2),
+            "output": str(e),
+        }
+
+
+def cmd_lottery(
+    accounts: list[str],
+    gpus: list[str],
+    session_prefix: str,
+    high_mem: bool = False,
+    timeout: int = 45,
+    dry_run: bool = False,
+) -> int:
+    ready = [a for a in accounts if has_credentials(a)]
+    unready = [a for a in accounts if a not in ready]
+    candidates = [(a, g) for g in gpus for a in ready]
+    if dry_run:
+        print(json.dumps({
+            "dry_run": True,
+            "ready_accounts": ready,
+            "unauthenticated_accounts": unready,
+            "parallel_candidates": [
+                {"account": a, "gpu": g, "session": f"{session_prefix}-{a}-{g.lower()}"}
+                for a, g in candidates
+            ],
+        }, indent=2))
+        return 0 if ready else 1
+
+    if not ready:
+        print(f"colab-acct lottery: no authenticated accounts among {accounts}; run 'colab-acct login <alias>' first.", file=sys.stderr)
+        return 1
+
+    if unready:
+        print(f"[colab-acct] skipping unauthenticated account(s): {', '.join(unready)}", file=sys.stderr)
+
+    gpu_rank = {g.upper(): idx for idx, g in enumerate(gpus)}
+    acct_rank = {a: idx for idx, a in enumerate(ready)}
+    winners: list[dict] = []
+    attempts: list[dict] = []
+
+    try:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=len(candidates)) as pool:
+            futs = {}
+            for a, g in candidates:
+                sname = f"{session_prefix}-{a}-{g.lower()}"
+                futs[pool.submit(_try_allocate_candidate, a, g, sname, high_mem, timeout)] = (a, g, sname)
+            for fut in concurrent.futures.as_completed(futs):
+                res = fut.result()
+                attempts.append(res)
+                if res["ok"]:
+                    winners.append(res)
+    except KeyboardInterrupt:
+        # Stop anything we created before re-raising/exiting 130
+        for a, _, sname in [(a, g, f"{session_prefix}-{a}-{g.lower()}") for a, g in candidates]:
+            try:
+                run_colab_for(a, ["stop", "-s", sname], timeout=15)
+            except Exception:
+                pass
+        return 130
+
+    if not winners:
+        print(json.dumps({"winner": None, "attempts": attempts}, indent=2))
+        return 1
+
+    winners.sort(key=lambda r: (gpu_rank.get(r["gpu"].upper(), 999), acct_rank.get(r["account"], 999)))
+    chosen = winners[0]
+    losers = winners[1:]
+    for loser in losers:
+        try:
+            run_colab_for(loser["account"], ["stop", "-s", loser["session"]], timeout=20)
+            loser["stopped_spare"] = True
+        except Exception as e:
+            loser["stopped_spare"] = f"error: {e}"
+
+    print(json.dumps({
+        "winner": {
+            "account": chosen["account"],
+            "gpu": chosen["gpu"],
+            "session": chosen["session"],
+            "elapsed_s": chosen["elapsed_s"],
+        },
+        "stopped_spares": [{"account": l["account"], "gpu": l["gpu"], "session": l["session"], "stopped": l.get("stopped_spare")} for l in losers],
+        "attempts": attempts,
+    }, indent=2))
+    return 0
+
+
+def _split_account_flag(argv: list[str]) -> tuple[str | None, list[str]]:
+    """Extracts --account/-a from anywhere in argv so the Colab subcommand remains intact."""
+    account = os.environ.get("COLAB_ACCOUNT") or None
+    rest: list[str] = []
+    i = 0
+    while i < len(argv):
+        tok = argv[i]
+        if tok in ("-a", "--account"):
+            if i + 1 >= len(argv):
+                raise ValueError(f"missing value for {tok}")
+            account = argv[i + 1]
+            i += 2
+        elif tok.startswith("--account="):
+            account = tok.split("=", 1)[1]
+            i += 1
+        elif tok.startswith("-a="):
+            account = tok.split("=", 1)[1]
+            i += 1
+        else:
+            rest.append(tok)
+            i += 1
+    return account, rest
+
+
+def main(argv: list[str] | None = None) -> int:
+    raw = list(sys.argv[1:] if argv is None else argv)
+    try:
+        account_flag, rest = _split_account_flag(raw)
+    except ValueError as e:
+        print(f"colab-acct: {e}", file=sys.stderr)
+        return 2
+
+    if not rest or rest[0] in ("-h", "--help", "help") and len(rest) == 1:
+        print(
+            "Usage: colab-acct <subcommand> [options]\n\n"
+            "Multi-account subcommands (account details stay in ~/.config/colab-accounts/):\n"
+            "  list [--json]                     List configured Colab accounts and auth status\n"
+            "  login <alias>                     Interactive OAuth sign-in for an isolated account slot\n"
+            "  probe [--accounts a,b] [--json]   Probe whoami/usage/sessions across all accounts in parallel\n"
+            "  lottery --gpus A100,H100,G4,L4 -s NAME [--accounts a,b] [--high-mem] [--dry-run]\n"
+            "                                    Probe GPU allocation across accounts simultaneously & stop spares\n\n"
+            "Pass-through to `colab` (isolated profile per --account/-a or COLAB_ACCOUNT, default='default'):\n"
+            "  colab-acct <colab-subcmd> [--account <alias>] [colab args...]\n"
+        )
+        return 0
+
+    sub = rest[0]
+    sub_args = rest[1:]
+    all_accounts = discover_accounts()
+
+    if sub == "list":
+        p = argparse.ArgumentParser(prog="colab-acct list")
+        p.add_argument("--json", action="store_true")
+        ns = p.parse_args(sub_args)
+        return cmd_list(all_accounts, as_json=ns.json)
+
+    if sub == "login":
+        p = argparse.ArgumentParser(prog="colab-acct login")
+        p.add_argument("alias", help="Account alias (e.g. primary, secondary, or default)")
+        ns = p.parse_args(sub_args)
+        ensure_profile_home(ns.alias)
+        print(f"[colab-acct] Starting interactive OAuth for account '{ns.alias}' (home: {profile_home_for(ns.alias)})")
+        proc = run_colab_for(ns.alias, ["whoami"], interactive=True)
+        return proc.returncode
+
+    if sub == "probe":
+        p = argparse.ArgumentParser(prog="colab-acct probe")
+        p.add_argument("--accounts", help="Comma-separated aliases (default: all discovered)")
+        p.add_argument("--timeout", type=int, default=20)
+        p.add_argument("--json", action="store_true")
+        ns = p.parse_args(sub_args)
+        targets = [x.strip() for x in ns.accounts.split(",") if x.strip()] if ns.accounts else all_accounts
+        return cmd_probe(targets, timeout=ns.timeout, as_json=ns.json)
+
+    if sub == "lottery":
+        p = argparse.ArgumentParser(prog="colab-acct lottery")
+        p.add_argument("--gpus", default="A100,H100,G4,L4", help="Comma-separated GPU tiers in preference order")
+        p.add_argument("-s", "--session-prefix", "--name-prefix", dest="session_prefix", default="lot")
+        p.add_argument("--accounts", help="Comma-separated aliases (default: all discovered)")
+        p.add_argument("--high-mem", action="store_true")
+        p.add_argument("--timeout", type=int, default=45)
+        p.add_argument("--dry-run", action="store_true")
+        ns = p.parse_args(sub_args)
+        targets = [x.strip() for x in ns.accounts.split(",") if x.strip()] if ns.accounts else all_accounts
+        gpus = [g.strip().upper() for g in ns.gpus.split(",") if g.strip()]
+        return cmd_lottery(targets, gpus, ns.session_prefix, high_mem=ns.high_mem, timeout=ns.timeout, dry_run=ns.dry_run)
+
+    # Pass-through to isolated `colab` subcommand
+    alias = account_flag or "default"
+    if not has_credentials(alias) and sub not in ("version", "help", "readme", "skill"):
+        print(f"colab-acct: account '{alias}' is not authenticated yet; run 'colab-acct login {alias}' first.", file=sys.stderr)
+        return 1
+    proc = run_colab_for(alias, [sub] + sub_args, interactive=True)
+    return proc.returncode
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,21 +1,34 @@
 #!/usr/bin/env bash
 # Installs the `colab-cli` skill, its bundled reference guide (`references/COLAB_LOCAL_CONTROL.md`),
-# and the machine-wide `~/COLAB_LOCAL_CONTROL.md` guide identically across all supported AI brands
+# the machine-wide `~/COLAB_LOCAL_CONTROL.md` guide, and the multi-account `colab-acct` wrapper
+# (`~/.local/bin/colab-acct`) identically across all supported AI brands
 # (Claude Code, Codex, Antigravity/Gemini CLI, and shared ~/.agents/skills).
 set -euo pipefail
 
 SRC_DIR="$(cd "$(dirname "$0")" && pwd)"
 SKILL_SRC="$SRC_DIR/SKILL.md"
 GUIDE_SRC="$SRC_DIR/COLAB_LOCAL_CONTROL.md"
+WRAPPER_SRC="$SRC_DIR/colab-acct"
+WRAPPER_TEST="$SRC_DIR/test_colab_acct.py"
 SKILL_NAME="colab-cli"
 HOME_GUIDE="$HOME/COLAB_LOCAL_CONTROL.md"
+LOCAL_BIN="${LOCAL_BIN:-$HOME/.local/bin}"
 
-for req in "$SKILL_SRC" "$GUIDE_SRC"; do
+for req in "$SKILL_SRC" "$GUIDE_SRC" "$WRAPPER_SRC"; do
     if [ ! -f "$req" ]; then
         echo "ERROR: missing $req" >&2
         exit 1
     fi
 done
+
+chmod 0755 "$WRAPPER_SRC"
+mkdir -p "$LOCAL_BIN"
+ln -sfn "$WRAPPER_SRC" "$LOCAL_BIN/colab-acct"
+echo "installed: $LOCAL_BIN/colab-acct -> $WRAPPER_SRC"
+
+if [ -f "$WRAPPER_TEST" ]; then
+    /usr/bin/python3 -B "$WRAPPER_TEST"
+fi
 
 TARGETS=(
     "${CLAUDE_HOME:-$HOME/.claude}/skills/$SKILL_NAME"

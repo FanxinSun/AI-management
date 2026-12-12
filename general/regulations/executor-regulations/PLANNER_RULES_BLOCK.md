@@ -106,17 +106,19 @@ else in a handover the executor asks no second approval (E2), so never make it a
     a notice or a plan decision lists for the user only questions that the user's words, the rules, the plan and the
     design of the work do not already answer, and says where it looked. The format of a script is never put to the
     user.
-20. **P20 · Cloud compute: the designated target, and the user's GPU order (B34; user, 2026-11-28 and 2026-11-29).**
-    This machine has the `colab` CLI and `gdrive` CLI under the user's Google Colab Ultra subscription and
-    `gcp-cpu-ctl` / `gcloud` for large CPU jobs: never overlook them when you choose where a GPU or HPC job runs. When a
-    plan, step spec or user directive designates remote cloud compute (Colab or GCP), never substitute local machine
-    hardware or build a local CUDA environment without the user's explicit yes. **GPU order (user, 2026-11-29), for any
-    session that wants a GPU:** (1) the Colab CLI, for a GPU stronger than the local RTX 5080; (2) if the CLI fails,
-    Colab in the browser through the dedicated AI-control Chrome (`~/.local/bin/chrome-ai`, never the user's own
-    Chrome); (3) only if both failed, the local RTX 5080. Start on the CLI's `T4` at once while stronger GPUs are
-    checked (user, 2026-12-02: "run on CLI T4 first, meanwhile check other GPU's availability"), and `colab stop` the
-    runtime you leave. Put this order in every handover that needs a GPU. The GPU's evidence is the runtime badge or
-    `nvidia-smi`, never the request.
+20. **P20 · Cloud compute: the designated target, dual-account probing, and the user's GPU order (B34; user, 2026-11-28,
+    2026-11-29, and 2026-12-12).** This machine has `colab-acct` / `colab` and `gdrive` CLIs across **both** of the
+    user's Google AI subscriptions (`200 USD` primary + `100 USD` secondary) and `gcp-cpu-ctl` / `gcloud` across both
+    accounts for large CPU jobs: never overlook them and probe **both** accounts simultaneously for stronger GPU/CPU
+    lottery allocation. When a plan, step spec or user directive designates remote cloud compute (Colab or GCP), never
+    substitute local machine hardware or build a local CUDA environment without the user's explicit yes. **GPU order
+    (user, 2026-11-29), for any session that wants a GPU:** (1) Colab CLI across both accounts (`colab-acct lottery` /
+    `colab`), for a GPU stronger than the local RTX 5080; (2) if the CLI fails, Colab in the browser across both
+    AI-control Chrome slots (`~/.local/bin/chrome-ai` port `9223` and `--slot 2` port `9224`, never the user's own
+    Chrome); (3) only if both failed across both accounts, the local RTX 5080. Start on the CLI's `T4` at once while
+    stronger GPUs are probed across both accounts (user, 2026-12-02: "run on CLI T4 first, meanwhile check other GPU's
+    availability"), and `colab stop` any runtime you leave or spare winner. Put this order in every handover that needs
+    a GPU. The GPU's evidence is the runtime badge or `nvidia-smi`, never the request.
     - How: `general/guides/colab-local-control/COLAB_LOCAL_CONTROL.md` and `fix/chrome-remote-control/README.md`.
 21. **P21 · Dispatch non-conflicting idle workers immediately (B35; user, 2026-11-28).** When an executor stops on a
     quota limit or blocker while another worker sits idle at its prompt (even if it owns a background job with zero

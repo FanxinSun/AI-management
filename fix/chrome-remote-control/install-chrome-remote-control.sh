@@ -56,28 +56,34 @@ mkdir -p "$WIN_LOCAL_DIR"
 install -m 0644 "$SCRIPT_DIR/chrome_ai_watch.mjs" "$WIN_LOCAL_DIR/chrome_ai_watch.mjs"
 
 if (( ! NO_SHORTCUTS )); then
-    WIN_DATA_DIR="C:\\Users\\${WIN_USER}\\AppData\\Local\\Google\\Chrome\\RemoteControl"
     WIN_CHROME="C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe"
-    WIN_ARGS="--remote-debugging-port=9223 --user-data-dir=\"${WIN_DATA_DIR}\" --remote-allow-origins=* --no-first-run --no-default-browser-check"
-    (cd /mnt/c && WSLENV="${WSLENV:+${WSLENV}:}CHROME_AI_EXE_ENV:CHROME_AI_ARGS_ENV:CHROME_AI_DIR_ENV" CHROME_AI_EXE_ENV="$WIN_CHROME" CHROME_AI_ARGS_ENV="$WIN_ARGS" CHROME_AI_DIR_ENV="$WIN_DATA_DIR" "$PS_EXE" -NoProfile -NonInteractive -Command '
-        New-Item -ItemType Directory -Force -Path $env:CHROME_AI_DIR_ENV | Out-Null
+    WIN_DIR_1="C:\\Users\\${WIN_USER}\\AppData\\Local\\Google\\Chrome\\RemoteControl"
+    WIN_DIR_2="C:\\Users\\${WIN_USER}\\AppData\\Local\\Google\\Chrome\\RemoteControl-2"
+    (cd /mnt/c && WSLENV="${WSLENV:+${WSLENV}:}CHROME_AI_EXE_ENV:CHROME_AI_DIR1_ENV:CHROME_AI_DIR2_ENV" CHROME_AI_EXE_ENV="$WIN_CHROME" CHROME_AI_DIR1_ENV="$WIN_DIR_1" CHROME_AI_DIR2_ENV="$WIN_DIR_2" "$PS_EXE" -NoProfile -NonInteractive -Command '
         $ws = New-Object -ComObject WScript.Shell
         $desktop = [Environment]::GetFolderPath("Desktop")
         $programs = [Environment]::GetFolderPath("Programs")
-        foreach ($lnkPath in @(
-            (Join-Path $desktop "Chrome (AI Control).lnk"),
-            (Join-Path $programs "Chrome (AI Control).lnk")
-        )) {
-            $sc = $ws.CreateShortcut($lnkPath)
-            $sc.TargetPath = $env:CHROME_AI_EXE_ENV
-            $sc.Arguments = $env:CHROME_AI_ARGS_ENV
-            $sc.IconLocation = ($env:CHROME_AI_EXE_ENV + ",0")
-            $sc.Description = "Dedicated Chrome profile for permanent AI CDP remote control (port 9223)"
-            $sc.Save()
-            Write-Output ("shortcut: " + $lnkPath)
+        $defs = @(
+            @{ Name = "Chrome (AI Control).lnk"; Port = "9223"; Dir = $env:CHROME_AI_DIR1_ENV; Desc = "Chrome AI Control Slot 1 (port 9223)" },
+            @{ Name = "Chrome (AI Control 2).lnk"; Port = "9224"; Dir = $env:CHROME_AI_DIR2_ENV; Desc = "Chrome AI Control Slot 2 (port 9224)" }
+        )
+        foreach ($d in $defs) {
+            New-Item -ItemType Directory -Force -Path $d.Dir | Out-Null
+            $wargs = "--remote-debugging-port=" + $d.Port + " --user-data-dir=`"" + $d.Dir + "`" --remote-allow-origins=* --no-first-run --no-default-browser-check"
+            foreach ($folder in @($desktop, $programs)) {
+                $lnkPath = Join-Path $folder $d.Name
+                $sc = $ws.CreateShortcut($lnkPath)
+                $sc.TargetPath = $env:CHROME_AI_EXE_ENV
+                $sc.Arguments = $wargs
+                $sc.IconLocation = ($env:CHROME_AI_EXE_ENV + ",0")
+                $sc.Description = $d.Desc
+                $sc.Save()
+                Write-Output ("shortcut: " + $lnkPath)
+            }
         }
     ' </dev/null)
 fi
 
+"$BIN_DIR/chrome-ai" --selftest
 "$BIN_DIR/chrome-ai-watch" --selftest
 log "installed chrome-ai and chrome-ai-watch: $BIN_DIR/chrome-ai -> $SHARE_DIR/chrome-ai"
