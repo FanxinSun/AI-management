@@ -15,10 +15,10 @@ Catches concrete defect classes observed in multi-agent physics/software workflo
   - FIXED_BOUND_MINIMIZE: unexpanded hardcoded `minimize_scalar(..., method='bounded', bounds=(...))`.
   - PLAN_LAYOUT: a Markdown file that is a plan file by name (`plan` or `subplan` as a whole word of the
     name) but does not sit where The Project Planning Rule puts plan files (added 2026-11-26).
-  - RULES_ID, RULES_COVERAGE, RULES_REF, RULES_HANDOVER, RULES_BARE_REF, RULES_SIZE (`--rules`, added
-    2026-12-03): a rule whose ID differs from its number, an A or B rule with no short form, an ID or § that
-    does not exist, a handover block not built from the executor block, a bare rule number in a file on the
-    reading list, and a listed file over 45,000 bytes.
+  - RULES_ID, RULES_COVERAGE, RULES_REF, RULES_HANDOVER, RULES_BARE_REF, RULES_MISSING (`--rules`, added
+    2026-12-03; 45,000-byte `RULES_SIZE` cap removed 2026-12-15): a rule whose ID differs from its number, an A or
+    B rule with no short form, an ID or § that does not exist, a handover block not built from the executor block,
+    a bare rule number in a file on the reading list, and a missing file on the reading list.
   - USER_WORDS_MISSING, USER_WORDS_NONE, BEYOND_WORDS_MISSING, USER_QUOTE_NOT_FOUND, USER_CLAIM_UNQUOTED,
     BEYOND_HANDOVER_MISSING (added 2026-12-07; The User's Words Rule,
     general/rules/user-words/The_Users_Words_Rule.md). A handover is a Markdown file with `handover` as a
@@ -1352,11 +1352,10 @@ def hook_main() -> int:
 
 
 # ---------------------------------------------------------------------------------------------------------------
-# --rules (added 2026-12-03): one ID per rule, every rule of the Regulations with a short form, every cited ID
-# existing, the handover block built from the executor block, no bare rule numbers and no oversized file on the
-# reading list.
+# --rules (added 2026-12-03; 45,000-byte cap removed 2026-12-15): one ID per rule, every rule of the Regulations
+# with a short form, every cited ID existing, the handover block built from the executor block, and no bare rule
+# numbers or missing file on the reading list.
 
-RULES_MAX_BYTES = 45000
 RULES_REGS_DIR = "general/regulations/executor-regulations"
 RULES_READING_LIST = "general/rules/mandatory-repo-read/reading-list.txt"
 RULES_FILES = {
@@ -1518,17 +1517,13 @@ def rules_findings(root: Path) -> Tuple[Dict[str, int], List[Finding]]:
     except (builder.ParseError, ValueError, StopIteration) as e:
         findings.append(Finding("ERROR", "RULES_HANDOVER", RULES_FILES["handover"], 1, f"cannot build or find the block: {e}"))
 
-    # 5. The reading list: every file there, under the size one read holds, and citing rules by ID.
+    # 5. The reading list: every listed file present (no file-size cap; multi-part reads are combined) and citing rules by ID.
     listed = _reading_list(root)
     for rel in listed:
         p = root / rel
         if not p.is_file():
-            findings.append(Finding("ERROR", "RULES_SIZE", RULES_READING_LIST, 1, f"listed file not found: {rel}"))
+            findings.append(Finding("ERROR", "RULES_MISSING", RULES_READING_LIST, 1, f"listed file not found: {rel}"))
             continue
-        size = p.stat().st_size
-        if size > RULES_MAX_BYTES:
-            findings.append(Finding("ERROR", "RULES_SIZE", rel, 1,
-                                    f"{size} bytes, more than the {RULES_MAX_BYTES} one read holds: split it"))
         flines = p.read_text(encoding="utf-8").split("\n")
         for i, line in enumerate(_blank_code(flines)):
             if "handover-lint: allow" in flines[i]:
@@ -1618,8 +1613,10 @@ def rules_selftest(check) -> None:
         mutate("docs/guide.md", "cites E1.", "cites A1.3.", ["RULES_BARE_REF"], "a section.rule number on the list")
         mutate("docs/guide.md", "cites E1.", "cites rule 12. <!-- handover-lint: allow -->", [],
                "the allow marker waives a bare number")
-        mutate("docs/guide.md", "cites E1.\n", "cites E1.\n" + "x" * RULES_MAX_BYTES + "\n", ["RULES_SIZE"],
-               "a listed file over the size of one read")
+        mutate("docs/guide.md", "cites E1.\n", "cites E1.\n" + "x" * 100000 + "\n", [],
+               "a listed file over 45,000 bytes is allowed (multi-part reads)")
+        mutate(RULES_READING_LIST, "linux docs/guide.md", "linux docs/missing.md\nlinux docs/guide.md", ["RULES_MISSING"],
+               "a missing file on the reading list")
 
 
 def _restore_env(keep: Dict[str, Optional[str]]) -> None:

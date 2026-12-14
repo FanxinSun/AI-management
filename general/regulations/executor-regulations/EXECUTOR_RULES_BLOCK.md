@@ -90,7 +90,8 @@ keystroke (§1).
     - In Claude Code a hook records the reads and refuses other tools until every listed file is read; there is no
       command to run. It counts what the Read tool returned: one read that came back whole, or several whose lines
       together cover the file.
-    - Every listed file is kept under 45,000 bytes, so that one read can hold it. See
+    - No byte-size cap applies to listed `.md` files (removed 2026-12-15): when a file exceeds one read-tool call's
+      output chunk, read consecutive ranges covering line 1 to the last line. See
       `general/rules/mandatory-repo-read/The_Mandatory_Repo_Read_Rule.md`.
 18. **E18 · Mandatory Download Script & UI Template (§9; The Mandatory Repo-Read Rule, section 2; user, 2026-11-24;
     pipeline cross-ref 2026-11-27).** Whenever a task requires a user-run download script, you MUST copy and adapt

@@ -258,14 +258,6 @@ for p in "${listed[@]:1}"; do
   [ -n "$smallb" ] && [ "$b" -ge "$smallb" ] && continue
   small="$p"; smallb="$b"
 done
-over=0
-for p in "${listed[@]}"; do
-  b="$(wc -c < "$REPO/$p" | tr -d ' ')"
-  if [ "$b" -gt 45000 ]; then
-    echo "WARNING: $p is $b bytes, more than the 45,000 one read can hold; split it (check_spec.py --rules fails on it)" >&2
-    over=1
-  fi
-done
 
 call Bash | gate PreToolUse | denied                                   # nothing read: a tool is refused
 [ -z "$(call Read "$first" | gate PreToolUse)" ]                       # reading a listed file is allowed
@@ -304,4 +296,3 @@ rows="$(ack --list 2>/dev/null | awk '$1 ~ /^claude-install-test/ { print $1, $2
 [ "$rows" = "claude-install-test READ" ] || { echo "self-test FAILED: ack-rules.sh --list gives: $rows" >&2; exit 1; }
 echo '{"session_id":"install-test-2"}' | gate SessionStart | jq -e '.hookSpecificOutput.additionalContext | contains("AI-MANAGEMENT RULES GATE")' >/dev/null
 echo "self-test passed: $H"
-[ "$over" -eq 0 ] || echo "WARNING: a listed file is over 45,000 bytes (above); sessions must read it in parts" >&2

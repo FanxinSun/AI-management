@@ -44,7 +44,7 @@ Run on the AI-management repository (default: the one that holds `check_spec.py`
    `EXECUTOR_RULES_BLOCK.md`; fix it with `build_handover_block.py --write`.
 5. **`RULES_BARE_REF`** — a file on the reading list cites a rule by a bare number (`rule 12`, `Executor Rule 9`,
    `A1.3`); cite its ID.
-6. **`RULES_SIZE`** — a file on the reading list is over 45,000 bytes, more than one read holds, or is missing.
+6. **`RULES_MISSING`** — a file on the reading list is missing (the former `RULES_SIZE` 45,000-byte cap on listed `.md` files was removed on 2026-12-15 because `ack_reads.py` and the Claude Code v3 rules-gate hook verify multi-call whole-file reads).
 
 ## Usage
 

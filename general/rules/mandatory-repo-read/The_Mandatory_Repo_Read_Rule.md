@@ -55,9 +55,10 @@ no command to run and none that can record it: `ack-rules.sh claude-<session_id>
 commit the hook asks only for the listed files whose content changed. The list the hook uses is
 [`reading-list.txt`](reading-list.txt) beside this file: items 1 to 24 above and the platform's bridge guide (item 25).
 Keep the two in step, and keep host and hardware fixes out of these files (they go in `fix/`), because every change to
-a listed file sends every session back to read it. Keep every listed file under 45,000 bytes, so that one read can
-hold it (Claude Code's Read returns about 25,000 tokens, agy's 46,080 bytes):
-`general/tools/handover-lint/check_spec.py --rules` fails on a bigger one, and the gate's installer warns about it.
+a listed file sends every session back to read it. There is no byte-size cap on listed `.md` files (removed 2026-12-15):
+files larger than a single tool call's output chunk (Claude Code's Read returns ~25,000 tokens / 2,000 lines per call;
+agy's `read_file` returns 46,080 bytes / 800 lines per call) are read in consecutive parts covering line 1 through EOF,
+which both the Claude Code v3 hook and `ack_reads.py` combine and verify.
 
 **agy and Codex (since 2026-11-27): checked in the session's own log.** [`ack_reads.py`](ack_reads.py) looks in the
 log that the session itself writes: agy's transcript, or Codex's session log.
