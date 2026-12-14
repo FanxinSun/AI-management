@@ -8,9 +8,9 @@ never relax them. The full text is
 `~/AI-management/general/regulations/executor-regulations/The_Executor_Regulations.md`; the incidents behind the rules
 are in `Executor_Regulations_History.md` beside it.
 
-**One ID per rule.** E1 to E35 are the rules below. Each names, in its heading, the rules it shortens: A1 to A34 and
-B1 to B39 are the rules of The Executor Regulations (Part A for the executor, Part B for the planner), and §1 to §12
-the sections of `~/.claude/CLAUDE.md`. P1 to P32 are the planner's rules. Cite a rule by its ID, never by a bare
+**One ID per rule.** E1 to E36 are the rules below. Each names, in its heading, the rules it shortens: A1 to A35 and
+B1 to B40 are the rules of The Executor Regulations (Part A for the executor, Part B for the planner), and §1 to §12
+the sections of `~/.claude/CLAUDE.md`. P1 to P33 are the planner's rules. Cite a rule by its ID, never by a bare
 number. `general/tools/handover-lint/check_spec.py --rules` checks that the copies agree.
 
 **User gates come first.** Six actions need your user's own yes for that one action, given in your own session or
@@ -291,3 +291,13 @@ keystroke (§1).
       name the work it applies to and the check that shows it applied (P32).
     - The Stop hooks keep you going once when your reply ends by offering such a step. Full text:
       `general/rules/act-on-it/The_Act_On_It_Rule.md`.
+36. **E36 · Do not hand work back on first-route friction; exhaust every non-interactive host control plane first (A35;
+    B40; user, 2026-12-15: "you do it"; "I won't. Yu do it").** When a command hits friction (`sudo -n` requiring a
+    password, a missing Explorer verb, a veto code), never punt manual commands, `sudo` loops, GUI clicks or
+    `wsl --shutdown` (which kills live sessions) back to the user while another non-interactive control plane open to
+    your session can finish the job safely. Query the veto/error source directly instead of guessing (E33), check
+    every accessible plane (on WSL2: both the Linux guest and `powershell.exe -NoProfile </dev/null` on the Windows
+    host, verifying elevation), and stop only when the physical target state is verified (for an external USB drive:
+    flushed, disk offline and hardware-ejected at `CM_PROB_HELD_FOR_EJECT`).
+    - How, on WSL2 (including zero-`sudo`, zero-downtime USB drive safe eject across systemd mount namespaces):
+      `general/guides/agent-control-wsl/How_to_Control_Agent_Sessions_WSL.md`.

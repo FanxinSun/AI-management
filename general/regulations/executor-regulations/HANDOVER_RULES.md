@@ -198,6 +198,14 @@ keystroke (§1).
     `user_words.py <project>`, not from the summary. Show output where the user views it, never in the tab where the
     user types to you unless the user views it there. Take the next step that lies within the user's words and needs
     no user gate, and say that you did: do not end on `Do you want me to …?`.
+36. **E36 · Do not hand work back on first-route friction; exhaust every non-interactive host control plane first (A35;
+    B40; user, 2026-12-15: "you do it"; "I won't. Yu do it").** When a command hits friction (`sudo -n` requiring a
+    password, a missing Explorer verb, a veto code), never punt manual commands, `sudo` loops, GUI clicks or
+    `wsl --shutdown` (which kills live sessions) back to the user while another non-interactive control plane open to
+    your session can finish the job safely. Query the veto/error source directly instead of guessing (E33), check
+    every accessible plane (on WSL2: both the Linux guest and `powershell.exe -NoProfile </dev/null` on the Windows
+    host, verifying elevation), and stop only when the physical target state is verified (for an external USB drive:
+    flushed, disk offline and hardware-ejected at `CM_PROB_HELD_FOR_EJECT`).
 ```
 <!-- END GENERATED -->
 

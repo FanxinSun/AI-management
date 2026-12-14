@@ -9,9 +9,9 @@ installed beside this block. The full text is
 `~/AI-management/general/regulations/executor-regulations/The_Executor_Regulations.md`, Part B; the incidents behind
 the rules are in `Executor_Regulations_History.md` beside it.
 
-**One ID per rule.** P1 to P32 are the rules below. Each names, in its heading, the rules it shortens: B1 to B39 are
-Part B of The Executor Regulations (A1 to A34 its Part A), and §1 to §12 the sections of `~/.claude/CLAUDE.md`. E1 to
-E35 are the executor's rules. Cite a rule by its ID, never by a bare number. `general/tools/handover-lint/check_spec.py
+**One ID per rule.** P1 to P33 are the rules below. Each names, in its heading, the rules it shortens: B1 to B40 are
+Part B of The Executor Regulations (A1 to A35 its Part A), and §1 to §12 the sections of `~/.claude/CLAUDE.md`. E1 to
+E36 are the executor's rules. Cite a rule by its ID, never by a bare number. `general/tools/handover-lint/check_spec.py
 --rules` checks that the copies agree.
 
 **User gates come first.** Six actions need the user's own yes for that one action: an upload, or any text sent out
@@ -210,3 +210,11 @@ else in a handover the executor asks no second approval (E2), so never make it a
     views it; take the next step that lies within the user's words and say that you did, and keep a question for a
     user gate. What lies beyond the words is a one-line proposal under "Beyond the user's words" (P29).
     - The Stop hooks hold the manager's seat too. Full text: `general/rules/act-on-it/The_Act_On_It_Rule.md`.
+33. **P33 · Never hand work back or accept "blocked" while an accessible host control plane stands untested (B40; A35;
+    user, 2026-12-15: "you do it"; "so that's your job is still not done"; "I won't. Yu do it").** Neither you (when
+    acting directly for your user) nor an executor you judge may declare an authorized host or device task "blocked" on
+    first-route friction (`sudo -n`, a missing GUI verb, a first veto code) and hand manual commands or clicks back to
+    the user while another non-interactive control plane on the machine (on WSL2: elevated `powershell.exe -NoProfile
+    </dev/null`) can complete it safely without breaching a user gate. Require the veto/error log query (never a guess)
+    and verification of the final physical device state (`CM_PROB_HELD_FOR_EJECT` for external USB media).
+    - How, on WSL2: `general/guides/agent-control-wsl/How_to_Control_Agent_Sessions_WSL.md`.

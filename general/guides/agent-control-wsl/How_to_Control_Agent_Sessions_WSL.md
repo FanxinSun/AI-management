@@ -213,6 +213,19 @@ When an `agy`, Claude Code, Codex, or Gemini session opens a Windows Terminal sp
   4. Select the `TabItem` via UIA `SelectionItemPattern`, focus `HWND`, and **fail closed** if `GetForegroundWindow() != HWND` or `IsSelected != true` (never execute `wt.exe -w 0` on an unverified window).
   5. Run `wt.exe -w 0 focus-tab -t <tab_index> ; split-pane ...` **synchronously** (`WaitForExit`), wait for a viewer ready-file handshake, and restore the previous foreground `HWND` if another window had focus.
 
+## Dual-stack WSL2 + Windows host actions & safe external USB drive eject (2026-12-15)
+
+How rules A35 and B40 of the Executor Regulations (E36, P33) apply on WSL2 (`2026-12-15`, `agy "odl Committee"` `c841a6cd`):
+
+- **Check both non-interactive control planes before declaring a host task blocked.** Every WSL2 session reaches two planes: the unprivileged Linux guest (`sudo -n` may require interactive authentication) and `powershell.exe -NoProfile </dev/null` on the Windows host. Check Windows elevation directly (`([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)`) before assuming an action needs `sudo` or user GUI clicks, and **never** tell the user to run `wsl --shutdown` while live AI sessions run on the machine.
+- **Query the veto source instead of guessing (E33).** When Win32 `CM_Request_Device_EjectW` returns `rc: 23` (`CR_REMOVE_VETOED`, `vetoType: 6` `PNP_VetoOutstandingOpen`), query `Get-WinEvent -FilterHashtable @{LogName='System'; Id=225} -MaxEvents 5` via `powershell.exe -NoProfile </dev/null` to identify the exact vetoing PID and device path.
+- **Why `umount /mnt/<drive>` in one Linux shell still leaves USB drives locked on WSL2.** When `/etc/fstab` mounts a removable drive (`drvfs` / `9p`) under `[boot] systemd=true`, services with private mount namespaces (`systemd-resolved`, `systemd-udevd`, `earlyoom`, `chrony`, `systemd-logind` — visible across `/proc/[0-9]*/mounts`) retain cloned `9p` superblocks after `PID 1` unmounts `/mnt/<drive>`, keeping Windows `Plan9FileSystem` (`DllHost.exe`) open on the volume.
+- **Zero-`sudo`, zero-downtime external USB drive safe-eject sequence (requires elevated `powershell.exe`):**
+  1. Flush Linux buffers (`sync`), confirm `fuser -vm /mnt/<drive>` shows no active user processes, and verify zero `.partial` files remain.
+  2. In `powershell.exe -NoProfile </dev/null`, check `fsutil dirty query <X>:` and run read-only `chkdsk <X>:` first if dirty.
+  3. Confirm `Get-Partition -DriveLetter <X> | Get-Disk` has `BusType -eq 'USB'` (never offline internal `NVMe` system disks!), then run `Write-VolumeCache -DriveLetter <X>` followed by `Set-Disk -Number <N> -IsOffline $true` — cleanly severing `Plan9FileSystem`'s volume handle without Linux `sudo` and without disturbing `/mnt/c`, `/mnt/d`, or running WSL2 sessions.
+  4. Invoke `cfgmgr32.dll` `CM_Request_Device_EjectW` on the USB parent device instance (`DEVPKEY_Device_Parent`, `USB\VID_...`) and verify `rc == 0`, `vetoType == 0`, and PnP problem state `CM_PROB_HELD_FOR_EJECT` ("Safe to Remove Hardware"), plus `Get-Disk` / `mount | grep '/mnt/<drive>'`.
+
 ## Caveats
 
 - Long text arrives in chunks of about 16 bytes, like fast typing, not as one paste.

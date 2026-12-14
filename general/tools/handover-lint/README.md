@@ -38,7 +38,7 @@ Run on the AI-management repository (default: the one that holds `check_spec.py`
 1. **`RULES_ID`** — a rule whose ID differs from its number (`E`, `P` in the two blocks; `A`, `B` in Parts A and B of
    the Executor Regulations), a rule with no ID, or rules not numbered in order.
 2. **`RULES_COVERAGE`** — an `A` rule that no `E` rule's heading names, or a `B` rule that no `P` or `E` heading names.
-3. **`RULES_REF`** — an ID that is no rule's (`B40`), or a `§` that `~/.claude/CLAUDE.md` does not have, in the
+3. **`RULES_REF`** — an ID that is no rule's (`B99`), or a `§` that `~/.claude/CLAUDE.md` does not have, in the
    Regulations, the two blocks or `HANDOVER_RULES.md` (code spans such as `` `A100` `` are not IDs).
 4. **`RULES_HANDOVER`** — the block in `HANDOVER_RULES.md` differs from the one `build_handover_block.py` builds from
    `EXECUTOR_RULES_BLOCK.md`; fix it with `build_handover_block.py --write`.

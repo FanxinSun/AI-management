@@ -17,8 +17,8 @@ Part B for whoever plans, orders and judges: the planner, which these regulation
 records what was seen of each agent. It makes no rule for one brand: a failure seen in one brand is turned into a
 rule for the seat.
 
-**One ID per rule** (2026-12-03). A1 to A34 (with A10a and A20a) are Part A's rules and B1 to B39 Part B's. Their
-short forms are E1 to E35 in [`EXECUTOR_RULES_BLOCK.md`](EXECUTOR_RULES_BLOCK.md) and P1 to P32 in
+**One ID per rule** (2026-12-03). A1 to A35 (with A10a and A20a) are Part A's rules and B1 to B40 Part B's. Their
+short forms are E1 to E36 in [`EXECUTOR_RULES_BLOCK.md`](EXECUTOR_RULES_BLOCK.md) and P1 to P33 in
 [`PLANNER_RULES_BLOCK.md`](PLANNER_RULES_BLOCK.md), each naming the A and B rules it shortens; §1 to §12 are the
 sections of `~/.claude/CLAUDE.md`. Cite a rule by its ID, never by a bare number, which meant a different rule in
 each file. `general/tools/handover-lint/check_spec.py --rules` checks the IDs, their coverage and the handover block.
@@ -231,7 +231,7 @@ standing rules: for Claude Code, `~/.claude/CLAUDE.md`.
       the code that fetches or reads.
     - If one thing truly blocks the work, ask it in one line and say where you looked.
 
-### What leaves the machine, and where data lives (A32–A34; 2026-11-30)
+### What leaves the machine, where data lives, and host control planes (A32–A35; 2026-11-30 to 2026-12-15)
 
 32. **A32 · Text that leaves the machine under the user's name is shown to the user first (user, 2026-11-30:
     "vessel reviewer uploaded drafted texts/docs without asking me to review the detailed contents") and no external file upload without explicit permission (user, 2026-12-02: "no upload without my permission").**
@@ -256,6 +256,18 @@ standing rules: for Claude Code, `~/.claude/CLAUDE.md`.
       `tools/validate_submission.py`, `isPrivate == true`, `tools/upload_case.sh`) are written out in E30.
     - Never put raw drafts or case prose into public repos or bridge messages (counts, hashes, IDs only). See
       [The Real-Case Sample Upload Regulation](../real-case-sample-upload/The_Real_Case_Sample_Upload_Regulation.md).
+35. **A35 · Do not hand work back on first-route friction; exhaust every non-interactive control plane on the host before declaring blocked (user, 2026-12-15: "you do it"; "so that's your job is still not done"; "I won't. Yu do it").**
+    - When one command or route hits friction (`sudo -n` needing a password, a missing shell/Explorer verb, or a first
+      error/veto code), never convert "my first route failed" into manual commands, `sudo` invocations, GUI clicks, or
+      destructive host resets (`wsl --shutdown` while live sessions run) handed back to the user.
+    - Query the error or veto log directly rather than guessing (A5), check every non-interactive control plane already
+      available to your session (on WSL2: both the Linux guest and `powershell.exe -NoProfile </dev/null` on the Windows
+      host, checking elevation first), and complete the task through the plane that holds authority without breaching a
+      user gate or credential boundary.
+    - A host or device action is done only when the physical target state is verified (for an external drive after copy:
+      caches flushed, disk offline and hardware-ejected at `CM_PROB_HELD_FOR_EJECT`, not merely absent from one Linux
+      shell's mount table). How, on WSL2:
+      [How to Control Agent Sessions (WSL)](../../guides/agent-control-wsl/How_to_Control_Agent_Sessions_WSL.md).
 
 ## Part B. Rules for the manager who controls an executor
 
@@ -501,3 +513,10 @@ These are suggestions from the manager's own mistakes. Several executor failures
     `owner_approval`), and keep raw drafts and case prose out of public repos, handovers in public repos and bridge
     messages (counts, hashes, IDs only). See
     [The Real-Case Sample Upload Regulation](../real-case-sample-upload/The_Real_Case_Sample_Upload_Regulation.md).
+40. **B40 · Do not hand work back, and accept no "blocked" claim while an accessible host control plane stands untested (user, 2026-12-15).**
+    - Neither you (when acting directly for your user) nor an executor you judge may declare an authorized task
+      "blocked" on a single route's friction (`sudo -n`, a missing Explorer verb, a first veto code) and hand manual
+      commands or GUI clicks back to the user while another non-interactive control plane on the host (such as elevated
+      `powershell.exe -NoProfile </dev/null` on WSL2) can complete it safely (A35, B10).
+    - Require the exact error/veto log query (never a guess) and evidence from every accessible control plane before
+      accepting a blocker or asking for the user's hand.
