@@ -31,3 +31,14 @@ general/rules/user-words/The_Users_Words_Rule.md
 general/rules/act-on-it/The_Act_On_It_Rule.md
 linux general/guides/agent-control-wsl/How_to_Control_Agent_Sessions_WSL.md
 darwin general/guides/agent-control-macos/How_to_Control_Agent_Sessions_macOS.md
+workflow/README.md
+workflow/playbooks/01-data-and-code-grounding.md
+workflow/playbooks/02-pipeline-architecture-and-versioning.md
+workflow/playbooks/03-metrics-fitting-and-diagnostics.md
+workflow/playbooks/04-visual-qa-and-plot-integrity.md
+workflow/playbooks/05-communication-and-briefing-craft.md
+workflow/playbooks/06-multi-agent-and-session-hygiene.md
+workflow/checklists/pre-plot-delivery.md
+workflow/checklists/pre-seal-and-handoff.md
+workflow/checklists/pre-briefing-and-reply.md
+workflow/case-studies/README.md

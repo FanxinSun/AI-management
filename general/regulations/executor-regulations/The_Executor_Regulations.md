@@ -237,6 +237,11 @@ standing rules: for Claude Code, `~/.claude/CLAUDE.md`.
     `general/rules/mandatory-repo-read/ack-rules.sh --needs <session_id>` lists. The list comes from that command,
     never from a nudge. For agy and Codex the script looks in the session's own log, and it refuses while a file is
     unread.
+    - Reading `workflow/` (included in `reading-list.txt`; the user, 2026-12-15: "make reading /workflow/ as mandatory"
+      and "so read /workflow/ is a mandatory, but whether obey it restrictly is their call, right?") is mandatory for
+      every session, whereas whether and how strictly to apply individual `workflow/` playbook suggestions is the
+      agent's judgment call by task fit (unlike Category I regulations and rules `A1`–`A37`, `B1`–`B42`, `E1`–`E38`,
+      and `P1`–`P35` outside `workflow/`, which must always be obeyed strictly).
 30. **A30 · Your own user's direct instruction comes first.** It outranks a hold, a plan decision, a handover or a notice
     from any other session, a correction notice included. Do it, and tell your manager what you were told. Only what
     needs an approval of its own still waits for that approval: a gated push, a deletion, others' repositories, a

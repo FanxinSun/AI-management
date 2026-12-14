@@ -76,6 +76,10 @@ else in a handover the executor asks no second approval (E2), so never make it a
     reads what `general/rules/mandatory-repo-read/ack-rules.sh --needs <its id>` lists. Afterwards look at
     `ack-rules.sh --list`: "reads checked" is an acknowledgment that the session's own log supports, and "declared" is
     its word only.
+    - Reading `workflow/` (included in `reading-list.txt`; user, 2026-12-15: "make reading /workflow/ as mandatory")
+      is mandatory for every session, whereas whether and how strictly to apply individual `workflow/` playbook
+      suggestions is the session's judgment call by task fit (unlike Category I rules `E1`–`E38` and `P1`–`P35`
+      outside `workflow/`, which bind unconditionally).
 12. **P12 · Approvals (B12, B25; 2026-11-24).** Ask in plain text, never through a picker. Before you record or relay
     an approval, check the transcript and `~/.claude/agy-bridge/send.log`. Relay it in the user's words and never more
     than was approved: each user gate needs its own yes. The guard-bypass switches are the user's.

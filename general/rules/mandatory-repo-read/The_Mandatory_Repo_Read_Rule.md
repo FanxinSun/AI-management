@@ -42,6 +42,19 @@ Every session MUST read the entire `~/AI-management` rule set **at least once** 
 23. `general/rules/user-words/The_Users_Words_Rule.md`
 24. `general/rules/act-on-it/The_Act_On_It_Rule.md`
 25. Platform bridge guide as applicable: `general/guides/agent-control-macos/How_to_Control_Agent_Sessions_macOS.md` or `general/guides/agent-control-wsl/How_to_Control_Agent_Sessions_WSL.md`.
+26. `workflow/README.md`
+27. `workflow/playbooks/01-data-and-code-grounding.md`
+28. `workflow/playbooks/02-pipeline-architecture-and-versioning.md`
+29. `workflow/playbooks/03-metrics-fitting-and-diagnostics.md`
+30. `workflow/playbooks/04-visual-qa-and-plot-integrity.md`
+31. `workflow/playbooks/05-communication-and-briefing-craft.md`
+32. `workflow/playbooks/06-multi-agent-and-session-hygiene.md`
+33. `workflow/checklists/pre-plot-delivery.md`
+34. `workflow/checklists/pre-seal-and-handoff.md`
+35. `workflow/checklists/pre-briefing-and-reply.md`
+36. `workflow/case-studies/README.md`
+
+**Mandatory reading vs. task-fit judgment for `workflow/` (set by the user, 2026-12-15: `"make reading /workflow/ as mandatory"` and `"so read /workflow/ is a mandatory, but whether obey it restrictly is their call, right?"`):** Reading every `workflow/` document (items 26 to 36) whole is **mandatory** for every session (`E17`), and after any playbook update only the changed file(s) need to be re-read. Unlike Category I regulations and rules outside `workflow/` (items 1 to 25; `A1`–`A37`, `B1`–`B42`, `E1`–`E38`, `P1`–`P35`), which bind unconditionally on every task, **whether and how strictly to apply individual `workflow/` playbook suggestions is the agent's judgment call by task fit** (do not over-engineer simple tasks where multi-stage scaffolding adds no value).
 
 ### How to acknowledge
 
@@ -53,7 +66,7 @@ whole with the Read tool, by content, and refuses the session's other tools unti
 cover the file. A read cut short by the tool's size cap counts for nothing (before, such a read was counted). There is
 no command to run and none that can record it: `ack-rules.sh claude-<session_id>` only reports what is read. After a
 commit the hook asks only for the listed files whose content changed. The list the hook uses is
-[`reading-list.txt`](reading-list.txt) beside this file: items 1 to 24 above and the platform's bridge guide (item 25).
+[`reading-list.txt`](reading-list.txt) beside this file: items 1 to 24 above, the platform's bridge guide (item 25), and the `workflow/` playbooks, checklists, and case-study index (items 26 to 36).
 Keep the two in step, and keep host and hardware fixes out of these files (they go in `fix/`), because every change to
 a listed file sends every session back to read it. There is no byte-size cap on listed `.md` files (removed 2026-12-15):
 files larger than a single tool call's output chunk (Claude Code's Read returns ~25,000 tokens / 2,000 lines per call;
