@@ -27,6 +27,7 @@ ln -sfn "$SCRIPT_DIR/send_to_tty.sh" "$LOCAL_BIN/send_to_tty"
 ln -sfn "$SCRIPT_DIR/send_to_tty.sh" "$LOCAL_BIN/send_to_tty.sh"
 ln -sfn "$SCRIPT_DIR/codex_auto_resume.py" "$LOCAL_BIN/codex-auto-resume"
 ln -sfn "$SCRIPT_DIR/codex_auto_resume.py" "$LOCAL_BIN/agy-auto-resume"
+ln -sfn "$SCRIPT_DIR/codex_auto_resume.py" "$LOCAL_BIN/agy-self-recover"
 ln -sfn "$SCRIPT_DIR/codex_auto_resume.py" "$LOCAL_BIN/codex_auto_resume.py"
 
 # Pick a Python with a working sqlite3 module (e.g. macOS /usr/bin/python3 when conda's _sqlite3 is broken).

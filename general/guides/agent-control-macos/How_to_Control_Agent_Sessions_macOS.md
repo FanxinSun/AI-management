@@ -454,25 +454,18 @@ Resets in 19m17s`), the quota came back 19 minutes later, and the session stayed
 agy session cannot wake itself: the call that would run it is the one that failed. The incident is in
 [`Executor_Regulations_History.md`](../../regulations/executor-regulations/Executor_Regulations_History.md).
 
-The same watcher (`codex_auto_resume.py`, also linked as `~/.local/bin/agy-auto-resume`) now covers agy:
+The same watcher (`codex_auto_resume.py`, also linked as `~/.local/bin/agy-auto-resume` and `~/.local/bin/agy-self-recover`) now covers both quota resets and transient backend errors for agy, using zero LLM tokens and low-priority tail-bounded log scans (`256 KiB` tail + fast substring pre-filter, LaunchAgent `Nice=10`, `ProcessType=Background`):
 
-- **What it reads:** every running `agy` found with `ps` (the background updater is skipped), and that process's own
-  log, `~/.gemini/antigravity-cli/log/cli-<start time>.log` (named after the second the process started, up to 3 s
-  later). The registered bridge name is the target, else `agy:<pid>`.
-- **What counts as a halt:** a `RESOURCE_EXHAUSTED` line with no later `HandleUserInput called` (the user wrote) and no
-  later `streamGenerateContent` (the model answered). Model-switch lines do not count as activity. The reset time is the
-  time of the error plus `Resets in ...`.
-- **What it does:** after the reset time plus 15 s it sends one message through `send_to_tty` ("Your quota reset at
-  HH:MM ... carry on with the user's last request ... check any file you were editing for a half-made change"), and
-  records it in `~/.claude/agy-bridge/codex_resume_state.json`, so the same halt is never messaged twice. A halt
-  older than 12 h is ignored, and a halt whose message has no reset time is logged and left to a person.
+- **What it reads:** every running `agy` found with `ps` (the background updater is skipped), and the tail of that process's own log, `~/.gemini/antigravity-cli/log/cli-<start time>.log` (named after the second the process started, up to 3 s later). The registered bridge name is the target, else `agy:<pid>`.
+- **Quota halts:** a `RESOURCE_EXHAUSTED` / `"Your AI credits balance is too low"` line with no later `HandleUserInput called` (the user wrote) and no later `streamGenerateContent` (the model answered). Model-switch lines do not count as activity. Reset times come from `Resets in ...` or `agy usage --json`. After the reset time plus 15 s it sends one `[from agy-auto-resume]` message through `send_to_tty`, recorded in `~/.claude/agy-bridge/codex_resume_state.json`.
+- **Transient-error self-recovery (since 2026-12-14):** turn-aborting transient backend/transport errors (`NOT_FOUND (code 404)`, `UNAVAILABLE (code 503)`, `INTERNAL (code 500)`, `DEADLINE_EXCEEDED (code 504)`, `BAD_GATEWAY (code 502)`, or dropped stream transport errors under `agent executor error:`) are retried automatically with `[from agy-self-recover]` after a `20 s` cooldown on the first failure and `60 s` on the second, capped at `2` retries per `15 min` window per PID (`TRANSIENT_CAPPED` afterwards so broken sessions never loop). Non-transient errors (`401`/`403`/`400`, user cancels, background warnings) are never retried; pass `--no-transient` to disable transient recovery.
 - **Run it:**
 
 ```bash
-codex-auto-resume --status     # Codex table, then the agy table: target, pid, tty, resets in, status, conversation, log
-codex-auto-resume --check      # one pass
-codex-auto-resume --install    # on macOS a LaunchAgent, com.ai-management.codex-auto-resume, every 30 s
-codex-auto-resume --uninstall
+agy-self-recover --status      # Codex table, then the agy table: target, pid, tty, resets in, status, conversation, log
+agy-self-recover --check       # one pass (also accepts --no-transient)
+agy-self-recover --install     # on macOS a LaunchAgent, com.ai-management.codex-auto-resume, every 30 s (Nice=10, Background)
+agy-self-recover --uninstall
 ```
 
 On macOS only agy is watched: the Codex side reads `/proc` and finds nothing there. The LaunchAgent's log is

@@ -889,6 +889,194 @@ class TestAgyAutoResume(unittest.TestCase):
             finally:
                 car.AGY_HOME = orig
 
+    def test_parse_agy_transient_log_and_non_transient_exclusions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp) / "cli-20261214_160000.log"
+            # 1. Real observed NOT_FOUND (code 404) turn abort -> transient
+            log.write_text(
+                "I1214 16:05:00.000000 100 service.go:1] Forwarding user message to conversation 63149ee8-8789-428d-8e65-6b4e93db1a5a\n"
+                "E1214 16:06:24.831572 100 errorreport.go:282] agent executor error: generating and executing: "
+                "transport error (NotFound, HTTP 404): Requested entity was not found.: NOT_FOUND (code 404): Requested entity was not found.\n"
+            )
+            details = car.parse_agy_log_details(log)
+            self.assertIsNotNone(details["open_halt"])
+            self.assertEqual(details["open_halt"]["kind"], "transient")
+            self.assertEqual(details["open_halt"]["resets_at"], 0)
+            self.assertEqual(details["last_error_kind"], "transient")
+
+            # Later HandleUserInput clears the transient halt
+            with open(log, "a") as f:
+                f.write("I1214 16:07:00.000000 100 service.go:2] HandleUserInput called\n")
+            self.assertIsNone(car.parse_agy_log(log))
+
+            # 2. HTTP 503 Unavailable turn abort -> transient
+            log.write_text(
+                "E1214 16:10:00.000000 100 errorreport.go:282] agent executor error: pre-invocation hook: "
+                "context summarization: transport error (Unavailable, HTTP 503): No capacity available\n"
+            )
+            halt = car.parse_agy_log(log)
+            self.assertIsNotNone(halt)
+            self.assertEqual(halt["kind"], "transient")
+
+            # 3. Non-aborting background warnings and non-transient errors (401/403/400/cancel) -> ignored
+            log.write_text(
+                "W1214 16:11:00.000000 100 aicode_fallback.go:220] loadCodeAssist failed: HTTP 503 UNAVAILABLE\n"
+                "E1214 16:11:01.000000 100 errorreport.go:282] agent executor error: UNAUTHENTICATED (code 401): token expired\n"
+                "E1214 16:11:02.000000 100 errorreport.go:282] agent executor error: PERMISSION_DENIED (code 403): forbidden\n"
+                "E1214 16:11:03.000000 100 errorreport.go:282] agent executor error: INVALID_ARGUMENT (code 400): bad request\n"
+                "E1214 16:11:04.000000 100 errorreport.go:282] agent executor error: context canceled\n"
+            )
+            self.assertIsNone(car.parse_agy_log(log))
+
+    def test_parse_agy_screen_output_transient_and_single_segment_error_id(self):
+        halted = (
+            "> continue the job\n\n"
+            "⚠ NOT_FOUND (code 404): Requested entity was not found.\n"
+            "Error ID: 4cc52ba3-d30d-4f0e-9308-0c10b7f4ba13-86\n\n"
+            "────────────────────────────────────────────────────────────\n"
+            ">\n"
+            "────────────────────────────────────────────────────────────\n"
+            "? for shortcuts          auto · Gemini 4 Hydrogen (Medium) · medium    ● STOPPED     worker\n"
+        )
+        r = car.parse_agy_screen_output(halted)
+        self.assertTrue(r["halted"])
+        self.assertEqual(r["halt_kind"], "transient")
+        self.assertEqual(r["error_id"], "4cc52ba3-d30d-4f0e-9308-0c10b7f4ba13-86")
+        self.assertEqual(r["trajectory_id"], "4cc52ba3-d30d-4f0e-9308-0c10b7f4ba13")
+        self.assertEqual(r["error_step"], 86)
+
+        # Pasted in user prompt must NOT trigger
+        quoted = (
+            "> ⚠ NOT_FOUND (code 404): Requested entity was not found.\n"
+            "  Error ID: 4cc52ba3-d30d-4f0e-9308-0c10b7f4ba13-86\n"
+            "  what's this error?\n"
+            "────────────────────────────────────────────────────────────\n"
+            ">\n"
+            "────────────────────────────────────────────────────────────\n"
+            "? for shortcuts          auto · Gemini 4 Hydrogen (Medium) · medium    ● STOPPED     AI management\n"
+        )
+        self.assertFalse(car.parse_agy_screen_output(quoted)["halted"])
+
+    def test_parse_agy_log_tail_bounded_on_large_log(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp) / "cli-20261214_120000.log"
+            # Write > AGY_LOG_TAIL_BYTES of chatter before a final transient halt
+            chatter = ("I1214 12:00:01.000000 100 verbose.go:1] " + ("x" * 200) + "\n") * 1500
+            err_line = (
+                "E1214 16:12:29.754471 100 errorreport.go:282] agent executor error: generating and executing: "
+                "transport error (NotFound, HTTP 404): Requested entity was not found.: NOT_FOUND (code 404): Requested entity was not found.\n"
+            )
+            log.write_text(chatter + err_line)
+            self.assertGreater(log.stat().st_size, car.AGY_LOG_TAIL_BYTES)
+            details = car.parse_agy_log_details(log)
+            self.assertTrue(details["truncated"])
+            self.assertIsNotNone(details["open_halt"])
+            self.assertEqual(details["open_halt"]["kind"], "transient")
+
+    def test_transient_self_recovery_backoff_and_cap(self):
+        t0 = int(datetime.datetime(2026, 12, 14, 16, 10, 0).timestamp())
+        t1 = t0 + 120
+        t2 = t1 + 120
+
+        def _err_line(ts: int) -> str:
+            dt = datetime.datetime.fromtimestamp(ts)
+            return (
+                f"E{dt.strftime('%m%d %H:%M:%S')}.000000 100 errorreport.go:282] agent executor error: "
+                "generating and executing: transport error (NotFound, HTTP 404): Requested entity was not found.: "
+                "NOT_FOUND (code 404): Requested entity was not found.\n"
+            )
+
+        sent = []
+        with tempfile.TemporaryDirectory() as tmp:
+            agy_home = Path(tmp) / "agy"
+            (agy_home / "log").mkdir(parents=True)
+            log_path = agy_home / "log" / "cli-20261214_160000.log"
+            saved = {k: getattr(car, k) for k in (
+                "STATE_FILE", "LOG_FILE", "AGY_HOME", "find_agy_processes",
+                "get_session_records", "recover_agy_transient", "pid_alive",
+                "inspect_agy_screen_for_limits",
+            )}
+            car.STATE_FILE = Path(tmp) / "state.json"
+            car.LOG_FILE = Path(tmp) / "log.txt"
+            car.AGY_HOME = agy_home
+            car.get_session_records = lambda: []
+            car.pid_alive = lambda pid: True
+            car.find_agy_processes = lambda: [{
+                "pid": 4444, "tty": "ttys024", "start": datetime.datetime(2026, 12, 14, 16, 0, 0),
+                "name": "worker-1", "target": "worker-1", "cmd_str": "agy",
+            }]
+            car.inspect_agy_screen_for_limits = lambda target: car.parse_agy_screen_output("")
+            car.recover_agy_transient = lambda target, pid, msg="": sent.append((target, pid, msg)) or True
+            real_time = car.time.time
+            try:
+                # Error 1 at t0
+                log_path.write_text(_err_line(t0))
+                # Disabled via --no-transient -> skips completely
+                car.time.time = lambda: t0 + 30
+                self.assertEqual(car.cmd_check(recover_transient=False), 0)
+                self.assertEqual(sent, [])
+
+                # Enabled: before 20 s backoff -> waits (exit 2), sends nothing
+                car.time.time = lambda: t0 + 5
+                self.assertEqual(car.cmd_check(), 2)
+                self.assertEqual(sent, [])
+
+                # After 20 s backoff -> recovers once
+                car.time.time = lambda: t0 + 25
+                self.assertEqual(car.cmd_check(), 0)
+                self.assertEqual(len(sent), 1)
+                self.assertEqual(sent[0][:2], ("worker-1", 4444))
+
+                # Same halt still open -> no duplicate recovery
+                car.time.time = lambda: t0 + 35
+                self.assertEqual(car.cmd_check(), 0)
+                self.assertEqual(len(sent), 1)
+
+                # Error 2 at t1 -> requires 60 s second-attempt backoff
+                with open(log_path, "a") as f:
+                    f.write("I1214 16:10:30.000000 100 service.go:2] HandleUserInput called\n")
+                    f.write(_err_line(t1))
+                car.time.time = lambda: t1 + 30
+                self.assertEqual(car.cmd_check(), 2)
+                self.assertEqual(len(sent), 1)
+
+                car.time.time = lambda: t1 + 65
+                self.assertEqual(car.cmd_check(), 0)
+                self.assertEqual(len(sent), 2)
+
+                # Error 3 at t2 within 15 min window -> capped, no 3rd recovery
+                with open(log_path, "a") as f:
+                    f.write("I1214 16:13:10.000000 100 service.go:2] HandleUserInput called\n")
+                    f.write(_err_line(t2))
+                car.time.time = lambda: t2 + 120
+                self.assertEqual(car.cmd_check(), 0)
+                self.assertEqual(len(sent), 2)
+            finally:
+                car.time.time = real_time
+                self._restore(saved)
+
+    def test_recover_agy_transient_message_goes_through_send_to_tty(self):
+        orig_run, orig_find = car.subprocess.run, car.find_send_to_tty
+        calls = []
+
+        class R:
+            returncode = 0
+            stdout = "sent+enter to /dev/ttys024"
+
+        car.subprocess.run = lambda cmd, **k: calls.append(cmd) or R()
+        car.find_send_to_tty = lambda: "/x/send_to_tty"
+        with tempfile.TemporaryDirectory() as tmp:
+            orig_log = car.LOG_FILE
+            car.LOG_FILE = Path(tmp) / "l.txt"
+            try:
+                self.assertTrue(car.recover_agy_transient("worker-1", 4444, "NOT_FOUND (code 404): Requested entity was not found."))
+            finally:
+                car.LOG_FILE = orig_log
+                car.subprocess.run, car.find_send_to_tty = orig_run, orig_find
+        self.assertEqual(calls[0][:2], ["/x/send_to_tty", "worker-1"])
+        self.assertIn("[from agy-self-recover]", calls[0][2])
+        self.assertIn("NOT_FOUND (code 404)", calls[0][2])
+
 
 if __name__ == "__main__":
     unittest.main()

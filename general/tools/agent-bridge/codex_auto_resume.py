@@ -1,19 +1,21 @@
 #!/usr/bin/env python3
-"""codex_auto_resume.py - Autonomous usage-limit watcher and resume utility for Codex and agy sessions.
+"""codex_auto_resume.py - Token-free, low-CPU quota auto-resume and transient-error self-recovery watcher for Codex and agy sessions.
 
 Codex (Linux/WSL only, it reads /proc): monitors active OpenAI Codex CLI sessions. When a session halts
 due to hitting the 5-hour quota limit (or weekly limit), this tool parses the exact reset timestamp,
 waits until quota resets, and automatically injects a resume instruction via send_to_tty.sh.
 
 agy (macOS and Linux, since 2026-12-03): monitors every running Antigravity CLI session through its own
-log (~/.gemini/antigravity-cli/log/cli-<start time>.log). A turn that fails with RESOURCE_EXHAUSTED
-("Resets in 19m17s") leaves the session idle for good, because the model call that would have woken it
-failed. When the reset time has passed and nothing has happened in the session since, the tool sends it a
-resume message once.
+log (~/.gemini/antigravity-cli/log/cli-<start time>.log), tail-reading large logs so per-poll CPU stays
+negligible and zero LLM tokens are consumed:
+  1. Quota halts (RESOURCE_EXHAUSTED / low AI credits): waits until the reset time passes, then resumes once.
+  2. Transient backend errors (since 2026-12-14: HTTP 404 NOT_FOUND, HTTP 500/502/503/504, stream drops):
+     waits a short cooldown (20 s, then 60 s) and auto-recovers the halted turn, strictly capped at 2 attempts
+     per 15-minute window so persistent errors never loop or burn tokens.
 
-Can be run:
+Can be run (also linked as agy-auto-resume and agy-self-recover):
   codex_auto_resume.py --status            # Display status of all running Codex and agy sessions
-  codex_auto_resume.py --check             # One-shot check & auto-resume eligible sessions
+  codex_auto_resume.py --check             # One-shot check & auto-resume/self-recover eligible sessions
   codex_auto_resume.py --watch             # Run continuously in foreground
   codex_auto_resume.py --resume <target>   # Force immediate resume on target session
   codex_auto_resume.py --install           # Install systemd user timer (Linux) or LaunchAgent (macOS)
@@ -49,6 +51,13 @@ LOG_FILE = BRIDGE_DIR / "codex_resume.log"
 AGY_MAX_HALT_AGE = 12 * 3600
 # Seconds after the reset time before the resume message is sent (as for Codex).
 RESET_SETTLE = 15
+# Tail window read from large agy logs to keep per-poll CPU minimal (avoids scanning multi-MB logs from byte 0).
+AGY_LOG_TAIL_BYTES = 262144
+# Transient backend error self-recovery settings (token-free watcher, bounded retries).
+TRANSIENT_MAX_AGE = 3600
+TRANSIENT_BACKOFF = (20, 60)
+TRANSIENT_RETRY_WINDOW = 900
+TRANSIENT_MAX_RETRIES = len(TRANSIENT_BACKOFF)
 
 SEND_TO_TTY_CANDIDATES = [
     Path.home() / ".local" / "bin" / "send_to_tty",
@@ -542,7 +551,7 @@ def parse_go_duration(text: str) -> int:
 
 _GLOG_PREFIX = re.compile(r"^[IWEF](\d\d)(\d\d) (\d\d):(\d\d):(\d\d)")
 _AGY_LOG_NAME = re.compile(r"cli-(\d{4})(\d\d)(\d\d)_(\d\d)(\d\d)(\d\d)\.log$")
-_AGY_ERROR_ID_RE = re.compile(r"^Error ID:\s*([0-9a-fA-F-]{36})-(\d+)-(\d+)\s*$")
+_AGY_ERROR_ID_RE = re.compile(r"^Error ID:\s*([0-9a-fA-F-]{36})-(\d+)(?:-(\d+))?\s*$")
 _AGY_BANNER_RE = re.compile(
     r"^(?:[⚠!]\s*)?(?:"
     r"Your AI credits balance is too low to continue\.?"
@@ -552,14 +561,78 @@ _AGY_BANNER_RE = re.compile(
     r")\s*$",
     re.IGNORECASE,
 )
+_AGY_TRANSIENT_BANNER_RE = re.compile(
+    r"^(?:[⚠!]\s*)?(?:"
+    r".*\bNOT_FOUND\s*\(code\s*404\)"
+    r"|.*\bUNAVAILABLE\s*\(code\s*503\)"
+    r"|.*\bINTERNAL\s*\(code\s*500\)"
+    r"|.*\bDEADLINE_EXCEEDED\s*\(code\s*504\)"
+    r"|.*\bBAD_GATEWAY\s*\(code\s*502\)"
+    r"|.*transport error\s*\((?:NotFound|Unavailable|Internal|DeadlineExceeded|Unknown),?\s*HTTP\s*(?:404|500|502|503|504)\)"
+    r").*$",
+    re.IGNORECASE,
+)
+_AGY_TRANSIENT_LOG_RE = re.compile(
+    r"(?:"
+    r"NOT_FOUND\s*\(code\s*404\)|transport error\s*\(NotFound,\s*HTTP\s*404\)"
+    r"|UNAVAILABLE\s*\(code\s*503\)|transport error\s*\(Unavailable,\s*HTTP\s*503\)"
+    r"|INTERNAL\s*\(code\s*500\)|transport error\s*\(Internal,\s*HTTP\s*500\)"
+    r"|DEADLINE_EXCEEDED\s*\(code\s*504\)|transport error\s*\(DeadlineExceeded,\s*HTTP\s*504\)"
+    r"|BAD_GATEWAY\s*\(code\s*502\)|HTTP\s*502"
+    r"|transport error\b.*(?:context deadline exceeded|connection reset|unexpected EOF|broken pipe|stream terminated)"
+    r")",
+    re.IGNORECASE,
+)
+_AGY_NON_TRANSIENT_MARKERS = (
+    "RESOURCE_EXHAUSTED",
+    "HTTP 429",
+    "Your AI credits balance is too low",
+    "UNAUTHENTICATED",
+    "HTTP 401",
+    "PERMISSION_DENIED",
+    "HTTP 403",
+    "INVALID_ARGUMENT",
+    "HTTP 400",
+    "You are not logged into Antigravity",
+    "context canceled",
+    "CANCELLED",
+)
 _AGY_QUOTED_PREFIX_RE = re.compile(r"^\s*(?:[>•●\-\*`'\"|│#]|Error ID:)")
 _AGY_RULE_RE = re.compile(r"^\s*[─━\-]{10,}\s*$")
 _AGY_CASCADE_TRAJ_RE = re.compile(r"cascade_id:([0-9a-fA-F-]{36})\b.*\btrajectory_id:([0-9a-fA-F-]{36})\b")
 _AGY_EFFORT_SUFFIX_RE = re.compile(r"\s*\((?:none|low|medium|high|xhigh|max)\)\s*$", re.IGNORECASE)
 
 
-def parse_agy_log_details(path) -> dict | None:
-    """Reads one agy log file and returns both open-halt state and per-trajectory metadata.
+def _is_agy_transient_log_line(line: str) -> bool:
+    """True only for agy turn-aborting transient backend/transport errors (never quota, auth, or user cancel)."""
+    if "agent executor error:" not in line and "generating and executing: transport error" not in line:
+        return False
+    for m in _AGY_NON_TRANSIENT_MARKERS:
+        if m in line:
+            return False
+    return bool(_AGY_TRANSIENT_LOG_RE.search(line))
+
+
+def _read_log_lines_tail(path: Path, tail_bytes: int = AGY_LOG_TAIL_BYTES) -> tuple[list[str], bool]:
+    """Reads lines from an agy log, seeking to the last tail_bytes on large files to keep CPU negligible.
+
+    Returns (lines, was_truncated).
+    """
+    size = path.stat().st_size
+    if tail_bytes and size > tail_bytes:
+        with open(path, "rb") as f:
+            f.seek(size - tail_bytes)
+            chunk = f.read().decode("utf-8", errors="ignore")
+        # Drop the partial first line after seek
+        nl = chunk.find("\n")
+        text = chunk[nl + 1:] if nl >= 0 else ""
+        return text.split("\n"), True
+    with open(path, "r", encoding="utf-8", errors="ignore") as f:
+        return f.read().split("\n"), False
+
+
+def parse_agy_log_details(path, tail_bytes: int = AGY_LOG_TAIL_BYTES) -> dict | None:
+    """Reads one agy log file (tail-bounded by default) and returns open-halt state and per-trajectory metadata.
 
     Returns None if the filename does not match cli-YYYYMMDD_HHMMSS.log or does not exist.
     """
@@ -573,46 +646,69 @@ def parse_agy_log_details(path) -> dict | None:
     last_error_ts = 0
     last_error_resets_at = 0
     last_error_msg = ""
+    last_error_kind = ""
     error_timestamps: list[int] = []
     traj_to_conv: dict[str, str] = {}
     traj_last_ts: dict[str, int] = {}
     try:
-        with open(path, "r", errors="ignore") as f:
-            for line in f:
-                g = _GLOG_PREFIX.match(line)
-                if not g:
+        lines, truncated = _read_log_lines_tail(path, tail_bytes=tail_bytes)
+        for line in lines:
+            # Fast substring pre-filter: skip ~99% of chatter lines before running regex or datetime parsing.
+            is_fwd = "Forwarding user message to conversation" in line
+            is_traj = "trajectory_id:" in line
+            is_quota = "RESOURCE_EXHAUSTED" in line or "Your AI credits balance is too low" in line
+            is_transient = (not is_quota) and _is_agy_transient_log_line(line)
+            is_alive = (not is_quota and not is_transient) and (
+                "HandleUserInput called" in line or "streamGenerateContent" in line
+            )
+            if not (is_fwd or is_traj or is_quota or is_transient or is_alive):
+                continue
+            g = _GLOG_PREFIX.match(line)
+            if not g:
+                continue
+            month, day, hh, mm, ss = (int(x) for x in g.groups())
+            year = file_year + (1 if month < file_month else 0)
+            try:
+                ts = int(datetime.datetime(year, month, day, hh, mm, ss).timestamp())
+            except ValueError:
+                continue
+            if is_fwd:
+                c = re.search(r"Forwarding user message to conversation (\S+)", line)
+                if c:
+                    conversation = c.group(1)
+            if is_traj:
+                ct = _AGY_CASCADE_TRAJ_RE.search(line)
+                if ct:
+                    cid, tid = ct.group(1), ct.group(2)
+                    traj_to_conv[tid] = cid
+                    traj_last_ts[tid] = ts
+            if is_quota:
+                if halt is not None and halt.get("kind") == "quota" and ts - halt["error_ts"] <= 2:
                     continue
-                month, day, hh, mm, ss = (int(x) for x in g.groups())
-                year = file_year + (1 if month < file_month else 0)
-                try:
-                    ts = int(datetime.datetime(year, month, day, hh, mm, ss).timestamp())
-                except ValueError:
+                msg = line.split("] ", 1)[-1].strip()[:200]
+                d = re.search(r"Resets in ([0-9hms.]+)", line)
+                secs = parse_go_duration(d.group(1)) if d else 0
+                resets_at = ts + secs if secs else 0
+                halt = {"error_ts": ts, "resets_at": resets_at, "message": msg, "kind": "quota"}
+                if not error_timestamps or ts - error_timestamps[-1] > 2:
+                    error_timestamps.append(ts)
+                last_error_ts = ts
+                last_error_resets_at = resets_at
+                last_error_msg = msg
+                last_error_kind = "quota"
+            elif is_transient:
+                if halt is not None and halt.get("kind") == "transient" and ts - halt["error_ts"] <= 2:
                     continue
-                if "Forwarding user message to conversation" in line:
-                    c = re.search(r"Forwarding user message to conversation (\S+)", line)
-                    if c:
-                        conversation = c.group(1)
-                if "trajectory_id:" in line:
-                    ct = _AGY_CASCADE_TRAJ_RE.search(line)
-                    if ct:
-                        cid, tid = ct.group(1), ct.group(2)
-                        traj_to_conv[tid] = cid
-                        traj_last_ts[tid] = ts
-                if "RESOURCE_EXHAUSTED" in line or "Your AI credits balance is too low" in line:
-                    if halt is not None and ts - halt["error_ts"] <= 2:
-                        continue
-                    msg = line.split("] ", 1)[-1].strip()[:200]
-                    d = re.search(r"Resets in ([0-9hms.]+)", line)
-                    secs = parse_go_duration(d.group(1)) if d else 0
-                    resets_at = ts + secs if secs else 0
-                    halt = {"error_ts": ts, "resets_at": resets_at, "message": msg}
-                    if not error_timestamps or ts - error_timestamps[-1] > 2:
-                        error_timestamps.append(ts)
-                    last_error_ts = ts
-                    last_error_resets_at = resets_at
-                    last_error_msg = msg
-                elif "HandleUserInput called" in line or "streamGenerateContent" in line:
-                    halt = None
+                msg = line.split("] ", 1)[-1].strip()[:200]
+                halt = {"error_ts": ts, "resets_at": 0, "message": msg, "kind": "transient"}
+                if not error_timestamps or ts - error_timestamps[-1] > 2:
+                    error_timestamps.append(ts)
+                last_error_ts = ts
+                last_error_resets_at = 0
+                last_error_msg = msg
+                last_error_kind = "transient"
+            elif is_alive:
+                halt = None
     except Exception:
         return None
     if halt is not None:
@@ -622,10 +718,12 @@ def parse_agy_log_details(path) -> dict | None:
         "last_error_ts": last_error_ts,
         "last_error_resets_at": last_error_resets_at,
         "last_error_msg": last_error_msg,
+        "last_error_kind": last_error_kind,
         "error_timestamps": error_timestamps,
         "traj_to_conv": traj_to_conv,
         "traj_last_ts": traj_last_ts,
         "conversation": conversation,
+        "truncated": truncated,
     }
 
 
@@ -766,6 +864,7 @@ def parse_agy_screen_output(output: str) -> dict:
         "readable": bool(output and output.strip()),
         "working": False,
         "halted": False,
+        "halt_kind": "",
         "error_id": "",
         "trajectory_id": "",
         "error_step": 0,
@@ -831,23 +930,36 @@ def parse_agy_screen_output(output: str) -> dict:
 
     tail = body_lines[-3:]
     banner_line = ""
+    halt_kind = ""
     last_line = tail[-1]
     em = _AGY_ERROR_ID_RE.match(last_line)
     if em:
-        res["error_id"] = f"{em.group(1)}-{em.group(2)}-{em.group(3)}"
+        res["error_id"] = f"{em.group(1)}-{em.group(2)}" + (f"-{em.group(3)}" if em.group(3) else "")
         res["trajectory_id"] = em.group(1)
         res["error_step"] = int(em.group(2))
-        if len(tail) >= 2 and not _AGY_QUOTED_PREFIX_RE.match(tail[-2]) and _AGY_BANNER_RE.match(tail[-2]):
-            banner_line = tail[-2].strip()
-    elif not _AGY_QUOTED_PREFIX_RE.match(last_line) and _AGY_BANNER_RE.match(last_line):
-        banner_line = last_line.strip()
+        if len(tail) >= 2 and not _AGY_QUOTED_PREFIX_RE.match(tail[-2]):
+            if _AGY_BANNER_RE.match(tail[-2]):
+                banner_line = tail[-2].strip()
+                halt_kind = "quota"
+            elif _AGY_TRANSIENT_BANNER_RE.match(tail[-2]):
+                banner_line = tail[-2].strip()
+                halt_kind = "transient"
+    elif not _AGY_QUOTED_PREFIX_RE.match(last_line):
+        if _AGY_BANNER_RE.match(last_line):
+            banner_line = last_line.strip()
+            halt_kind = "quota"
+        elif _AGY_TRANSIENT_BANNER_RE.match(last_line):
+            banner_line = last_line.strip()
+            halt_kind = "transient"
 
     if banner_line:
         res["halted"] = True
+        res["halt_kind"] = halt_kind
         res["message"] = banner_line[:200]
-        dm = re.search(r"Resets in ([0-9hms.]+)", banner_line)
-        if dm:
-            res["resets_in"] = parse_go_duration(dm.group(1))
+        if halt_kind == "quota":
+            dm = re.search(r"Resets in ([0-9hms.]+)", banner_line)
+            if dm:
+                res["resets_in"] = parse_go_duration(dm.group(1))
     return res
 
 
@@ -1028,12 +1140,20 @@ def _find_prev_agy_state(state: dict, pid: int, halt_key: str) -> dict:
     if halt_key in state:
         return state[halt_key] or {}
     for k, v in state.items():
-        if k.startswith(f"agy:{pid}:") and isinstance(v, dict) and v.get("waiting_for_reset"):
+        if k.startswith(f"agy:{pid}:") and isinstance(v, dict) and (v.get("waiting_for_reset") or v.get("waiting_for_transient")):
             return v
     return {}
 
 
-def get_agy_records(now: float | None = None, state: dict | None = None) -> list:
+def _recent_transient_attempts(state: dict, pid: int, now: float) -> list[int]:
+    entry = state.get(f"agy-transient-hist:{pid}")
+    raw = entry.get("attempts") if isinstance(entry, dict) else (entry if isinstance(entry, list) else [])
+    if not isinstance(raw, list):
+        return []
+    return [int(t) for t in raw if isinstance(t, (int, float)) and 0 <= now - t <= TRANSIENT_RETRY_WINDOW]
+
+
+def get_agy_records(now: float | None = None, state: dict | None = None, recover_transient: bool = True) -> list:
     now = time.time() if now is None else now
     state = state or {}
     procs = find_agy_processes()
@@ -1064,7 +1184,7 @@ def get_agy_records(now: float | None = None, state: dict | None = None) -> list
         rec = {
             "pid": pid, "tty": p["tty"], "target": p["target"], "log": str(log) if log else "",
             "status": "OK", "error_ts": 0, "resets_at": 0, "seconds_remaining": 0,
-            "conversation": "", "error_id": "", "state_key": "",
+            "conversation": "", "error_id": "", "state_key": "", "halt_kind": "", "message": "",
         }
         if log is None:
             rec["status"] = "NO_LOG"
@@ -1081,20 +1201,35 @@ def get_agy_records(now: float | None = None, state: dict | None = None) -> list
         shared_log = log_counts.get(log, 0) > 1
         open_halt = details["open_halt"]
         last_error_ts = details["last_error_ts"]
+        last_error_kind = details.get("last_error_kind") or "quota"
         has_tracked_wait = any(
-            k.startswith(f"agy:{pid}:") and isinstance(v, dict) and v.get("waiting_for_reset")
+            k.startswith(f"agy:{pid}:") and isinstance(v, dict) and (v.get("waiting_for_reset") or v.get("waiting_for_transient"))
             for k, v in state.items()
         )
 
-        # Only spend a screen read when this process's log has a recent quota error or an active tracked wait.
-        recent_log_err = bool(last_error_ts and (now - last_error_ts <= AGY_MAX_HALT_AGE))
+        # Only spend a screen read when this process's log has a recent eligible error or an active tracked wait.
+        err_max_age = TRANSIENT_MAX_AGE if last_error_kind == "transient" else AGY_MAX_HALT_AGE
+        recent_log_err = bool(
+            last_error_ts
+            and (now - last_error_ts <= err_max_age)
+            and (last_error_kind != "transient" or recover_transient)
+        )
+        open_halt_eligible = bool(
+            open_halt
+            and (not shared_log)
+            and (open_halt.get("kind") != "transient" or recover_transient)
+            and (
+                now - open_halt["error_ts"] <= (TRANSIENT_MAX_AGE if open_halt.get("kind") == "transient" else AGY_MAX_HALT_AGE)
+                or has_tracked_wait
+            )
+        )
         should_read_screen = bool(
-            (open_halt and (not shared_log) and (now - open_halt["error_ts"] <= AGY_MAX_HALT_AGE or has_tracked_wait))
+            open_halt_eligible
             or (shared_log and (recent_log_err or has_tracked_wait))
             or has_tracked_wait
         )
         screen = inspect_agy_screen_for_limits(p["target"]) if should_read_screen else {
-            "readable": False, "working": False, "halted": False,
+            "readable": False, "working": False, "halted": False, "halt_kind": "",
             "error_id": "", "trajectory_id": "", "error_step": 0, "resets_in": 0, "model": "", "message": "",
         }
 
@@ -1102,11 +1237,22 @@ def get_agy_records(now: float | None = None, state: dict | None = None) -> list
         halt_resets_at = 0
         halt_conv = ""
         halt_error_id = screen["error_id"]
+        halt_kind = ""
+        halt_msg = ""
+
+        def _ensure_traj_mapping(tid: str):
+            nonlocal details
+            if tid and tid not in details["traj_to_conv"] and details.get("truncated"):
+                full = parse_agy_log_details(log, tail_bytes=0)
+                if full:
+                    details = full
+                    log_details_cache[log] = full
 
         if shared_log:
             # Shared log across multiple agy PIDs: require live screen confirmation so healthy siblings are untouched.
             if screen["halted"]:
                 tid = screen["trajectory_id"]
+                _ensure_traj_mapping(tid)
                 halt_conv = details["traj_to_conv"].get(tid, "") if tid else ""
                 last_step, last_ts = _read_agy_transcript_tail(halt_conv) if halt_conv else (-1, 0)
                 if screen["error_step"] > 0 and last_step > screen["error_step"]:
@@ -1115,7 +1261,9 @@ def get_agy_records(now: float | None = None, state: dict | None = None) -> list
                     continue
                 anchor_ts = last_ts or (details["traj_last_ts"].get(tid, 0) if tid else 0)
                 halt_error_ts = _nearest_error_ts(details["error_timestamps"], anchor_ts, last_error_ts)
-                if screen["resets_in"] > 0 and halt_error_ts:
+                halt_kind = screen.get("halt_kind") or last_error_kind or "quota"
+                halt_msg = screen.get("message") or details.get("last_error_msg") or ""
+                if halt_kind == "quota" and screen["resets_in"] > 0 and halt_error_ts:
                     halt_resets_at = halt_error_ts + screen["resets_in"]
             elif has_tracked_wait and not screen["working"]:
                 # Preserve an already-tracked wait if an overlay (e.g. /usage) temporarily hides the banner,
@@ -1128,16 +1276,21 @@ def get_agy_records(now: float | None = None, state: dict | None = None) -> list
                     halt_error_ts = int(prev.get("error_ts") or last_error_ts or 0)
                     halt_conv = prev_conv
                     halt_error_id = prev.get("error_id") or ""
+                    halt_kind = prev.get("halt_kind") or "quota"
+                    halt_msg = prev.get("message") or ""
         else:
             # Dedicated log for this PID
             if open_halt and not screen["working"]:
                 halt_error_ts = open_halt["error_ts"]
                 halt_resets_at = open_halt["resets_at"]
                 halt_conv = open_halt["conversation"]
-                if not halt_resets_at and screen["resets_in"] > 0:
+                halt_kind = open_halt.get("kind") or "quota"
+                halt_msg = open_halt.get("message") or screen.get("message") or ""
+                if halt_kind == "quota" and not halt_resets_at and screen["resets_in"] > 0:
                     halt_resets_at = halt_error_ts + screen["resets_in"]
             elif screen["halted"]:
                 tid = screen["trajectory_id"]
+                _ensure_traj_mapping(tid)
                 halt_conv = details["traj_to_conv"].get(tid, "") or details["conversation"]
                 last_step, last_ts = _read_agy_transcript_tail(halt_conv) if halt_conv else (-1, 0)
                 if screen["error_step"] > 0 and last_step > screen["error_step"]:
@@ -1145,7 +1298,9 @@ def get_agy_records(now: float | None = None, state: dict | None = None) -> list
                     continue
                 anchor_ts = last_ts or (details["traj_last_ts"].get(tid, 0) if tid else 0)
                 halt_error_ts = _nearest_error_ts(details["error_timestamps"], anchor_ts, last_error_ts)
-                if screen["resets_in"] > 0 and halt_error_ts:
+                halt_kind = screen.get("halt_kind") or last_error_kind or "quota"
+                halt_msg = screen.get("message") or details.get("last_error_msg") or ""
+                if halt_kind == "quota" and screen["resets_in"] > 0 and halt_error_ts:
                     halt_resets_at = halt_error_ts + screen["resets_in"]
 
         if not halt_error_ts:
@@ -1154,6 +1309,38 @@ def get_agy_records(now: float | None = None, state: dict | None = None) -> list
 
         halt_key = f"agy:{pid}:{halt_error_id}" if halt_error_id else f"agy:{pid}:{halt_error_ts}"
         prev_entry = _find_prev_agy_state(state, pid, halt_key)
+
+        if halt_kind == "transient":
+            if not recover_transient or now - halt_error_ts > TRANSIENT_MAX_AGE:
+                records.append(rec)
+                continue
+            recent_hist = _recent_transient_attempts(state, pid, now)
+            rec.update(
+                error_ts=halt_error_ts,
+                resets_at=0,
+                conversation=halt_conv,
+                error_id=halt_error_id,
+                state_key=halt_key,
+                error_step=screen["error_step"] or int(prev_entry.get("error_step") or 0),
+                halt_kind="transient",
+                message=halt_msg,
+            )
+            if prev_entry.get("recovered_at"):
+                rec["status"] = "RECOVERED"
+            elif len(recent_hist) >= TRANSIENT_MAX_RETRIES:
+                rec["status"] = "TRANSIENT_CAPPED"
+            else:
+                cooldown = TRANSIENT_BACKOFF[len(recent_hist)]
+                recover_at = halt_error_ts + cooldown
+                rec["resets_at"] = recover_at
+                if now < recover_at:
+                    rec["status"] = "TRANSIENT_WAIT"
+                    rec["seconds_remaining"] = max(0, int(recover_at - now))
+                else:
+                    rec["status"] = "READY_TO_RECOVER"
+            records.append(rec)
+            continue
+
         prev_waiting = int(prev_entry.get("waiting_for_reset") or 0)
 
         # Enforce halt age limits: ignore untracked halts older than AGY_MAX_HALT_AGE,
@@ -1178,6 +1365,8 @@ def get_agy_records(now: float | None = None, state: dict | None = None) -> list
             error_id=halt_error_id,
             state_key=halt_key,
             error_step=screen["error_step"] or int(prev_entry.get("error_step") or 0),
+            halt_kind="quota",
+            message=halt_msg,
         )
 
         if halt_resets_at > 0:
@@ -1219,17 +1408,43 @@ def resume_agy_session(target: str, pid: int, resets_at: int) -> bool:
         return False
 
 
-def check_agy(state: dict, now: float) -> tuple[bool, bool]:
-    """Resumes agy sessions whose quota has reset. Returns (state_changed, any_waiting)."""
+def recover_agy_transient(target: str, pid: int, error_msg: str = "") -> bool:
+    send_cmd = find_send_to_tty()
+    short_err = re.sub(r"\s+", " ", (error_msg or "transient backend error").strip())[:140]
+    msg = (
+        f"[from agy-self-recover] Your last turn stopped on a transient backend error ({short_err}) before you answered. "
+        "Continue with the user's last request from where you stopped; "
+        "first check any file or command you were working on so nothing is half-done or duplicated."
+    )
+    log_event(f"Recovering agy session {target} (pid {pid}) via {send_cmd} after transient error: {short_err}")
+    try:
+        proc = subprocess.run([send_cmd, target, msg], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=30)
+        log_event(f"Transient recovery result for {target}: {proc.stdout.strip()}")
+        return proc.returncode == 0
+    except Exception as e:
+        log_event(f"Failed to recover {target}: {e}")
+        return False
+
+
+def check_agy(state: dict, now: float, recover_transient: bool = True) -> tuple[bool, bool]:
+    """Resumes agy sessions whose quota has reset or that hit a transient backend error.
+
+    Returns (state_changed, any_waiting).
+    """
     changed = False
     waiting = False
     live_keys = set()
-    for r in get_agy_records(now, state=state):
-        if r["status"] not in ("RATE_LIMITED", "READY_TO_RESUME", "LIMITED_NO_RESET"):
+    for r in get_agy_records(now, state=state, recover_transient=recover_transient):
+        if r["status"] not in (
+            "RATE_LIMITED", "READY_TO_RESUME", "LIMITED_NO_RESET",
+            "TRANSIENT_WAIT", "READY_TO_RECOVER", "TRANSIENT_CAPPED", "RECOVERED",
+        ):
             continue
         key = r.get("state_key") or f"agy:{r['pid']}:{r['error_ts']}"
         live_keys.add(key)
         entry = state.get(key) or {}
+        if r["status"] == "RECOVERED":
+            continue
         if r["status"] == "LIMITED_NO_RESET":
             if not entry.get("noted_no_reset"):
                 log_event(f"agy session {r['target']} (pid {r['pid']}) hit a quota error with no reset time; not resuming it automatically")
@@ -1241,24 +1456,84 @@ def check_agy(state: dict, now: float) -> tuple[bool, bool]:
                 log_event(f"agy session {r['target']} (pid {r['pid']}) entered quota limit. Resets in {format_countdown(r['seconds_remaining'])}")
                 state[key] = {
                     "waiting_for_reset": r["resets_at"],
+                    "halt_kind": "quota",
                     "pid": r["pid"],
                     "target": r["target"],
                     "error_ts": r["error_ts"],
                     "conversation": r.get("conversation") or "",
                     "error_id": r.get("error_id") or "",
                     "error_step": r.get("error_step") or 0,
+                    "message": r.get("message") or "",
                 }
                 changed = True
-        elif not entry.get("resumed_for_reset"):
-            if resume_agy_session(r["target"], r["pid"], r["resets_at"]):
-                state[key] = {"resumed_for_reset": r["resets_at"], "resumed_at": int(now), "pid": r["pid"], "target": r["target"]}
+        elif r["status"] == "READY_TO_RESUME":
+            if not entry.get("resumed_for_reset"):
+                if resume_agy_session(r["target"], r["pid"], r["resets_at"]):
+                    state[key] = {"resumed_for_reset": r["resets_at"], "resumed_at": int(now), "halt_kind": "quota", "pid": r["pid"], "target": r["target"]}
+                    changed = True
+        elif r["status"] == "TRANSIENT_WAIT":
+            waiting = True
+            if entry.get("waiting_for_transient") != r["resets_at"]:
+                log_event(
+                    f"agy session {r['target']} (pid {r['pid']}) hit transient error ({(r.get('message') or '')[:120]}); "
+                    f"retrying in {format_countdown(r['seconds_remaining'])}"
+                )
+                state[key] = {
+                    "waiting_for_transient": r["resets_at"],
+                    "halt_kind": "transient",
+                    "pid": r["pid"],
+                    "target": r["target"],
+                    "error_ts": r["error_ts"],
+                    "conversation": r.get("conversation") or "",
+                    "error_id": r.get("error_id") or "",
+                    "error_step": r.get("error_step") or 0,
+                    "message": r.get("message") or "",
+                }
+                changed = True
+        elif r["status"] == "READY_TO_RECOVER":
+            if not entry.get("recovered_at"):
+                if recover_agy_transient(r["target"], r["pid"], r.get("message") or ""):
+                    state[key] = {
+                        "recovered_at": int(now),
+                        "halt_kind": "transient",
+                        "pid": r["pid"],
+                        "target": r["target"],
+                        "error_ts": r["error_ts"],
+                    }
+                    recent_hist = _recent_transient_attempts(state, r["pid"], now)
+                    recent_hist.append(int(now))
+                    state[f"agy-transient-hist:{r['pid']}"] = {"pid": r["pid"], "attempts": recent_hist}
+                    changed = True
+        elif r["status"] == "TRANSIENT_CAPPED":
+            if not entry.get("noted_transient_capped"):
+                log_event(
+                    f"agy session {r['target']} (pid {r['pid']}) reached transient recovery cap "
+                    f"({TRANSIENT_MAX_RETRIES} retries in {TRANSIENT_RETRY_WINDOW // 60}m); leaving stopped for user"
+                )
+                state[key] = {
+                    "noted_transient_capped": True,
+                    "halt_kind": "transient",
+                    "pid": r["pid"],
+                    "target": r["target"],
+                    "error_ts": r["error_ts"],
+                }
                 changed = True
     # A halt that ended (the session answered again) or whose process is gone no longer needs its entry.
     for k in list(state.keys()):
         if k.startswith("agy:") and k not in live_keys:
             entry = state.get(k) or {}
             resumed_at = entry.get("resumed_at") or 0
-            if not (resumed_at and now - resumed_at <= 24 * 3600 and pid_alive(entry.get("pid") or 0)):
+            recovered_at = entry.get("recovered_at") or 0
+            keep_resumed = bool(resumed_at and now - resumed_at <= 24 * 3600 and pid_alive(entry.get("pid") or 0))
+            keep_recovered = bool(recovered_at and now - recovered_at <= TRANSIENT_MAX_AGE and pid_alive(entry.get("pid") or 0))
+            if not (keep_resumed or keep_recovered):
+                state.pop(k, None)
+                changed = True
+        elif k.startswith("agy-transient-hist:"):
+            entry = state.get(k) or {}
+            s_pid = entry.get("pid") if isinstance(entry, dict) else 0
+            recent = _recent_transient_attempts(state, s_pid or 0, now)
+            if not recent or not pid_alive(s_pid or 0):
                 state.pop(k, None)
                 changed = True
     return changed, waiting
@@ -1272,7 +1547,7 @@ def format_countdown(seconds: int) -> str:
     return f"{h:02d}:{m:02d}:{s:02d}"
 
 
-def cmd_status():
+def cmd_status(recover_transient: bool = True):
     records = get_session_records()
     if not records:
         print("No active Codex sessions found.")
@@ -1285,7 +1560,7 @@ def cmd_status():
             used_wk = f"{r['weekly_used']:.1f}%"
             print(f"{r['target']:<16} {r['pid']:<8} {r['tty']:<8} {used_5h:<10} {countdown:<12} {used_wk:<10} {r['status']:<15} {r['cwd']}")
 
-    agy = get_agy_records(state=load_state())
+    agy = get_agy_records(state=load_state(), recover_transient=recover_transient)
     print()
     if not agy:
         print("No active agy sessions found.")
@@ -1317,8 +1592,8 @@ def resume_session(target: str, pid: int, reason: str = "quota reset") -> bool:
         return False
 
 
-def cmd_check() -> int:
-    """One-shot check: inspects sessions and resumes any whose reset timestamp has passed."""
+def cmd_check(recover_transient: bool = True) -> int:
+    """One-shot check: inspects sessions and resumes any whose reset timestamp or transient backoff has passed."""
     records = get_session_records()
     state = load_state()
     state_changed = False
@@ -1330,7 +1605,9 @@ def cmd_check() -> int:
 
     # Prune dead PID / expired thread state entries left over from previous boots
     for k in list(state.keys()):
-        entry = state.get(k) or {}
+        entry = state.get(k)
+        if not isinstance(entry, dict):
+            continue
         if k.startswith("thread:"):
             tid = k.split(":", 1)[1]
             resumed_at = entry.get("resumed_at") or 0
@@ -1412,18 +1689,18 @@ def cmd_check() -> int:
             if changed:
                 save_state(state)
 
-    agy_changed, agy_waiting = check_agy(state, now)
+    agy_changed, agy_waiting = check_agy(state, now, recover_transient=recover_transient)
     if agy_changed:
         save_state(state)
 
     return 2 if (any_waiting or agy_waiting) else 0
 
 
-def cmd_watch(poll_interval: int = 30):
+def cmd_watch(poll_interval: int = 30, recover_transient: bool = True):
     log_event(f"Starting codex-auto-resume watcher (poll interval {poll_interval}s)...")
     try:
         while True:
-            cmd_check()
+            cmd_check(recover_transient=recover_transient)
             time.sleep(poll_interval)
     except KeyboardInterrupt:
         log_event("Watcher stopped by user.")
@@ -1447,9 +1724,11 @@ def cmd_install_launchd():
     home = str(Path.home())
     data = {
         "Label": LAUNCHD_LABEL,
-        "ProgramArguments": [sys.executable, str(Path(__file__).resolve()), "--check"],
+        "ProgramArguments": [sys.executable, "-B", str(Path(__file__).resolve()), "--check"],
         "StartInterval": 30,
         "RunAtLoad": True,
+        "Nice": 10,
+        "ProcessType": "Background",
         "EnvironmentVariables": {"PATH": f"{home}/.local/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"},
         "StandardOutPath": out_log,
         "StandardErrorPath": out_log,
@@ -1464,7 +1743,7 @@ def cmd_install_launchd():
     if res.returncode != 0:
         print(f"launchctl bootstrap failed (exit {res.returncode})")
         return 1
-    print(f"Loaded {LAUNCHD_LABEL} (runs --check every 30 s; log {out_log}).")
+    print(f"Loaded {LAUNCHD_LABEL} (runs --check every 30 s, Nice=10, ProcessType=Background; log {out_log}).")
     return 0
 
 
@@ -1490,18 +1769,19 @@ def cmd_install_systemd():
     timer_file = unit_dir / "codex-auto-resume.timer"
 
     service_content = f"""[Unit]
-Description=Codex Usage-Limit Auto-Resume Watcher
+Description=Codex/agy Quota Auto-Resume & Transient Self-Recovery Watcher
 After=network.target
 
 [Service]
 Type=oneshot
-ExecStart={sys.executable} {script_path} --check
+Nice=10
+ExecStart={sys.executable} -B {script_path} --check
 StandardOutput=journal
 StandardError=journal
 """
 
     timer_content = """[Unit]
-Description=Run Codex Usage-Limit Auto-Resume Watcher every 30s
+Description=Run Codex/agy Auto-Resume & Self-Recovery Watcher every 30s
 
 [Timer]
 OnBootSec=30s
@@ -1548,16 +1828,20 @@ def cmd_uninstall_systemd():
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Autonomous Codex quota auto-resume tool.")
-    parser.add_argument("--status", action="store_true", help="Show status of all running Codex sessions")
-    parser.add_argument("--check", action="store_true", help="One-shot check and auto-resume eligible sessions")
+    parser = argparse.ArgumentParser(
+        description="Token-free Codex/agy quota auto-resume and agy transient-error self-recovery watcher."
+    )
+    parser.add_argument("--status", action="store_true", help="Show status of all running Codex and agy sessions")
+    parser.add_argument("--check", action="store_true", help="One-shot check and auto-resume/recover eligible sessions")
     parser.add_argument("--watch", action="store_true", help="Watch continuously in foreground")
     parser.add_argument("--interval", type=int, default=30, help="Poll interval in seconds for --watch (default: 30)")
+    parser.add_argument("--no-transient", action="store_true", help="Disable agy transient-error self-recovery (quota resume only)")
     parser.add_argument("--resume", metavar="TARGET", help="Force immediate resume message to target")
-    parser.add_argument("--install", action="store_true", help="Install and enable systemd user service and timer")
-    parser.add_argument("--uninstall", action="store_true", help="Uninstall systemd user service and timer")
+    parser.add_argument("--install", action="store_true", help="Install and enable launchd (macOS) or systemd user timer (Linux/WSL)")
+    parser.add_argument("--uninstall", action="store_true", help="Uninstall launchd agent or systemd user timer")
 
     args = parser.parse_args()
+    recover_transient = not args.no_transient
 
     if args.install:
         return cmd_install_systemd()
@@ -1568,12 +1852,12 @@ def main():
             return 0 if resume_agy_session(args.resume, 0, 0) else 1
         return 0 if resume_session(args.resume, 0, reason="manual request") else 1
     if args.watch:
-        return cmd_watch(args.interval)
+        return cmd_watch(args.interval, recover_transient=recover_transient)
     if args.check:
-        return cmd_check()
+        return cmd_check(recover_transient=recover_transient)
 
     # Default to status
-    return cmd_status()
+    return cmd_status(recover_transient=recover_transient)
 
 
 if __name__ == "__main__":

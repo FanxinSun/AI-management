@@ -72,7 +72,7 @@ Codex sessions halt when hitting the 5-hour quota limit (showing `5h 0% left` or
   codex-auto-resume --watch            # Watch live in terminal foreground
   codex-auto-resume --resume <target>  # Immediately resume target session
   ```
-- Since 2026-12-03 the same watcher also resumes agy sessions that stopped on a `RESOURCE_EXHAUSTED` quota error, from each agy session's own log (`~/.gemini/antigravity-cli/log/`); `--status` prints an agy table after the Codex one. It was written and tested on macOS (details: [How to Control Agent Sessions (macOS)](../agent-control-macos/How_to_Control_Agent_Sessions_macOS.md), section 5c) and has not been run on WSL: pull the repository and re-run `install-agent-bridge-tool.sh`, then check `codex-auto-resume --status`.
+- Since 2026-12-03 the same watcher (also linked as `~/.local/bin/agy-auto-resume` and `~/.local/bin/agy-self-recover`) also resumes agy sessions that stopped on a `RESOURCE_EXHAUSTED` quota error, and since 2026-12-14 auto-recovers agy sessions halted on transient backend/transport errors (`404 NOT_FOUND`, `503 UNAVAILABLE`, `500`/`502`/`504`, dropped streams) using zero tokens, tail-bounded (`256 KiB`) low-CPU log scans (`Nice=10` in systemd), `20 s` / `60 s` backoff, and a hard cap of `2` retries per `15 min` (`--no-transient` disables transient recovery). Pull the repository and re-run `install-agent-bridge-tool.sh`, then check `agy-self-recover --status` (details: [How to Control Agent Sessions (macOS)](../agent-control-macos/How_to_Control_Agent_Sessions_macOS.md), section 5c).
 
 ### Switching an executor's model on WSL (tested 2026-11-14)
 
