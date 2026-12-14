@@ -75,9 +75,13 @@ and in any doubt the session asks the user.
 
 - **No agent keeps its own plan.** Every agent that works on the project reads and updates the same plan and sub-plan
   files. No copy, fork or variant per agent.
-- **Ledgers are separate, and are not plans.** An agent's watermarks and ledgers (execution logs, state stamps,
-  agent-specific notes) live in their own documents, for machine reference only. They are named as ledgers, never
-  named or shaped like a plan file, and never carry an execution order of their own.
+- **Ledgers are separate, are not plans, and are also append/retire-only (extended 2026-12-15).** An agent's
+  watermarks and ledgers (execution logs, review tables, probe registries, decision logs, state stamps, agent-specific
+  notes) live in their own documents, for machine reference only. They are named as ledgers, never named or shaped
+  like a plan file, and never carry an execution order of their own — and like `PLAN.md`, every project ledger or
+  audit trail is strictly append/retire-only: close, supersede, or retire old items with an explicit status tag,
+  timestamp, and reason (`SOLVED`, `RETIRED`, `SUPERSEDED BY ...`), never erasing or overwriting prior entries, user
+  rulings, or failed trials (A13, E5, E20, P15).
 
 ## Addendum: taking a project over from another AI agent (user, 2026-09-25)
 
@@ -176,7 +180,8 @@ subplan_A/, A-0-0.md in subplan_A-0/, and so on) are each a single execution ste
 plan holds exactly one execution order. Never a second plan file at the same level (no PLAN_v2.md, no draft beside
 the plan) and no plan root below another in the same git repository; a submodule that is its own git repository is
 its own project. Every AI agent reads and updates the same plan files; an agent's own ledgers and notes live in
-separate files that are never named or shaped like plans. Taking a project over from another AI agent: snapshot first
+separate files that are never named or shaped like plans (and are likewise kept append/retire-only, marking closed or
+superseded items rather than erasing history). Taking a project over from another AI agent: snapshot first
 (commit, push, verify; a private repository if there is none), read every line of every planning document, and edit
 increase-only (mark an item "retired", never delete it). Check a project with
 `~/AI-management/general/tools/handover-lint/check_spec.py --plan-layout <project>`. Full text:

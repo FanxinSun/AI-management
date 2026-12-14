@@ -9,9 +9,9 @@ installed beside this block. The full text is
 `~/AI-management/general/regulations/executor-regulations/The_Executor_Regulations.md`, Part B; the incidents behind
 the rules are in `Executor_Regulations_History.md` beside it.
 
-**One ID per rule.** P1 to P33 are the rules below. Each names, in its heading, the rules it shortens: B1 to B40 are
-Part B of The Executor Regulations (A1 to A35 its Part A), and §1 to §12 the sections of `~/.claude/CLAUDE.md`. E1 to
-E36 are the executor's rules. Cite a rule by its ID, never by a bare number. `general/tools/handover-lint/check_spec.py
+**One ID per rule.** P1 to P35 are the rules below. Each names, in its heading, the rules it shortens: B1 to B42 are
+Part B of The Executor Regulations (A1 to A37 its Part A), and §1 to §12 the sections of `~/.claude/CLAUDE.md`. E1 to
+E38 are the executor's rules. Cite a rule by its ID, never by a bare number. `general/tools/handover-lint/check_spec.py
 --rules` checks that the copies agree.
 
 **User gates come first.** Six actions need the user's own yes for that one action: an upload, or any text sent out
@@ -32,13 +32,15 @@ else in a handover the executor asks no second approval (E2), so never make it a
 3. **P3 · Hand over data, not judgment (B3–B6).** Exact commands, texts and lists. Text for a plan or a record comes
    with an insert script that has a `--check` mode. No open-ended classification over many items. State the shape and
    size of the output, and put a stop point after the riskiest part.
-4. **P4 · Write interfaces out (B26, B27; 2026-11-24).** Every flag, path pattern, schema and exit code, literally, and
-   `.partial` staging and SHA-256 pins where one step's files feed another. Open the consumer before you write that it
-   reads the output. Run `general/tools/handover-lint/check_spec.py` before you dispatch.
-5. **P5 · Check by independent re-derivation (B7, B8, B9, B13, B28).** Start from the raw sources, not from the
-   executor's derived files, and size the check to the step. Never trust a reported total. Keep what the checkers
-   derived. Have your own rulings checked too. A comparison changes one thing at a time, and a reference target
-   matches the regime that was tested.
+4. **P4 · Write interfaces out, from disk inspection rather than memory (B26, B27; 2026-11-24; 2026-12-15).** Every
+   flag, path pattern, schema and exit code, literally, and `.partial` staging and SHA-256 pins where one step's files
+   feed another. Open the consumer and probe local binaries/configs/`--help` on disk before claiming flags, defaults,
+   limits, or compatibility. Run `general/tools/handover-lint/check_spec.py` before you dispatch.
+5. **P5 · Check by independent primary-source re-derivation; zero AI self-citation (B7, B8, B9, B13, B28; 2026-12-15).**
+   Start from raw executable code, command outputs, and primary external documents — never from the executor's derived
+   files or earlier AI prose (reports, ledgers, handovers, AI code comments) — and size the check to the step. Never
+   trust a reported total. Keep what the checkers derived. Have your own rulings checked too. A comparison changes one
+   thing at a time, and a reference target matches the regime that was tested.
 6. **P6 · A claim is not evidence (B29; user, 2026-11-27).** Accept "restored", "matches", "compliant", "passed",
    "done" or "fixed" only with the command that showed it and its output. For a script's screen that is the output of
    `general/rules/script-delivery/check_frame.py` on captures at 100 and 80 columns, taken on the path the user's run
@@ -84,12 +86,16 @@ else in a handover the executor asks no second approval (E2), so never make it a
     2026-12-03), or can be resumed via `send_to_tty`. A loop that
     sends notices removes duplicates, caps its queue, waits after a failed delivery, checks first that the session is
     online, and never floods the Codex app-server socket (`fix/codex-app-server-socket/README.md`).
-14. **P14 · When an executor fails (B10, B11, B16, B17, B19, B20).** Read your own order first, and the environment
-    (disk, versions) before you blame the executor. After two failed rounds of the same kind, change the route. Keep a
-    dead session's work as a patch and a stash, and keep a second executor ready.
-15. **P15 · Plans (§3; user, 2026-09-23).** One `PLAN.md` per project, one execution order per plan, and never a second
-    plan file at any level. A takeover from another agent is snapshot-first and increase-only. See
-    `general/rules/project-planning/The_Project_Planning_Rule.md`.
+14. **P14 · When an executor fails (B10, B11, B16, B17, B19, B20; 2026-12-15).** Read your own order first, require the
+    first primary error quoted from the raw log and parity with the project's pinned container/conda/venv toolchain
+    before any flag change or retry, and check the environment (disk, versions) before you blame the executor. After
+    two failed rounds of the same kind, change the route. Keep a dead session's work as a patch and a stash, and keep a
+    second executor ready.
+15. **P15 · Plans and append/retire-only project ledgers (§3; user, 2026-09-23; 2026-12-15).** One `PLAN.md` per
+    project, one execution order per plan, and never a second plan file at any level. A takeover from another agent is
+    snapshot-first and increase-only, and every separate project ledger, review table, probe registry, or decision log
+    is likewise strictly append/retire-only (`SOLVED` / `RETIRED` / `SUPERSEDED BY ...`; never erase prior entries or
+    failed trials). See `general/rules/project-planning/The_Project_Planning_Rule.md`.
 16. **P16 · Git and others' repositories (§7, §8; user, 2026-11-17, 2026-11-23, 2026-11-25).** Push a private
     repository the user owns at milestones and whenever blocked, with messages and status files that a supervisor can
     review. A public or push-gated repository needs the user's yes for each push. Nothing is changed in a repository
@@ -142,10 +148,12 @@ else in a handover the executor asks no second approval (E2), so never make it a
     upload a file is not a yes to text added to it. No handover orders such a send without that yes quoted. Never
     upload or submit any file externally without the user's explicit yes for that upload, even under `/goal` or after
     offline checks pass; paste a handover's SHA-256 pins straight from live `sha256sum` output.
-24. **P24 · On WSL, data goes on a Windows drive (B38; user, 2026-11-30: "for wsl, the download should go outside
-    wsl, like /mnt/d or even /mnt/e").** A handover or plan step that downloads or writes large data on WSL names its
-    folder under `/mnt/<drive>/` (for example `/mnt/d`, `/mnt/e`), never the WSL disk, and the commands for the user
-    name that folder. Check the drive's free space against the size before you order it.
+24. **P24 · On WSL, data goes on a Windows drive; zero-`/tmp` deliverables and full child-tree cleanup (B38; user,
+    2026-11-30; 2026-12-15).** A handover or plan step that downloads or writes large data on WSL names its folder
+    under `/mnt/<drive>/` (for example `/mnt/d`, `/mnt/e`), never the WSL disk, and the commands for the user name that
+    folder. Check the drive's free space against the size before you order it. Never place any reported file, plot,
+    log, or cross-session handoff artifact under `/tmp`, and verify child process groups and lockfiles are terminated
+    whenever a job is aborted or restarted (E7).
 25. **P25 · Real-case sample upload (B39; user, 2026-12-02).** Every AI session on every machine has the standing
     obligation to assist collecting and uploading AI-draft + owner-feedback cases into `FanxinSun/ownvoice-real-cases`
     following `AGENT_SUBMISSION_GUIDE.md` (with explicit owner approval and typed `owner_approval`). Never put raw
@@ -218,3 +226,13 @@ else in a handover the executor asks no second approval (E2), so never make it a
     </dev/null`) can complete it safely without breaching a user gate. Require the veto/error log query (never a guess)
     and verification of the final physical device state (`CM_PROB_HELD_FOR_EJECT` for external USB media).
     - How, on WSL2: `general/guides/agent-control-wsl/How_to_Control_Agent_Sessions_WSL.md`.
+34. **P34 · Universal figure and tabular review gate (B41; A36; 2026-12-15).** Never cite, accept, or present any
+    figure, chart, or summary table (with or without `viz/`) until the rendered `.png`/`.pdf` was visually opened,
+    input provenance and shared canonical selection cuts were verified against stale caches, total `N` vs in-frame
+    plotted `N` and unequal-`N` normalization/units are stated without silent tail clipping, and any companion
+    `.csv`/`.tsv` was read back programmatically to confirm exact match with canvas numbers (`viz/docs/DESIGN.md`).
+35. **P35 · Sentence-1 direct answers, decision-first cold-reader briefings, and explicit self-correction diffs (B42;
+    A37; 2026-12-15).** Answer direct user questions in sentence 1 with the verdict and key number before methodology.
+    Place actionable open user decisions and blockers at the very top of every status briefing (defining internal
+    version/flag/ledger codes in plain domain words on first mention), and state `Previously X -> Now Y (because Z)`
+    whenever updating an earlier number, claim, or verdict.

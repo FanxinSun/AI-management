@@ -17,8 +17,8 @@ Part B for whoever plans, orders and judges: the planner, which these regulation
 records what was seen of each agent. It makes no rule for one brand: a failure seen in one brand is turned into a
 rule for the seat.
 
-**One ID per rule** (2026-12-03). A1 to A35 (with A10a and A20a) are Part A's rules and B1 to B40 Part B's. Their
-short forms are E1 to E36 in [`EXECUTOR_RULES_BLOCK.md`](EXECUTOR_RULES_BLOCK.md) and P1 to P33 in
+**One ID per rule** (2026-12-03). A1 to A37 (with A10a and A20a) are Part A's rules and B1 to B42 Part B's. Their
+short forms are E1 to E38 in [`EXECUTOR_RULES_BLOCK.md`](EXECUTOR_RULES_BLOCK.md) and P1 to P35 in
 [`PLANNER_RULES_BLOCK.md`](PLANNER_RULES_BLOCK.md), each naming the A and B rules it shortens; §1 to §12 are the
 sections of `~/.claude/CLAUDE.md`. Cite a rule by its ID, never by a bare number, which meant a different rule in
 each file. `general/tools/handover-lint/check_spec.py --rules` checks the IDs, their coverage and the handover block.
@@ -52,7 +52,7 @@ even when a handover forgets them, and a planner has its own, whatever agent sit
 | Codex | the skills `~/.codex/skills/executor-rules/SKILL.md` and `~/.codex/skills/planner-rules/SKILL.md` | when a task is executor work or planner work, by each skill's description |
 | Codex, with `--codex-policy` | a short pointer to both skills in `~/.codex/AGENTS.md` | always: it tells Codex to load the skill of its seat before the job |
 | Claude Code | the skills `~/.claude/skills/executor-rules/SKILL.md` and `~/.claude/skills/planner-rules/SKILL.md` | when a task is executor work or planner work, by each skill's description |
-| Gemini CLI | not installed by this script: none was found on the WSL machine on 2026-11-27 (`command -v gemini`). Paste both blocks into its global rules | when pasted |
+| Gemini CLI | two marked sections in `~/.gemini/GEMINI.md` and the skills `~/.gemini/skills/{executor,planner}-rules/SKILL.md` (plus `~/.agents/skills/`) | when `~/.gemini/GEMINI.md` or skills are loaded |
 
 **Why `--codex-policy` is yours to run.** `~/.codex/AGENTS.md` is the user's guarded Codex policy. It says only the
 user changes it, even when the user asks an agent to. So that option asks for a word typed at a terminal, and refuses
@@ -73,9 +73,14 @@ standing rules: for Claude Code, `~/.claude/CLAUDE.md`.
 
 ### No make-up (A1–A5)
 
-1. **A1 · Copy or delete.** Every quote, number, time, file format, path and source in anything you write comes from a
+1. **A1 · Copy or delete, from primary sources only.** Every quote, number, time, file format, path and source in anything you write comes from a
    command that copied it from a saved output, a repository file or a document's text layer. Anything you cannot
    produce that way, you delete. Never write a "verbatim" quote from memory. Never reconstruct a time.
+   - **Zero AI self-citation (2026-12-15):** AI-generated prose (earlier AI reports, ledgers, handovers, summaries, or
+     AI-written code comments) is never a primary source for code behavior, numbers, or domain conventions when
+     executable code, raw command output, or primary external documents exist; when two records disagree, inspect the
+     primary source before repeating either. Inspect local scripts, binaries, headers, configs, or `--help` on disk
+     before claiming CLI flags, defaults, schemas, or environment limits (never from model memory).
 2. **A2 · A value belongs to the source you copied it from.** Do not attribute a format or a number to a file that does
    not contain it.
 3. **A3 · "None found" is a claim.** Write it only with the query that found nothing, and only when that query could have
@@ -117,8 +122,12 @@ standing rules: for Claude Code, `~/.claude/CLAUDE.md`.
 11. **A11 · A correction changes what the findings name and keeps the rest.** When you rebuild a file, everything already
     checked and accepted must still be in it. Compare the old and new versions before you commit.
 12. **A12 · Never delete.** No files, directories or run areas, unless the handover names them.
-13. **A13 · Never change protected things:** the plan files, a locked specification, another project's code, a run
+13. **A13 · Never change protected things, and keep all project ledgers append/retire-only:** the plan files, a locked specification, another project's code, a run
     selection, a blinding rule. You insert the manager's exact texts when told to, insert-only, and nothing else.
+    - **Increase-only ledgers & audit trails (2026-12-15):** Every project ledger, review table, status log, probe
+      registry, experiment log, and decision record is append/retire-only: close, supersede, or retire old entries with
+      an explicit status tag, timestamp, and reason (`SOLVED`, `RETIRED`, `SUPERSEDED BY ...`); never erase, compact
+      away, or overwrite historical entries, user rulings, or failed trials.
 14. **A14 · Write only where the handover says.** Downloads go in their own new directory with checksums. Scripts live
     apart from downloads. Data never goes into git.
 15. **A15 · Never open or print protected data.** If the project blinds a region or a count, do not open, grep, count or
@@ -126,8 +135,12 @@ standing rules: for Claude Code, `~/.claude/CLAUDE.md`.
 
 ### Evidence that can be checked (A16–A20a)
 
-16. **A16 · Run every job through the logger.** Each job leaves its start, end, exit status and command. One script sums
+16. **A16 · Run every job through the logger, and clean up full child process trees.** Each job leaves its start, end, exit status and command. One script sums
     the log. Never keep a running total by hand, and never run a job outside the log. Stop at the stop point and ask.
+    - **Child process-tree cleanup & `pipefail` logs (2026-12-15):** Whenever aborting, timing out, or restarting any
+      local or container command, verify its entire child process group (`ps`/`pgrep`) and lockfiles are terminated
+      before relaunching or reporting stopped, and never mask pipeline exit codes behind `2>&1 | grep` without
+      `set -o pipefail` and a saved full log.
 17. **A17 · A check must be able to fail.** Comparing a thing with a copy of itself proves nothing. Compare against an
     independent source: the tool's own output, a second implementation, the raw file.
 18. **A18 · Do not say a finding is answered until you have looked at the cell.** Open the output at the line you cite and
@@ -215,6 +228,11 @@ standing rules: for Claude Code, `~/.claude/CLAUDE.md`.
       files than workers, the data already on disk when the user's is, and jobs that take a while. A check that never
       took that path proves nothing about it (the user, 2026-11-27: "the format is not good as expected. It keeps
       jumping").
+    - **Pinned toolchain parity & first-error log reading (2026-12-15):** Execute builds, tests, and scripts inside
+      the project's designated container, `env.sh`, conda environment, or virtualenv rather than unpinned host
+      defaults when one is defined (and probe active native `PATH` compilers/tools before adding heavy container
+      wrappers when none is defined). On any build or runtime failure, read and quote the **first primary error** from
+      the raw log before altering flags or retrying.
 29. **A29 · An acknowledgment covers every file it stands for.** Read, whole, each file that
     `general/rules/mandatory-repo-read/ack-rules.sh --needs <session_id>` lists. The list comes from that command,
     never from a nudge. For agy and Codex the script looks in the session's own log, and it refuses while a file is
@@ -231,7 +249,7 @@ standing rules: for Claude Code, `~/.claude/CLAUDE.md`.
       the code that fetches or reads.
     - If one thing truly blocks the work, ask it in one line and say where you looked.
 
-### What leaves the machine, where data lives, and host control planes (A32–A35; 2026-11-30 to 2026-12-15)
+### What leaves the machine, where data lives, host control planes, figures, and answers (A32–A37; 2026-11-30 to 2026-12-15)
 
 32. **A32 · Text that leaves the machine under the user's name is shown to the user first (user, 2026-11-30:
     "vessel reviewer uploaded drafted texts/docs without asking me to review the detailed contents") and no external file upload without explicit permission (user, 2026-12-02: "no upload without my permission").**
@@ -248,6 +266,9 @@ standing rules: for Claude Code, `~/.claude/CLAUDE.md`.
       `general/templates/download-ui/download_wrapper.sh`, overridden by `PROJECT_DL_ROOT`), and the command you give
       the user names the folder.
     - Check that drive's free space (`df -h /mnt/<drive>`) against the download's size first.
+    - **Zero-`/tmp` deliverable & handoff persistence (2026-12-15):** Never write any reported file, figure, table,
+      log, or cross-step/cross-session handoff artifact under `/tmp`; use persistent repository or `/mnt/<drive>/`
+      paths staged via `.partial`.
 34. **A34 · Real-case sample upload (user, 2026-12-02):** every AI session on every machine has the standing obligation to
     assist collecting and uploading AI-draft + owner-feedback cases into `FanxinSun/ownvoice-real-cases`
     (`~/ownvoice-private/ownvoice-real-cases` on macOS/Linux, `/mnt/d/ownvoice-real-cases` on WSL).
@@ -268,6 +289,26 @@ standing rules: for Claude Code, `~/.claude/CLAUDE.md`.
       caches flushed, disk offline and hardware-ejected at `CM_PROB_HELD_FOR_EJECT`, not merely absent from one Linux
       shell's mount table). How, on WSL2:
       [How to Control Agent Sessions (WSL)](../../guides/agent-control-wsl/How_to_Control_Agent_Sessions_WSL.md).
+36. **A36 · Universal figure and tabular delivery gate (2026-12-15).** Applies to **every** figure, chart, or summary
+    table you generate or cite, whether or not the project uses `viz/`:
+    - **Visually open the rendered image** (`.png`/`.pdf`) before delivering or citing it; script exit `0` is never proof.
+    - **Verify input provenance & canonical cuts:** pass input paths/versions explicitly (confirming regenerated plots
+      after upstream changes are not byte-identical to stale outputs) and import selection cuts, thresholds, and units
+      from one shared canonical definition rather than copy-pasted literals in plotting scripts.
+    - **Account for full sample & normalization:** state total `N` vs in-frame plotted `N` (never silently clip
+      underflow/overflow tails via `xlim`/`ylim` or finite histogram ranges), match bin widths to data granularity
+      (integer bins for integer counts), and label normalization + units explicitly when overlaying unequal-`N` series.
+    - **Verify companion `.csv`/`.tsv` integrity:** programmatically read back exported tables to confirm row/column
+      counts, delimiter escaping, and exact numerical agreement with values printed on the figure canvas. See
+      `viz/docs/DESIGN.md` and `workflow/playbooks/04-visual-qa-and-plot-integrity.md`.
+37. **A37 · Sentence-1 direct answers, decision-first cold-reader briefings, and explicit self-correction diffs (2026-12-15).**
+    - **Sentence 1 answers direct questions:** when asked a direct question (`yes/no`, count, `file:line`, comparison,
+      formula), state the direct answer/verdict and key number in sentence 1 using the user's terms; evidence follows.
+    - **Decision-first cold-reader briefings:** any status page, deck, or briefing written for the user or an external
+      reader places actionable open decisions and blockers at the very top (before completed history) and defines
+      project-internal flags, version codes, or ledger IDs in plain self-contained domain words on first mention.
+    - **Explicit self-correction diff:** never silently replace a number, claim, or verdict stated earlier in the
+      thread or project; state `Previously X -> Now Y (because Z)` in one plain line.
 
 ## Part B. Rules for the manager who controls an executor
 
@@ -416,7 +457,8 @@ These are suggestions from the manager's own mistakes. Several executor failures
       dispatches.
 27. **B27 · Supervisor / reviewer boundaries, consumer probing & header reconciliation (found 2026-11-24).**
     - Before claiming Script B reads Output A, saved columns support Metric Y, or runtime Z has Library L, inspect
-      Script B's exact globs/prefixes/columns and probe `<exact_binary> -c "import ..."` directly.
+      Script B's exact globs/prefixes/columns and probe `<exact_binary> -c "import ..."` or `--help` directly on disk
+      (AI-generated prose in prior reports, ledgers, handovers, or code comments is never a primary source: A1).
     - A Supervisor/Reviewer under a read-only brief must not compile/run unlogged C++ over project `.dump` files,
       and any appended `Addendum`/`Erratum` must annotate superseded claims in the document's top header.
 28. **B28 · Keep counterfactuals *ceteris paribus* and match validation targets to regime (found 2026-11-24).**
@@ -520,3 +562,13 @@ These are suggestions from the manager's own mistakes. Several executor failures
       `powershell.exe -NoProfile </dev/null` on WSL2) can complete it safely (A35, B10).
     - Require the exact error/veto log query (never a guess) and evidence from every accessible control plane before
       accepting a blocker or asking for the user's hand.
+41. **B41 · Universal figure and tabular review gate (2026-12-15).** Never cite, accept, or present to the user any
+    figure, chart, or summary table (with or without `viz/`) until the rendered `.png`/`.pdf` was visually opened,
+    input provenance and shared canonical selection cuts were verified against stale caches, total `N` vs in-frame
+    plotted `N` and unequal-`N` normalization/units are stated without silent tail clipping, and any companion
+    `.csv`/`.tsv` was read back to confirm exact match with canvas numbers (A36; `viz/docs/DESIGN.md`).
+42. **B42 · Sentence-1 direct answers, decision-first briefings, and explicit self-correction diffs (2026-12-15).**
+    Answer direct user questions in sentence 1 with the verdict and key number, put actionable open user decisions and
+    blockers at the very top of every status briefing with internal codes defined in plain domain words on first
+    mention, keep all project ledgers/decision logs append/retire-only (A13), and state `Previously X -> Now Y
+    (because Z)` whenever updating an earlier number or claim (A37).

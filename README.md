@@ -37,7 +37,7 @@ Running `./install-all.sh` configures hooks, skills, and `$PATH` utilities acros
 
 ## Repository Organization
 
-The repository is organized at the top level by **target AI brand** (`general/`, `claude/`, `agy/`, `codex/`), plus **`fix/`** (host/hardware/WSL fixes), the **`viz/`** submodule (the viz kit, a repository of its own) and `assets/` (images for this README), and subdivided by **usage category** (`regulations/`, `rules/`, `templates/`, `guides/`, `tools/`, `hooks/`, `skills/`, `style/`, `custom-build/`), with **one case per folder**.
+The repository is organized at the top level by **target AI brand** (`general/`, `claude/`, `agy/`, `codex/`), **`workflow/`** (cross-brand proactive engineering, statistical, visual-QA, briefing, and multi-agent playbooks + checklists distilled from empirical user–agent debate sweeps), **`fix/`** (host/hardware/WSL fixes), the **`viz/`** submodule (the viz kit, a repository of its own) and `assets/` (images for this README), and subdivided by **usage category** (`regulations/`, `rules/`, `templates/`, `guides/`, `tools/`, `hooks/`, `skills/`, `playbooks/`, `checklists/`, `style/`, `custom-build/`), with **one case per folder**.
 
 ---
 
@@ -45,7 +45,7 @@ The repository is organized at the top level by **target AI brand** (`general/`,
 
 ### Regulations (`general/regulations/`)
 * **[Executor Regulations](general/regulations/executor-regulations/The_Executor_Regulations.md)**  
-  Strict rules for `agy`, Codex, and Claude Code sessions acting as executors (no made-up facts, apply given lists exactly, keep what was verified), and rules for the manager who orders them; the agent profiles and the incident history are in [`Executor_Regulations_History.md`](general/regulations/executor-regulations/Executor_Regulations_History.md). Every rule has one ID (A and B in the Regulations, E and P in the short forms; since 2026-12-03), and `check_spec.py --rules` keeps the copies in step. The rules bind the seat, whatever the brand: [`EXECUTOR_RULES_BLOCK.md`](general/regulations/executor-regulations/EXECUTOR_RULES_BLOCK.md) for the executor and [`PLANNER_RULES_BLOCK.md`](general/regulations/executor-regulations/PLANNER_RULES_BLOCK.md) for the planner are installed for agy, Codex and Claude Code by [`install-executor-rules.sh`](general/regulations/executor-regulations/install-executor-rules.sh), and [`HANDOVER_RULES.md`](general/regulations/executor-regulations/HANDOVER_RULES.md), built from the executor block by `build_handover_block.py`, is the block to paste into a handover.
+  Strict rules for `agy`, Codex, Claude Code, and Gemini CLI sessions acting as executors (no made-up facts, primary-source grounding with zero AI self-citation, apply given lists exactly, append/retire-only ledgers, child-tree cleanup, non-interactive host control-plane exhaustion `E36`, universal plot/table gate `E37`, sentence-1 answers & cold-reader briefings `E38`), and rules for the manager who orders them; the agent profiles and the incident history are in [`Executor_Regulations_History.md`](general/regulations/executor-regulations/Executor_Regulations_History.md). Every rule has one ID (A and B in the Regulations, E and P in the short forms; since 2026-12-03), and `check_spec.py --rules` keeps the copies in step. The rules bind the seat, whatever the brand: [`EXECUTOR_RULES_BLOCK.md`](general/regulations/executor-regulations/EXECUTOR_RULES_BLOCK.md) for the executor and [`PLANNER_RULES_BLOCK.md`](general/regulations/executor-regulations/PLANNER_RULES_BLOCK.md) for the planner are installed for agy, Codex, Claude Code, and Gemini CLI by [`install-executor-rules.sh`](general/regulations/executor-regulations/install-executor-rules.sh), and [`HANDOVER_RULES.md`](general/regulations/executor-regulations/HANDOVER_RULES.md), built from the executor block by `build_handover_block.py`, is the block to paste into a handover.
 * **[Others' Repositories Regulation](general/regulations/others-repositories/The_Others_Repositories_Regulation.md)**  
   Set by the user on 2026-11-17: without the user's direct approval, no modification, merge, or pull request on a repository (or repo-like resource) that the user does not own.
 * **[Real-Case Sample Upload Regulation](general/regulations/real-case-sample-upload/The_Real_Case_Sample_Upload_Regulation.md)**  
@@ -171,6 +171,12 @@ The repository is organized at the top level by **target AI brand** (`general/`,
 
 ---
 
+## 7. Proactive Engineering, Analytical & Multi-Agent Playbooks — `workflow/`
+
+* **[`workflow/`](workflow/README.md)** (added 2026-12-15 from `51` empirical multi-agent debate episodes across `sPHENIX` and `odl20Lite`): task-phase playbooks ([`01-data-and-code-grounding.md`](workflow/playbooks/01-data-and-code-grounding.md) through [`06-multi-agent-and-session-hygiene.md`](workflow/playbooks/06-multi-agent-and-session-hygiene.md)), fast pre-delivery gates ([`pre-plot-delivery.md`](workflow/checklists/pre-plot-delivery.md), [`pre-seal-and-handoff.md`](workflow/checklists/pre-seal-and-handoff.md), [`pre-briefing-and-reply.md`](workflow/checklists/pre-briefing-and-reply.md)), empirical case-study provenance ([`workflow/case-studies/README.md`](workflow/case-studies/README.md)), and the cross-brand `workflow-playbook` skill ([`install-workflow-skill.sh`](workflow/skills/workflow-playbook/install-workflow-skill.sh)) installed across `agy`, `Claude Code`, `Codex`, `Gemini CLI`, and `~/.agents/skills/`. Kept outside `reading-list.txt` so ongoing case studies refine playbooks with zero mandatory-read gate churn.
+
+---
+
 ## Quick Start
 
 ### Install All Portable Tools, Skills & Hooks
@@ -289,5 +295,6 @@ If Buy Me a Coffee is not convenient, [Alipay](assets/alipay.jpg) is also availa
 │   ├── nuphy-air96/                   # README.md, apply-nuphy-air96-mappings.sh, default.json
 │   ├── samsung-odyssey-g8/            # README.md, check-display.ps1, check-display.sh
 │   └── wsl-clipboard/                 # README.md, install-wsl-clipboard.sh, wl-paste, wl-paste.cpp
+├── workflow/                          # README.md, playbooks/01..06-*.md, checklists/*.md, case-studies/README.md, skills/workflow-playbook/
 └── viz/                               # submodule FanxinSun/viz: README.md, bin/viz, vizkit/, docs/, skill/, install-viz.sh
 ```

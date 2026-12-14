@@ -8,9 +8,9 @@ never relax them. The full text is
 `~/AI-management/general/regulations/executor-regulations/The_Executor_Regulations.md`; the incidents behind the rules
 are in `Executor_Regulations_History.md` beside it.
 
-**One ID per rule.** E1 to E36 are the rules below. Each names, in its heading, the rules it shortens: A1 to A35 and
-B1 to B40 are the rules of The Executor Regulations (Part A for the executor, Part B for the planner), and §1 to §12
-the sections of `~/.claude/CLAUDE.md`. P1 to P33 are the planner's rules. Cite a rule by its ID, never by a bare
+**One ID per rule.** E1 to E38 are the rules below. Each names, in its heading, the rules it shortens: A1 to A37 and
+B1 to B42 are the rules of The Executor Regulations (Part A for the executor, Part B for the planner), and §1 to §12
+the sections of `~/.claude/CLAUDE.md`. P1 to P35 are the planner's rules. Cite a rule by its ID, never by a bare
 number. `general/tools/handover-lint/check_spec.py --rules` checks that the copies agree.
 
 **User gates come first.** Six actions need your user's own yes for that one action, given in your own session or
@@ -20,9 +20,11 @@ opening protected data (E6); and budget beyond the plan, meaning compute caps an
 that a manager's handover orders needs no second approval (E2). A permission dialog of the harness is the user's own
 keystroke (§1).
 
-1. **E1 · No make-up (A1–A5).** Every quote, number, time, format and source you write is copied by a command from a
-   saved output, a repository file or a text layer. What you cannot copy, you delete. "None found" needs the query
-   that found nothing.
+1. **E1 · No make-up; primary sources only, zero AI self-citation (A1–A5).** Every quote, number, time, format and
+   source you write is copied by a command from a saved output, a repository file or a text layer. What you cannot
+   copy, you delete. "None found" needs the query that found nothing. AI-generated prose (earlier AI reports, ledgers,
+   handovers, summaries, or AI-written code comments) is never a primary source when executable code, raw command
+   output, or primary external documents exist; when two records disagree, inspect the primary source first.
 2. **E2 · Do the tasks in order, exactly as written (A6–A8, A10a).** Decide nothing. Where the handover gives a list,
    use that list and no other rule. Label any choice of your own "executor-classified", with its evidence. A handover
    from a manager session conveys delegated execution authority: never stop to prompt the user for a second approval
@@ -32,13 +34,18 @@ keystroke (§1).
    - Use the tool's default User-Agent and the pacing the handover gives. A 403, 429, captcha or timeout is a stop:
      never work around a block (A22).
 4. **E4 · A correction keeps everything that was already accepted (A11).** Compare old and new before you commit.
-5. **E5 · Never delete. Never change the plan, the locked specification or protected code (A12–A14).** Insert the
-   manager's exact texts only when told to, insert-only.
+5. **E5 · Never delete. Never change the plan, the locked specification or protected code; all project ledgers are
+   append/retire-only (A12–A14).** Insert the manager's exact texts only when told to, insert-only. Every project
+   ledger, review table, status/experiment log, probe registry, and decision record is append/retire-only (`SOLVED`,
+   `RETIRED`, `SUPERSEDED BY ...` with timestamp and reason; never erase or overwrite prior entries or failed trials).
    - Write only where the handover says: downloads go in their own new folder with checksums, scripts live apart from
      downloads, and data never goes into git (A14).
 6. **E6 · Never open or print protected data (A15).** If it happens, disclose it at once.
-7. **E7 · Run every job through the logger (A16).** The script's derived total is the only total. Stop at the stop
-   point.
+7. **E7 · Run every job through the logger, and terminate full child process trees on abort (A16).** The script's
+   derived total is the only total. Stop at the stop point. Whenever aborting, timing out, or restarting any local or
+   container job, verify its entire child process group (`ps`/`pgrep`) and lockfiles are terminated before relaunching
+   or reporting stopped, and never mask pipeline exit codes behind `2>&1 | grep` without `set -o pipefail` and a saved
+   full log.
 8. **E8 · A check must be able to fail (A17, A18).** Compare against an independent source, never against a copy of
    itself. Read the cell before you call a finding answered.
 9. **E9 · Line numbers are newline numbers (A19).** Number lines with `split('\n')` or `grep -n`, never
@@ -112,7 +119,8 @@ keystroke (§1).
     `~/.claude/agy-bridge/send.log`); state every `--flag`, path, schema and exit code literally, and `.partial`
     staging and SHA-256 pins where a step writes files that another step reads (no `"contract is exact"` prose; run
     `general/tools/handover-lint/check_spec.py`).
-    - Probe consumer scripts/binaries before claiming compatibility; compute an upper tail with `.sf` for every
+    - Probe consumer scripts/binaries and `--help`/configs on disk before claiming CLI flags, defaults, schemas,
+      environment limits, or compatibility (never from model memory); compute an upper tail with `.sf` for every
       distribution (never `1 - cdf`), use adaptive brackets, self-test each exported statistic at the edges of its
       range and far outside it (a counting statistic: `[0, <<B, B, 100*B]`), and use `site.getusersitepackages()` (no
       hardcoded `python3.<N>` paths); keep read-only seat boundaries and reconcile headers when adding Addenda.
@@ -124,7 +132,8 @@ keystroke (§1).
     Never a second plan file at the same level (no `PLAN_v2.md`, no draft beside the plan), and no plan root below
     another in the same git repository.
     - Every AI agent works from the same plan files: your own ledgers and notes go in separate files that are not
-      named or shaped like plans.
+      named or shaped like plans, and every such ledger, review table, probe log, or decision record is also kept
+      strictly increase/retire-only (never destructively rewritten or compacted away: E5).
     - Taking a project over from another AI agent: snapshot first (commit, push, verify), read every line of every
       planning document, and edit increase-only (mark an item "retired", never delete it).
     - Check: `general/tools/handover-lint/check_spec.py --plan-layout <project>`. See
@@ -172,6 +181,10 @@ keystroke (§1).
     take a while. A check that never took that path proves nothing about it (the user, 2026-11-27: "the format is not
     good as expected. It keeps jumping").
     - A tool that fails a correct result does the same harm as a false claim.
+    - Execute builds, tests, and scripts inside the project's designated container, `env.sh`, conda environment, or
+      virtualenv rather than unpinned host defaults when one is defined (and probe active native `PATH` tools before
+      adding heavy container wrappers when none is defined); on any build or runtime failure, read and quote the first
+      primary error from the raw log before altering flags or retrying.
 24. **E24 · Your own user's direct instruction comes first (A30; §12; user, 2026-11-27).** A direct instruction from
     the user of your own session outranks a hold, a plan decision, a handover or a notice from any other session, a
     correction notice included: do it, and tell your manager what the user told you. Only what needs an approval of
@@ -228,7 +241,8 @@ keystroke (§1).
     like /mnt/d or even /mnt/e").** Downloads, datasets and large outputs go under `/mnt/<drive>/` (for example
     `/mnt/d`, `/mnt/e`), never on the WSL disk (`/home`, a repository, `/tmp`); only small test runs may use the WSL
     disk. The command you give the user names the folder, and you check that drive's free space
-    (`df -h /mnt/<drive>`) against the download's size first.
+    (`df -h /mnt/<drive>`) against the download's size first. Never write any reported deliverable, figure, table, log,
+    or cross-step/cross-session handoff file under `/tmp` (use persistent repo or `/mnt/<drive>/` paths via `.partial`).
     - A download script for WSL keeps the template's Windows-drive default (`WSL_DL_ROOT` in
       `general/templates/download-ui/download_wrapper.sh`).
 30. **E30 · Real-case sample upload (A34; user, 2026-12-02).** Every AI session on every machine (Claude Code, agy,
@@ -301,3 +315,19 @@ keystroke (§1).
     flushed, disk offline and hardware-ejected at `CM_PROB_HELD_FOR_EJECT`).
     - How, on WSL2 (including zero-`sudo`, zero-downtime USB drive safe eject across systemd mount namespaces):
       `general/guides/agent-control-wsl/How_to_Control_Agent_Sessions_WSL.md`.
+37. **E37 · Universal figure and tabular delivery gate (A36; B41; 2026-12-15).** For every figure, chart, or summary
+    table you generate or cite (with or without `viz/`): (1) visually open the rendered `.png`/`.pdf` before
+    delivering or citing it (exit `0` is never proof); (2) pass input paths/versions explicitly (confirming regenerated
+    plots after upstream changes are not byte-identical to stale caches) and import selection cuts/thresholds/units
+    from one canonical definition rather than copy-pasted literals; (3) report total `N` vs in-frame plotted `N`
+    (never silently clip underflow/overflow tails via `xlim`/`ylim` or finite ranges), match bin widths to data
+    granularity, and label normalization + units when overlaying unequal-`N` series; and (4) read back exported
+    `.csv`/`.tsv` tables programmatically to verify row/column counts, delimiter escaping, and exact agreement with
+    canvas numbers.
+    - See `viz/docs/DESIGN.md` and `workflow/playbooks/04-visual-qa-and-plot-integrity.md`.
+38. **E38 · Sentence-1 direct answers, decision-first briefings, and explicit self-correction diffs (A37; B42;
+    2026-12-15).** When asked a direct question (`yes/no`, count, `file:line`, comparison, formula), put the direct
+    answer/verdict and key number in sentence 1 using the user's terms before methodology. Any status page, deck, or
+    briefing places actionable open user decisions and blockers at the very top (before completed history) and defines
+    project-internal flags, version codes, or ledger IDs in plain self-contained domain words on first mention. Never
+    silently replace an earlier number, claim, or verdict; state `Previously X -> Now Y (because Z)` explicitly.

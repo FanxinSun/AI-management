@@ -29,6 +29,7 @@ run fix/wsl-clipboard/install-wsl-clipboard.sh                                  
 run fix/chrome-remote-control/install-chrome-remote-control.sh                                   # Dedicated zero-prompt Chrome (AI Control) launcher + shortcuts
 run bash general/tools/showfig/install-showfig.sh                                                    # Cross-brand showfig side-pane figure viewer + skill
 run bash general/tools/colab-drive-fetch/install-colab-drive-fetch.sh                                # Sharded Colab->Drive remote fetcher + skill
+run bash workflow/skills/workflow-playbook/install-workflow-skill.sh                                 # Cross-brand proactive workflow-playbook skill
 if [ -f viz/install-viz.sh ]; then run bash viz/install-viz.sh; else echo "--- viz: skipped, the submodule is not checked out (git submodule update --init viz)"; fi   # viz kit: the viz command and its skill
 echo "done: $ok ok, $fail failed"
 [ "$fail" -eq 0 ]

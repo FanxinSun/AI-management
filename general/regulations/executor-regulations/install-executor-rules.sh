@@ -1,9 +1,9 @@
 #!/bin/bash
 # Installs the executor rules and the planner rules (The_Executor_Regulations.md, Parts A and B, short forms) for
-# agy, Codex and Claude Code. The rules bind the seat, whatever the brand, so every brand gets both blocks.
+# agy, Codex, Claude Code, and Gemini CLI. The rules bind the seat, whatever the brand, so every brand gets both blocks.
 #
 # Usage:
-#   install-executor-rules.sh                 agy global rules + Codex skills + Claude Code skills; no guarded file is touched
+#   install-executor-rules.sh                 agy global rules + Gemini CLI global rules/skills + Codex & Claude Code & shared skills; no guarded file is touched
 #   install-executor-rules.sh --codex-policy  only: a short pointer to the two skills in the Codex global policy
 #
 # What it writes:
@@ -28,12 +28,19 @@ REPO="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 BLOCK="$SCRIPT_DIR/EXECUTOR_RULES_BLOCK.md"
 PLANNER_BLOCK="$SCRIPT_DIR/PLANNER_RULES_BLOCK.md"
 AGY_RULES="${AGY_CONFIG_HOME:-$HOME/.gemini/config}/AGENTS.md"
+GEMINI_ROOT="${GEMINI_HOME:-$HOME/.gemini}"
+GEMINI_RULES="$GEMINI_ROOT/GEMINI.md"
+AGENTS_SKILLS_ROOT="${AGENTS_SKILLS_HOME:-$HOME/.agents/skills}"
 CODEX_ROOT="${CODEX_HOME:-$HOME/.codex}"
 CLAUDE_ROOT="${CLAUDE_HOME:-$HOME/.claude}"
 SKILL="$CODEX_ROOT/skills/executor-rules/SKILL.md"
 PLANNER_SKILL="$CODEX_ROOT/skills/planner-rules/SKILL.md"
 CLAUDE_SKILL="$CLAUDE_ROOT/skills/executor-rules/SKILL.md"
 CLAUDE_PLANNER_SKILL="$CLAUDE_ROOT/skills/planner-rules/SKILL.md"
+GEMINI_SKILL="$GEMINI_ROOT/skills/executor-rules/SKILL.md"
+GEMINI_PLANNER_SKILL="$GEMINI_ROOT/skills/planner-rules/SKILL.md"
+SHARED_SKILL="$AGENTS_SKILLS_ROOT/executor-rules/SKILL.md"
+SHARED_PLANNER_SKILL="$AGENTS_SKILLS_ROOT/planner-rules/SKILL.md"
 CODEX_POLICY="$CODEX_ROOT/AGENTS.md"
 BEGIN='<!-- BEGIN executor-rules (AI-management/executor-rules) -->'
 END='<!-- END executor-rules -->'
@@ -136,3 +143,9 @@ install_skill "$SKILL" Codex executor-rules "$DESCRIPTION" "$BLOCK"
 install_skill "$PLANNER_SKILL" Codex planner-rules "$PLANNER_DESCRIPTION" "$PLANNER_BLOCK"
 install_skill "$CLAUDE_SKILL" "Claude Code" executor-rules "$DESCRIPTION" "$BLOCK"
 install_skill "$CLAUDE_PLANNER_SKILL" "Claude Code" planner-rules "$PLANNER_DESCRIPTION" "$PLANNER_BLOCK"
+upsert "$GEMINI_RULES" "$BLOCK" "$BEGIN" "$END"
+upsert "$GEMINI_RULES" "$PLANNER_BLOCK" "$PLANNER_BEGIN" "$PLANNER_END"
+install_skill "$GEMINI_SKILL" "Gemini CLI" executor-rules "$DESCRIPTION" "$BLOCK"
+install_skill "$GEMINI_PLANNER_SKILL" "Gemini CLI" planner-rules "$PLANNER_DESCRIPTION" "$PLANNER_BLOCK"
+install_skill "$SHARED_SKILL" "Shared agents" executor-rules "$DESCRIPTION" "$BLOCK"
+install_skill "$SHARED_PLANNER_SKILL" "Shared agents" planner-rules "$PLANNER_DESCRIPTION" "$PLANNER_BLOCK"

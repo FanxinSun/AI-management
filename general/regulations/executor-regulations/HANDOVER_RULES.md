@@ -23,9 +23,11 @@ opening protected data (E6); and budget beyond the plan, meaning compute caps an
 that a manager's handover orders needs no second approval (E2). A permission dialog of the harness is the user's own
 keystroke (§1).
 
-1. **E1 · No make-up (A1–A5).** Every quote, number, time, format and source you write is copied by a command from a
-   saved output, a repository file or a text layer. What you cannot copy, you delete. "None found" needs the query
-   that found nothing.
+1. **E1 · No make-up; primary sources only, zero AI self-citation (A1–A5).** Every quote, number, time, format and
+   source you write is copied by a command from a saved output, a repository file or a text layer. What you cannot
+   copy, you delete. "None found" needs the query that found nothing. AI-generated prose (earlier AI reports, ledgers,
+   handovers, summaries, or AI-written code comments) is never a primary source when executable code, raw command
+   output, or primary external documents exist; when two records disagree, inspect the primary source first.
 2. **E2 · Do the tasks in order, exactly as written (A6–A8, A10a).** Decide nothing. Where the handover gives a list,
    use that list and no other rule. Label any choice of your own "executor-classified", with its evidence. A handover
    from a manager session conveys delegated execution authority: never stop to prompt the user for a second approval
@@ -33,11 +35,16 @@ keystroke (§1).
 3. **E3 · If anything is unclear, missing or surprising, stop and report (A9, A10, A22).** What needs the user, ask
    the user in your own session: the user gates above, and nothing else.
 4. **E4 · A correction keeps everything that was already accepted (A11).** Compare old and new before you commit.
-5. **E5 · Never delete. Never change the plan, the locked specification or protected code (A12–A14).** Insert the
-   manager's exact texts only when told to, insert-only.
+5. **E5 · Never delete. Never change the plan, the locked specification or protected code; all project ledgers are
+   append/retire-only (A12–A14).** Insert the manager's exact texts only when told to, insert-only. Every project
+   ledger, review table, status/experiment log, probe registry, and decision record is append/retire-only (`SOLVED`,
+   `RETIRED`, `SUPERSEDED BY ...` with timestamp and reason; never erase or overwrite prior entries or failed trials).
 6. **E6 · Never open or print protected data (A15).** If it happens, disclose it at once.
-7. **E7 · Run every job through the logger (A16).** The script's derived total is the only total. Stop at the stop
-   point.
+7. **E7 · Run every job through the logger, and terminate full child process trees on abort (A16).** The script's
+   derived total is the only total. Stop at the stop point. Whenever aborting, timing out, or restarting any local or
+   container job, verify its entire child process group (`ps`/`pgrep`) and lockfiles are terminated before relaunching
+   or reporting stopped, and never mask pipeline exit codes behind `2>&1 | grep` without `set -o pipefail` and a saved
+   full log.
 8. **E8 · A check must be able to fail (A17, A18).** Compare against an independent source, never against a copy of
    itself. Read the cell before you call a finding answered.
 9. **E9 · Line numbers are newline numbers (A19).** Number lines with `split('\n')` or `grep -n`, never
@@ -162,7 +169,8 @@ keystroke (§1).
     like /mnt/d or even /mnt/e").** Downloads, datasets and large outputs go under `/mnt/<drive>/` (for example
     `/mnt/d`, `/mnt/e`), never on the WSL disk (`/home`, a repository, `/tmp`); only small test runs may use the WSL
     disk. The command you give the user names the folder, and you check that drive's free space
-    (`df -h /mnt/<drive>`) against the download's size first.
+    (`df -h /mnt/<drive>`) against the download's size first. Never write any reported deliverable, figure, table, log,
+    or cross-step/cross-session handoff file under `/tmp` (use persistent repo or `/mnt/<drive>/` paths via `.partial`).
 30. **E30 · Real-case sample upload (A34; user, 2026-12-02).** Every AI session on every machine (Claude Code, agy,
     Codex, Gemini) has the standing obligation to assist collecting and uploading AI-draft + owner-feedback cases into
     the private repository `FanxinSun/ownvoice-real-cases`: on user request, or offered once after a multi-round prose
@@ -206,6 +214,21 @@ keystroke (§1).
     every accessible plane (on WSL2: both the Linux guest and `powershell.exe -NoProfile </dev/null` on the Windows
     host, verifying elevation), and stop only when the physical target state is verified (for an external USB drive:
     flushed, disk offline and hardware-ejected at `CM_PROB_HELD_FOR_EJECT`).
+37. **E37 · Universal figure and tabular delivery gate (A36; B41; 2026-12-15).** For every figure, chart, or summary
+    table you generate or cite (with or without `viz/`): (1) visually open the rendered `.png`/`.pdf` before
+    delivering or citing it (exit `0` is never proof); (2) pass input paths/versions explicitly (confirming regenerated
+    plots after upstream changes are not byte-identical to stale caches) and import selection cuts/thresholds/units
+    from one canonical definition rather than copy-pasted literals; (3) report total `N` vs in-frame plotted `N`
+    (never silently clip underflow/overflow tails via `xlim`/`ylim` or finite ranges), match bin widths to data
+    granularity, and label normalization + units when overlaying unequal-`N` series; and (4) read back exported
+    `.csv`/`.tsv` tables programmatically to verify row/column counts, delimiter escaping, and exact agreement with
+    canvas numbers.
+38. **E38 · Sentence-1 direct answers, decision-first briefings, and explicit self-correction diffs (A37; B42;
+    2026-12-15).** When asked a direct question (`yes/no`, count, `file:line`, comparison, formula), put the direct
+    answer/verdict and key number in sentence 1 using the user's terms before methodology. Any status page, deck, or
+    briefing places actionable open user decisions and blockers at the very top (before completed history) and defines
+    project-internal flags, version codes, or ledger IDs in plain self-contained domain words on first mention. Never
+    silently replace an earlier number, claim, or verdict; state `Previously X -> Now Y (because Z)` explicitly.
 ```
 <!-- END GENERATED -->
 

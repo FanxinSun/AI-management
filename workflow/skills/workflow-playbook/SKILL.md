@@ -1,0 +1,34 @@
+---
+name: workflow-playbook
+description: "Proactive engineering, data-grounding, pipeline-versioning, statistical/fitting, visual-QA, cold-reader briefing, and multi-agent milestone-sealing playbooks (~/AI-management/workflow/). Load at the start of data exploration, pipeline refactoring/upgrades, model/simulation evaluation, plot/table generation, status briefings/slides, or milestone sealing so you do high-leverage checks on your own without user pushes."
+---
+
+# Workflow Playbooks & Pre-Delivery Checklists (`~/AI-management/workflow/`)
+
+These playbooks complement the mandatory `~/AI-management` regulations and rules (`E1`–`E38`, `P1`–`P35`). They distill `51` empirical multi-agent debate episodes into proactive checks so you avoid recurring dissatisfaction modes (`D1`–`D7`) and execute high-value engineering/scientific practices (`G1`–`G7`) autonomously without over-engineering simple tasks.
+
+## 1. Phase Router — Read Only the File Matching Your Current Task Phase
+
+1. **First contact with data, code, bugs, or domain questions:**  
+   Read `/home/rog/AI-management/workflow/playbooks/01-data-and-code-grounding.md`  
+   *(Open raw headers/ranges before theorizing; day-1 `record_id × coverage` truncation & `top-1`/`top-3` leave-one-out leverage census; zero AI self-citation; full `file:line` call-chain hops; pinned project env vs native `PATH` probe.)*
+2. **Designing, refactoring, accelerating, upgrading, or versioning a multi-stage pipeline:**  
+   Read `/home/rog/AI-management/workflow/playbooks/02-pipeline-architecture-and-versioning.md`  
+   *(Detach frozen monolith bottlenecks with cached upstream stages; inject effects upstream of quantization + off-path byte-identity test; producer-tested non-zero gates; side-by-side `env_new.sh` stack upgrades; atomic `vN` delivery; seal negative runs as permanent references.)*
+3. **Evaluating model/simulation fidelity, fitting curves, tuning cuts, or benchmarking literature:**  
+   Read `/home/rog/AI-management/workflow/playbooks/03-metrics-fitting-and-diagnostics.md`  
+   *(Pair global + local + signed + held-out residual batteries on paired cohorts with symmetric association roads; unbinned quantiles; factorized anti-laundering parameter scans: lever-shaped vs scale-confounded vs lever-free holdouts; non-circular cut tuning; PU closure gates; arXiv `.tex` + vector-PDF curve extraction.)*
+4. **Generating, restyling, comparing, or delivering any plot, table, or 3D/GUI view (`E37`/`P34`):**  
+   Read `/home/rog/AI-management/workflow/playbooks/04-visual-qa-and-plot-integrity.md` and run `/home/rog/AI-management/workflow/checklists/pre-plot-delivery.md`  
+   *(Visually open every `.png`/`.pdf`; explicit CLI inputs & freshness hash check; shared canonical cut module; `N_total` vs `N_in_frame` tail/normalization accounting; integer-aligned binning; thin gray dashed ghost baselines & luminance-capped background ramps; programmatic `.csv`/`.tsv` read-back.)*
+5. **Answering direct questions or writing status pages, slides, or external briefings (`E38`/`P35`):**  
+   Read `/home/rog/AI-management/workflow/playbooks/05-communication-and-briefing-craft.md` and run `/home/rog/AI-management/workflow/checklists/pre-briefing-and-reply.md`  
+   *(Sentence-1 literal answer + key number; explicit `Previously X -> Now Y (because Z)` self-correction diffs; cold-reader architecture with front-loaded actionable decisions + single-canvas residual overview and zero unexplained internal version/ledger jargon.)*
+6. **Sealing milestones (`ok2seal`), maintaining ledgers, background jobs, or multi-agent/host ops (`E36`/`P33`):**  
+   Read `/home/rog/AI-management/workflow/playbooks/06-multi-agent-and-session-hygiene.md` and run `/home/rog/AI-management/workflow/checklists/pre-seal-and-handoff.md`  
+   *(Zero-zombie child-tree check; `set -o pipefail` + persistent non-`/tmp` logs; `<100 MB` git binary check; `N/N` schema parity; per-role append/retire-only ledgers; sequential step creation without mixing `DONE`/`NOT YET`; `[NO-REPLY]` token silence; exhausting non-interactive host control planes; approval-blind cross-brand peer audits.)*
+
+## 2. Overview & Case-Study Provenance
+
+- Router & full `¬D1..¬D7` / `+G1..+G7` matrix: `/home/rog/AI-management/workflow/README.md`
+- Empirical case-study provenance index: `/home/rog/AI-management/workflow/case-studies/README.md`
