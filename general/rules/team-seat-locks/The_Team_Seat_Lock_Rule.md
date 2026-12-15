@@ -32,6 +32,12 @@ A seat is read from a session's name, by whole words, in any letter case.
 
 - **`MoC` (`Member of Committee`) is a manager marker, same level as `Committee`** (the user, 2026-12-15: "for all
   brands, now MoC (member of Committee) is recognized as manager level session, same level as Committee").
+- **Project-start organizational chart and on-demand roster adjustment (`E40`, `P37`; the user, 2026-12-16):** At
+  project start, the team starts from the Small (`1–2` lanes), Medium (`3–4` lanes), or Large (`5+` lanes) canonical
+  organizational chart in [`workflow/playbooks/07-project-organizational-charts.md`](../../../workflow/playbooks/07-project-organizational-charts.md)
+  when stated by the user, or asks the user in one plain-text line when omitted; once progressing on the real case,
+  agents may adjust the seat roster on demand while every active or newly added seat continues to obey Locks 1 to 3
+  below.
 - A manager's word wins over an executor's word in the same name. A session without a marker can receive a first order with an explicit worker assignment.
   A later order requires a title, registration or verified bootstrap record.
 - **Only the user seats a manager.** The manager's words count in the title the user gave and nowhere else:
@@ -248,6 +254,10 @@ Prove the agy hook, and put a lifted hook back (the user's):
   session that wrote it since 2026-12-06 14:18, so an ordinary call passes; its refusals are tested by its self-test,
   not yet in a live manager-seated session. Codex's hook says "no objection" by printing nothing, as the user's own
   Codex hook does; it has not run in Codex, which waits for the user's `--wire`.
+- **Project-start scale and active-reporter count (`E40`, `P37`).** `seat_lock.py` enforces per-seat tier, labour,
+  anti-idling, and timer locks, and intentionally adds no automatic active-reporter cap (`K`) because after starting
+  from the Small, Medium, or Large organizational chart, agents may adjust the seat roster on demand during real
+  execution (the user, 2026-12-16).
 - **macOS:** written for it (`ps` in place of `/proc`), tested on WSL only as of 2026-12-06.
 
 ## 9. Paste-in form

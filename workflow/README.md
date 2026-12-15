@@ -1,10 +1,10 @@
 # `workflow/` — Proactive Engineering, Analytical, Visual & Multi-Agent Playbooks
 
-Synthesized on **2026-12-15** from `51` closed multi-brand user–agent debate episodes across `177` audited conversations (`CS-001` `sPHENIX` `50` episodes across `D1`–`D7` & `G1`–`G7`; `CS-002` `odl` `ODL-DEB-001`; archived under `/mnt/d/workflow-case-studies/`). The separate `CS-003` Zindi Vessel Noise fleet audit covers 36 sessions and informs Playbook 06 and the pre-seal checklist. The CS-004 speed benchmark covers 1,106 transcripts and 173,403 valid timed steps across 4 brands and informs time-sensitive routing in Playbook 06 §7.
+Synthesized on **2026-12-15** from `51` closed multi-brand user–agent debate episodes across `177` audited conversations (`CS-001` `sPHENIX` `50` episodes across `D1`–`D7` & `G1`–`G7`; `CS-002` `odl` `ODL-DEB-001`; archived under `/mnt/d/workflow-case-studies/`). The separate `CS-003` Zindi Vessel Noise fleet audit covers 36 sessions and informs Playbook 06 and the pre-seal checklist. The CS-004 speed benchmark covers 1,106 transcripts and 173,403 valid timed steps across 4 brands and informs time-sensitive routing in Playbook 06 §7. The `CS-005` 36-session fleet efficiency & queueing fan-out audit (`54,931` steps across `30` active files, `1,491` inbound worker messages) and unanimous `3 / 3` Workflow MoC `Revision 2.1` vote inform Playbook 07, Playbook 06 §8, checklist `S7`, and Category I `A39`/`B44`/`E40`/`P37`.
 
-While **Category I** (`general/regulations/`, `general/rules/`, `general/templates/`, `viz/`, and `E1`–`E39` / `P1`–`P36`) enforces **unconditional mandatory rules** (honesty, primary-source grounding, seat locks, user gates, append/retire-only ledgers, universal plot/table verification `E37`/`P34`, sentence-1 answers `E38`/`P35`, host control-plane exhaustion `E36`/`P33`, and swift single-tab browser form execution `E39`/`P36`), **`workflow/`** provides **task-phase playbooks and fast pre-delivery checklists** so AI agents (`agy`, `Claude Code`, `Codex`, `Gemini CLI`) apply strong scientific, architectural, visual, and communicative judgment **on their own without waiting for user pushes** — without imposing multi-stage scaffolding on simple one-file tasks.
+While **Category I** (`general/regulations/`, `general/rules/`, `general/templates/`, `viz/`, and `E1`–`E40` / `P1`–`P37`) enforces **unconditional mandatory rules** (honesty, primary-source grounding, seat locks, user gates, append/retire-only ledgers, universal plot/table verification `E37`/`P34`, sentence-1 answers `E38`/`P35`, host control-plane exhaustion `E36`/`P33`, swift single-tab browser form execution `E39`/`P36`, and mandatory project-start `small`/`medium`/`large` organizational chart selection with on-demand roster adjustment `E40`/`P37`), **`workflow/`** provides **task-phase playbooks and fast pre-delivery checklists** so AI agents (`agy`, `Claude Code`, `Codex`, `Gemini CLI`) apply strong scientific, architectural, visual, and communicative judgment **on their own without waiting for user pushes** — without imposing multi-stage scaffolding on simple one-file tasks.
 
-Reading `workflow/` is **mandatory** for every session (listed in `general/rules/mandatory-repo-read/reading-list.txt` under `E17`; after any playbook update from ongoing case studies such as `Vessel Noise`, `e1`–`e11`, `odl`, or `sPHENIX`, `ack-rules.sh` and `rules-gate` ask only for the changed file(s)), while **whether and how strictly to apply individual `workflow/` tactics is the agent's judgment call by task fit** — unlike Category I regulations and rules (`E1`–`E39`, `P1`–`P36`), which bind unconditionally. The cross-brand `workflow-playbook` skill (`workflow/skills/workflow-playbook/install-workflow-skill.sh`) also routes agents directly to the matching task-phase playbook.
+Reading `workflow/` is **mandatory** for every session (listed in `general/rules/mandatory-repo-read/reading-list.txt` under `E17`; after any playbook update from ongoing case studies such as `Vessel Noise`, `e1`–`e11`, `odl`, or `sPHENIX`, `ack-rules.sh` and `rules-gate` ask only for the changed file(s)), while **whether and how strictly to apply individual `workflow/` tactics is the agent's judgment call by task fit** — unlike Category I regulations and rules (`E1`–`E40`, `P1`–`P37`), which bind unconditionally. The cross-brand `workflow-playbook` skill (`workflow/skills/workflow-playbook/install-workflow-skill.sh`) also routes agents directly to the matching task-phase playbook.
 
 ---
 
@@ -20,6 +20,7 @@ Reading `workflow/` is **mandatory** for every session (listed in `general/rules
 | Running background jobs, sealing milestones, maintaining ledgers, or multi-agent/host ops | [`playbooks/06-multi-agent-and-session-hygiene.md`](playbooks/06-multi-agent-and-session-hygiene.md) | [`checklists/pre-seal-and-handoff.md`](checklists/pre-seal-and-handoff.md) |
 | Complex agy browser tasks, deadlines or lost responses | [Playbook 06, §5](playbooks/06-multi-agent-and-session-hygiene.md#5-part-ii-for-agy-on-complex-browser-tasks) · Part II is selective | [Part I](../agy/rules/browser/AGY_BROWSER.md) applies on every page |
 | Choosing brand, model, or effort for time-sensitive tasks, `<30s` forms, or fast dispatch/audit loops | [Playbook 06, §7](playbooks/06-multi-agent-and-session-hygiene.md#7-time-sensitive-brand-model--effort-speed-selection-cs-004-s6) | [checklists/pre-seal-and-handoff.md](checklists/pre-seal-and-handoff.md) |
+| Starting a `small` / `medium` / `large` project team (`E40`/`P37`) or adjusting seat rosters on demand | [`playbooks/07-project-organizational-charts.md`](playbooks/07-project-organizational-charts.md) & [Playbook 06, §8](playbooks/06-multi-agent-and-session-hygiene.md#8-project-start-organizational-charts-dispatcher-capacity--on-demand-roster-adjustment-e40-p37-cs-005-s7) | [`checklists/pre-seal-and-handoff.md`](checklists/pre-seal-and-handoff.md) (`S7`) |
 
 ---
 
@@ -57,7 +58,8 @@ workflow/
 │   ├── 03-metrics-fitting-and-diagnostics.md
 │   ├── 04-visual-qa-and-plot-integrity.md
 │   ├── 05-communication-and-briefing-craft.md
-│   └── 06-multi-agent-and-session-hygiene.md
+│   ├── 06-multi-agent-and-session-hygiene.md
+│   └── 07-project-organizational-charts.md
 ├── checklists/
 │   ├── pre-briefing-and-reply.md
 │   ├── pre-plot-delivery.md

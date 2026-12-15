@@ -38,6 +38,7 @@ workflow/playbooks/03-metrics-fitting-and-diagnostics.md
 workflow/playbooks/04-visual-qa-and-plot-integrity.md
 workflow/playbooks/05-communication-and-briefing-craft.md
 workflow/playbooks/06-multi-agent-and-session-hygiene.md
+workflow/playbooks/07-project-organizational-charts.md
 workflow/checklists/pre-plot-delivery.md
 workflow/checklists/pre-seal-and-handoff.md
 workflow/checklists/pre-briefing-and-reply.md

@@ -9,9 +9,9 @@ installed beside this block. The full text is
 `~/AI-management/general/regulations/executor-regulations/The_Executor_Regulations.md`, Part B; the incidents behind
 the rules are in `Executor_Regulations_History.md` beside it.
 
-**One ID per rule.** P1 to P36 are the rules below. Each names, in its heading, the rules it shortens: B1 to B43 are
-Part B of The Executor Regulations (A1 to A38 its Part A), and §1 to §12 the sections of `~/.claude/CLAUDE.md`. E1 to
-E39 are the executor's rules. Cite a rule by its ID, never by a bare number. `general/tools/handover-lint/check_spec.py
+**One ID per rule.** P1 to P37 are the rules below. Each names, in its heading, the rules it shortens: B1 to B44 are
+Part B of The Executor Regulations (A1 to A39 its Part A), and §1 to §12 the sections of `~/.claude/CLAUDE.md`. E1 to
+E40 are the executor's rules. Cite a rule by its ID, never by a bare number. `general/tools/handover-lint/check_spec.py
 --rules` checks that the copies agree.
 
 **User gates come first.** Six actions need the user's own yes for that one action: an upload, or any text sent out
@@ -289,3 +289,21 @@ else in a handover the executor asks no second approval (E2), so never make it a
     `~/.local/bin/chrome-ai-form inspect`. Verify the displayed filename and clean validation state. Require
     separate explicit submission approval before `--submit`. Recheck both sides if either changes and renew any
     approval affected.
+37. **P37 · Mandatory project-start organizational chart and on-demand roster adjustment (B44, A39; user,
+    2026-12-16: "a project should mandatorily start from the organizational charts if user explicitly stated use which
+    one, small/medium/large; if user forgot to state, should ask user for the answer; after the processing and
+    progressing on the real case, the agents can adjust the seat roster on demand").** At project start, when the user
+    states `small`, `medium`, or `large`, staff and launch from the corresponding Small (`1–2` lanes), Medium (`3–4`
+    lanes), or Large (`5+` lanes) canonical organizational chart in
+    `workflow/playbooks/07-project-organizational-charts.md` (MoC/Council ownership, single-dispatcher worker queues
+    starting at `2` active reporters on unmeasured setups, whole-word `Runner` titles, dedicated cross-brand or
+    independent auditor ledger with `0%` production and `0` unrelated research during open audits where no majority
+    waives a `HOLD` without the user, and P26 tier locks). When the user omits the scale at project start, check
+    `user_words.py <project>` and the transcript first (P19); if unstated, ask the user in one concise plain-text line
+    (never a TUI picker: P12) which scale (`small`, `medium`, or `large`) to start from before launching the team. Once
+    processing and progressing on the real case, adjust the seat roster on demand by workload, linkage, batching, P5
+    verification pace, and quota/hardware realities while keeping one shared `PLAN.md` (P15), separate `<project>/viz/`
+    sidecar governance (`README.md` section 6), P26 tier locks, and all six user gates intact.
+    - Full charts and operating rules: `workflow/playbooks/07-project-organizational-charts.md`,
+      `general/rules/project-planning/The_Project_Planning_Rule.md`, and
+      `general/rules/team-seat-locks/The_Team_Seat_Lock_Rule.md`.

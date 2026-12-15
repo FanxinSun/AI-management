@@ -8,9 +8,9 @@ never relax them. The full text is
 `~/AI-management/general/regulations/executor-regulations/The_Executor_Regulations.md`; the incidents behind the rules
 are in `Executor_Regulations_History.md` beside it.
 
-**One ID per rule.** E1 to E39 are the rules below. Each names, in its heading, the rules it shortens: A1 to A38 and
-B1 to B43 are the rules of The Executor Regulations (Part A for the executor, Part B for the planner), and §1 to §12
-the sections of `~/.claude/CLAUDE.md`. P1 to P36 are the planner's rules. Cite a rule by its ID, never by a bare
+**One ID per rule.** E1 to E40 are the rules below. Each names, in its heading, the rules it shortens: A1 to A39 and
+B1 to B44 are the rules of The Executor Regulations (Part A for the executor, Part B for the planner), and §1 to §12
+the sections of `~/.claude/CLAUDE.md`. P1 to P37 are the planner's rules. Cite a rule by its ID, never by a bare
 number. `general/tools/handover-lint/check_spec.py --rules` checks that the copies agree.
 
 **User gates come first.** Six actions need your user's own yes for that one action, given in your own session or
@@ -378,3 +378,16 @@ keystroke (§1).
     approval affected.
     - How, on WSL2: `fix/chrome-remote-control/README.md` and
       `general/guides/agent-control-wsl/How_to_Control_Agent_Sessions_WSL.md`.
+40. **E40 · Mandatory project-start organizational chart and on-demand roster adjustment (A39, B44; user,
+    2026-12-16).** At project start, if the user explicitly stated `small`, `medium`, or `large`, start from the
+    matching Small (`1–2` lanes), Medium (`3–4` lanes), or Large (`5+` lanes) canonical organizational chart in
+    `workflow/playbooks/07-project-organizational-charts.md` (MoC/Council affiliation, single-dispatcher routine
+    reporting, immediate dual-path safety escalation to the assigning dispatcher and an independent auditor, gate
+    reviewer, or the user, whole-word `Runner` titles, `0%` production during open audits, and E31 tier locks). If a
+    starting session has no `small`/`medium`/`large` choice from the user after checking `user_words.py <project>` and
+    its transcript (E25), ask the user in one concise plain-text line (never a TUI picker: E19) before staffing the
+    team. After starting and progressing on the real case, agents may adjust the seat roster on demand while keeping one
+    shared `PLAN.md` (E20), any `<project>/viz/` sidecar separate (`README.md` section 6), E31 tier locks, and all six
+    user gates intact.
+    - Full charts and operating rules: `workflow/playbooks/07-project-organizational-charts.md` and
+      `general/rules/project-planning/The_Project_Planning_Rule.md`.

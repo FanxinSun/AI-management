@@ -49,12 +49,13 @@ Every session MUST read the entire `~/AI-management` rule set **at least once** 
 30. `workflow/playbooks/04-visual-qa-and-plot-integrity.md`
 31. `workflow/playbooks/05-communication-and-briefing-craft.md`
 32. `workflow/playbooks/06-multi-agent-and-session-hygiene.md`
-33. `workflow/checklists/pre-plot-delivery.md`
-34. `workflow/checklists/pre-seal-and-handoff.md`
-35. `workflow/checklists/pre-briefing-and-reply.md`
-36. `workflow/case-studies/README.md`
+33. `workflow/playbooks/07-project-organizational-charts.md`
+34. `workflow/checklists/pre-plot-delivery.md`
+35. `workflow/checklists/pre-seal-and-handoff.md`
+36. `workflow/checklists/pre-briefing-and-reply.md`
+37. `workflow/case-studies/README.md`
 
-**Mandatory reading vs. task-fit judgment for `workflow/` (set by the user, 2026-12-15: `"make reading /workflow/ as mandatory"` and `"so read /workflow/ is a mandatory, but whether obey it restrictly is their call, right?"`):** Reading every `workflow/` document (items 26 to 36) whole is **mandatory** for every session (`E17`), and after any playbook update only the changed file(s) need to be re-read. Unlike Category I regulations and rules outside `workflow/` (items 1 to 25; `A1`–`A38`, `B1`–`B43`, `E1`–`E39`, `P1`–`P36`), which bind unconditionally on every task, **whether and how strictly to apply individual `workflow/` playbook suggestions is the agent's judgment call by task fit** (do not over-engineer simple tasks where multi-stage scaffolding adds no value).
+**Mandatory reading vs. task-fit judgment for `workflow/` (set by the user, 2026-12-15: `"make reading /workflow/ as mandatory"` and `"so read /workflow/ is a mandatory, but whether obey it restrictly is their call, right?"`):** Reading every `workflow/` document (items 26 to 37) whole is **mandatory** for every session (`E17`), and after any playbook update only the changed file(s) need to be re-read. Unlike Category I regulations and rules outside `workflow/` (items 1 to 25; `A1`–`A39`, `B1`–`B44`, `E1`–`E40`, `P1`–`P37`), which bind unconditionally on every task (including `E40`/`P37`'s mandatory project-start organizational chart selection and plain-text `small`/`medium`/`large` question when omitted, followed by on-demand roster adjustment during real execution), **whether and how strictly to apply individual `workflow/` playbook suggestions is the agent's judgment call by task fit** (do not over-engineer simple tasks where multi-stage scaffolding adds no value).
 
 ### How to acknowledge
 
@@ -66,7 +67,7 @@ whole with the Read tool, by content, and refuses the session's other tools unti
 cover the file. A read cut short by the tool's size cap counts for nothing (before, such a read was counted). There is
 no command to run and none that can record it: `ack-rules.sh claude-<session_id>` only reports what is read. After a
 commit the hook asks only for the listed files whose content changed. The list the hook uses is
-[`reading-list.txt`](reading-list.txt) beside this file: items 1 to 24 above, the platform's bridge guide (item 25), and the `workflow/` playbooks, checklists, and case-study index (items 26 to 36).
+[`reading-list.txt`](reading-list.txt) beside this file: items 1 to 24 above, the platform's bridge guide (item 25), and the `workflow/` playbooks, checklists, and case-study index (items 26 to 37).
 Keep the two in step, and keep host and hardware fixes out of these files (they go in `fix/`), because every change to
 a listed file sends every session back to read it. There is no byte-size cap on listed `.md` files (removed 2026-12-15):
 files larger than a single tool call's output chunk (Claude Code's Read returns ~25,000 tokens / 2,000 lines per call;

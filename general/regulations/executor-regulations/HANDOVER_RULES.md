@@ -270,6 +270,17 @@ keystroke (§1).
     `~/.local/bin/chrome-ai-form inspect`. Verify the displayed filename and clean validation state. Require
     separate explicit submission approval before `--submit`. Recheck both sides if either changes and renew any
     approval affected.
+40. **E40 · Mandatory project-start organizational chart and on-demand roster adjustment (A39, B44; user,
+    2026-12-16).** At project start, if the user explicitly stated `small`, `medium`, or `large`, start from the
+    matching Small (`1–2` lanes), Medium (`3–4` lanes), or Large (`5+` lanes) canonical organizational chart in
+    `workflow/playbooks/07-project-organizational-charts.md` (MoC/Council affiliation, single-dispatcher routine
+    reporting, immediate dual-path safety escalation to the assigning dispatcher and an independent auditor, gate
+    reviewer, or the user, whole-word `Runner` titles, `0%` production during open audits, and E31 tier locks). If a
+    starting session has no `small`/`medium`/`large` choice from the user after checking `user_words.py <project>` and
+    its transcript (E25), ask the user in one concise plain-text line (never a TUI picker: E19) before staffing the
+    team. After starting and progressing on the real case, agents may adjust the seat roster on demand while keeping one
+    shared `PLAN.md` (E20), any `<project>/viz/` sidecar separate (`README.md` section 6), E31 tier locks, and all six
+    user gates intact.
 ```
 <!-- END GENERATED -->
 

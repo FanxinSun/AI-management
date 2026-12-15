@@ -1,11 +1,11 @@
 ---
 name: workflow-playbook
-description: "Proactive engineering, data-grounding, pipeline-versioning, statistical/fitting, visual-QA, cold-reader briefing, and multi-agent milestone-sealing playbooks (~/AI-management/workflow/). Load at the start of data exploration, pipeline refactoring/upgrades, model/simulation evaluation, plot/table generation, status briefings/slides, or milestone sealing so you do high-leverage checks on your own without user pushes. For time-sensitive routing, see Playbook 06 §7 (CS-004 empirical brand/model/effort speed tables and S6)."
+description: "Proactive engineering, data-grounding, pipeline-versioning, statistical/fitting, visual-QA, cold-reader briefing, multi-agent milestone-sealing, and project-start organizational-chart playbooks (~/AI-management/workflow/). Load at project initialization (E40/P37 small/medium/large organizational charts and on-demand roster adjustment), data exploration, pipeline refactoring/upgrades, model/simulation evaluation, plot/table generation, status briefings/slides, or milestone sealing so you do high-leverage checks on your own without user pushes. For time-sensitive routing, see Playbook 06 §7 (CS-004 speed tables and S6)."
 ---
 
 # Workflow Playbooks & Pre-Delivery Checklists (`~/AI-management/workflow/`)
 
-Reading `~/AI-management/workflow/` whole is **mandatory** for every session (`general/rules/mandatory-repo-read/reading-list.txt` under `E17`), while **whether and how strictly to apply individual playbook tactics is your judgment call by task fit** — unlike Category I regulations and rules outside `workflow/` (`E1`–`E39`, `P1`–`P36`), which bind unconditionally. These playbooks distill `51` empirical multi-agent debate episodes into proactive checks so you avoid recurring dissatisfaction modes (`D1`–`D7`) and execute high-value engineering/scientific practices (`G1`–`G7`) autonomously without over-engineering simple tasks.
+Reading `~/AI-management/workflow/` whole is **mandatory** for every session (`general/rules/mandatory-repo-read/reading-list.txt` under `E17`), while **whether and how strictly to apply individual playbook tactics is your judgment call by task fit** — unlike Category I regulations and rules outside `workflow/` (`E1`–`E40`, `P1`–`P37`), which bind unconditionally. These playbooks distill `51` empirical multi-agent debate episodes plus the `CS-003`/`CS-004`/`CS-005` cross-brand fleet audits into proactive checks so you avoid recurring dissatisfaction modes (`D1`–`D7`) and execute high-value engineering/scientific practices (`G1`–`G7`) autonomously without over-engineering simple tasks.
 
 ## 1. Phase Router — Read Only the File Matching Your Current Task Phase
 
@@ -29,6 +29,9 @@ Reading `~/AI-management/workflow/` whole is **mandatory** for every session (`g
    *(Zero-zombie child-tree check; `set -o pipefail` + persistent non-`/tmp` logs; `<100 MB` git binary check; `N/N` schema parity; per-role append/retire-only ledgers; sequential step creation without mixing `DONE`/`NOT YET`; `[NO-REPLY]` token silence; exhausting non-interactive host control planes; approval-blind cross-brand peer audits.)*
 
 7. **Choosing a brand, model or effort when speed matters.** Read Playbook 06 §7 in `/home/rog/AI-management/workflow/playbooks/06-multi-agent-and-session-hygiene.md` for CS-004 response and whole-turn timings. Check seat eligibility first and use S6 in `/home/rog/AI-management/workflow/checklists/pre-seal-and-handoff.md` for live forms, dispatch, executor loops and audits.
+8. **Starting a `small`, `medium`, or `large` project team (`E40`/`P37`) or adjusting seat rosters on demand (`CS-005`, `S7`):**
+   Read `/home/rog/AI-management/workflow/playbooks/07-project-organizational-charts.md` (and Playbook 06 §8) —
+   *(Mandatory start from Small `1–2` lanes, Medium `3–4` lanes, or Large `5+` lanes chart when stated by the user; one plain-text scale question after checking `user_words.py` when omitted; on-demand seat roster adjustment during real execution; `K = 2` starting cap on unmeasured dispatchers; `0%` production in dedicated auditor ledger; separate `<project>/viz/` sidecar.)*
 
 ## 2. Overview & Case-Study Provenance
 

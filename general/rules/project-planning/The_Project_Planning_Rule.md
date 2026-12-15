@@ -36,7 +36,7 @@
 > each sub-plan is a single execution step from the main PLAN.md
 
 It binds every agent session on every machine: Claude Code, agy, Codex, Gemini and any other agent, whether manager,
-executor or workflow subagent. It adds to every other rule and relaxes none. The user added to it three times; each
+executor or workflow subagent. It adds to every other rule and relaxes none. The user added to it four times; each
 addendum is below with the user's words.
 
 The quotations are the rule. The rest says how sessions apply it. Where the two seem to differ, the quotation wins,
@@ -131,6 +131,31 @@ The user's words, relayed by a manager session:
 - **A directory inside the same git repository is not a separate project.** No second plan tree below an existing
   one. A folder that is meant to be a submodule becomes its own git repository first.
 
+## Addendum: mandatory project-start organizational chart and on-demand roster adjustment (user, 2026-12-16)
+
+The user's words (`2026-12-16 01:02:48` in `agy "Workflow manager"`):
+
+> great, so the bottom line is (mandatory), a project should mandatorily start from the organizational charts if user
+> explicitly stated use which one, small/medium/large; if user forgot to state, should ask user for the answer; after
+> the processing and progressing on the real case, the agents can adjust the seat roster on demand.
+
+- **Mandatory project-start chart when stated (`small` / `medium` / `large`).** At project start, when the user
+  explicitly states `small`, `medium`, or `large`, initialize the team from the corresponding Small (`1–2` lanes),
+  Medium (`3–4` lanes), or Large (`5+` lanes) canonical organizational chart in
+  [`workflow/playbooks/07-project-organizational-charts.md`](../../../workflow/playbooks/07-project-organizational-charts.md)
+  (MoC/Council plan custodianship, single-boss worker reporting lines, independent cross-brand or dedicated audit
+  ledger, whole-word `Runner` titles, and `E31`/`P26` seat-tier locks).
+- **Mandatory plain-text question when omitted.** At project start, if the user forgot to state `small`, `medium`, or
+  `large`, check `user_words.py <project>` and the session transcript first (`E25`, `P19`); if no prior user prompt
+  states the scale, ask the user in one concise plain-text line (never an interactive TUI picker: `E19`, `P12`) which
+  scale (`small`, `medium`, or `large`) to start from before staffing or launching the team.
+- **On-demand roster adjustment during real execution.** Once the project has started from the chosen organizational
+  chart and is processing and progressing on the real workload, agents may adjust the seat roster on demand (adding,
+  rotating, consolidating, or retiring builder, runner, or auditor seats by observed workload, linkage, batching, `P5`
+  verification pace, and quota or hardware realities) while keeping this rule's single canonical `PLAN.md` layout,
+  separate `<project>/viz/` sidecar session reporting directly to the user (`README.md` section 6), `E31`/`P26`
+  seat-tier locks, and all six user gates intact (`A39`, `B44`, `E40`, `P37`).
+
 ## Who changes a plan
 
 This rule says where plans live and what shape they have. Who may change them follows the seats
@@ -192,9 +217,11 @@ The_Project_Planning_Rule.md in the AI-management repository.
 
 - Claude Code on the WSL machine: section 3 of `~/.claude/CLAUDE.md` (since 2026-09-23, each addendum on its date),
   the session-start reminder, and the plan-file guard hook.
-- Every agent: E20 of [`EXECUTOR_RULES_BLOCK.md`](../../regulations/executor-regulations/EXECUTOR_RULES_BLOCK.md),
-  which `install-executor-rules.sh` installs into agy's global rules and into the Codex and Claude Code
-  executor-rules skills; the required reading list of
+- Every agent: E20 and E40 of [`EXECUTOR_RULES_BLOCK.md`](../../regulations/executor-regulations/EXECUTOR_RULES_BLOCK.md)
+  and P15 and P37 of [`PLANNER_RULES_BLOCK.md`](../../regulations/executor-regulations/PLANNER_RULES_BLOCK.md),
+  which `install-executor-rules.sh` installs into agy's global rules and into the Codex, Claude Code, and Gemini CLI
+  rules/skills; [`workflow/playbooks/07-project-organizational-charts.md`](../../../workflow/playbooks/07-project-organizational-charts.md);
+  the required reading list of
   [The Mandatory Repo-Read Rule](../mandatory-repo-read/The_Mandatory_Repo_Read_Rule.md); and the manager's checklist
   in [`HANDOVER_RULES.md`](../../regulations/executor-regulations/HANDOVER_RULES.md).
 
