@@ -26,7 +26,9 @@ switched: [The Team Seat Lock Rule](../../../general/rules/team-seat-locks/The_T
 
 ## How to Apply
 
-1. **Pass `--model` explicitly whenever launching a new `agy` executor:**
+1. **Launch and resume with explicit `--model <tier-id>` and the session's authorized mode flags.**
+   Preserve deliberate restrictions. The autonomous examples below apply only to sessions authorized for that mode.
+   Never race other sessions by copying and restoring global `settings.json`.
    ```bash
    # Normal executor
    agy --dangerously-skip-permissions --model gemini-4-hydrogen-high
@@ -48,6 +50,12 @@ switched: [The Team Seat Lock Rule](../../../general/rules/team-seat-locks/The_T
      send_to_tty --raw <target> "/model gemini-4-hydrogen-medium" # runner
      ```
    - **Global side-effect warning:** Running `/model <id>` inside an `agy` TUI updates `"model"` in `~/.gemini/antigravity-cli/settings.json`, changing the default for later `agy` launches. Always verify both the target tab's status bar (`send_to_tty --read <target>`) and `~/.gemini/antigravity-cli/settings.json` afterwards (keeping `"Gemini 4 Hydrogen (High)"` or the user's chosen default intact).
+
+   - Wait for newer status or reply evidence after switching. The order gate holds `stale_pending_switch`.
+     Carbon and Orchestrator are refused on worker seats, as are above-ceiling normal executors and low audits.
+     The `invoke_subagent` Model enum is `inherit | flash_lite | flash | pro`. Confirmed reserved parents must
+     choose a non-inherited option. The enum supplies no exact model guarantee. Use terminal executors pinned
+     to `gemini-4-hydrogen-high` or `gemini-4-neon-high` when exact tiers matter.
 
 3. **Check:**
    ```bash

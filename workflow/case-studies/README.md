@@ -13,10 +13,20 @@ In accordance with `E11` (no bulk data in git) and `E29` / `P24` (WSL bulk datas
 |---|---|---|---|---|---|
 | `CS-001` | `sPHENIX` Simulation & Reconstruction Pipelines (`TPC_Sim_Pipeline`, `sim_validation`, `3D_ClusterFindingML`) | `176` multi-brand conversations, `11,793` turns, `941` debate windows, `28` bridge relays | `50` closed episodes (`DEB-001`..`DEB-050`): `44` user-dissatisfaction episodes (`D1`–`D7`) + `43` accepted user insights (`G1`–`G7`) | `/mnt/d/workflow-case-studies/sphenix-conversation-sweep/` (`data/debates/SHA256SUMS` `54/54` `OK`) | 6 Category I mandatory updates (`A1`/`A13`/`A16`/`A28`/`A33`/`A36`/`A37`, `E1`/`E5`/`E7`/`E19`/`E20`/`E23`/`E29`/`E37`/`E38`, `P4`/`P5`/`P14`/`P15`/`P24`/`P34`/`P35`) + `workflow/playbooks/01..06-*.md` + `workflow/checklists/*.md` |
 | `CS-002` | `odl20Lite` WSL2-to-M1-Mac Migration & External USB SSD Safe Eject (`agy "odl Committee"` `c841a6cd`) | 4-brand `/home/rog/odl20Lite` inventory (`Claude Code` `6` transcripts, `agy` `c841a6cd` + `07ef0e80`, `Codex` `0`, `Gemini CLI` `0`), lines `3023`–`3216` | `1` multi-push episode (`ODL-DEB-001`): `4` premature hand-back stops (`01:48:33`–`02:01:24`) despite `Windows Admin: True`, resolved autonomously in `47s` after `5` user pushes | `/mnt/d/workflow-case-studies/odl-committee-unmount-20261215/` (`data/SHA256SUMS` `8/8` `OK`, `25/25` raw turn byte-matches) | Category I `A35`/`B40`/`E36`/`P33` (non-interactive host control-plane exhaustion) + WSL2 zero-`sudo` USB safe-eject section in `How_to_Control_Agent_Sessions_WSL.md` + `Playbook 06` §3 |
+| `CS-003` | Zindi Vessel Noise | 36 sessions | Fleet audit | `/mnt/d/workflow-case-studies/zindi-vessel-noise-conversation-sweep/report-2026-12-15-vessel-executor-model-and-care-audit.md` | M1–M5 and Playbook 06 S1–S5 |
+
+## CS-003 · Zindi Vessel Noise fleet audit
+
+The index has 55 rows across four brands. The 36 extracted sessions comprise 17 agy, 13 Codex, 6 Claude Code and 0 Gemini CLI sessions. They contain 21,212 turns, 154,143 process events, 32,308 model/effort/mode records and 3,600 care events. The audit adds no closed debate episodes.
+
+- Eight Codex sessions received 1,099 `codex_agent_ipc` turns, including 523 at Planner `01a25444`. In the other direction that planner received 555 distinct outgoing `codex-session-send` queue acknowledgments (556 queued `event_msg/item_completed` records, 478 visible in truncated `custom_tool_call_output`).
+- Of 220 planner anti-idling reminders (125 agy, 95 Codex), 14 had a bridge follow-up within five minutes. This excludes 15 executor unanswered-order reminders and one phantom timer. Among Codex reminders, 89/95 named `vessel-committee`. The name alone cannot establish a false positive. Within five minutes 31/95 had a native queue send, 30 without a bridge send. Bridge-only accounting missed activity. Same-worker resolution remains unproven.
+- `MC-01419`, `MC-01455` and `MC-01480` document launch-mode correction. `MC-01561` records a 2.4% quota warning. Session `71a136b3` had one step in a `/model` race. Replacement `631848dd` had 1,283 `gemini-4-neon-high` steps.
+- R15’s field read `Comment (optional)` (`R15_AGY_REPORT.md:45`). `MC-01717` and `MC-01718` concern confusing communication about an empty comment while the upload remained on hold. `MC-00098` records the separate earlier unauthorized comment complaint.
 
 ---
 
-## Adding Future Case Studies (`Vessel Noise`, `e1`–`e11`, HPC/Cloud Campaigns)
+## Adding Future Case Studies (`e1`–`e11`, HPC/Cloud Campaigns)
 
 1. Store all raw transcript slices, `.jsonl`/`.tsv` episode catalogs, verification scripts, and `SHA256SUMS` under `/mnt/d/workflow-case-studies/<case-slug>/` (`E29`), auditing all 4 AI agent brands uniformly with `~/AI-management/general/rules/brand-neutrality/ai_content_inventory.py` (`E21`) and verifying user quotes with `~/AI-management/general/rules/user-words/user_words.py` (`E33`, `P29`).
 2. Promote **only strictly unconditional, task-size-independent invariants** ("always wrong when violated, zero over-engineering risk") to Category I (`general/regulations/` or `general/rules/`).

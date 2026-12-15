@@ -125,7 +125,12 @@ codex_thread_from_path() {
       -e 's#^.*/thread-writer-locks/\([0-9A-Fa-f]\{8\}-[0-9A-Fa-f]\{4\}-[0-9A-Fa-f]\{4\}-[0-9A-Fa-f]\{4\}-[0-9A-Fa-f]\{12\}\)\.lock$#\1#p'
 }
 codex_thread_of() {
-  local fd path c
+  local fd path c eng
+  eng=$(seat_engine)
+  if [ "$OS" = Linux ] && [ -n "$eng" ]; then
+    python3 -I -B "$eng" thread "$1"
+    return
+  fi
   if [ "$OS" = Linux ]; then
     for fd in /proc/"$1"/fd/*; do
       path=$(readlink "$fd" 2>/dev/null) || continue
@@ -192,37 +197,22 @@ pids_by_title() {
 }
 
 # The agent session that invoked this script: walk up the parent chain.
-# Codex 0.171+ runs tool shells under a tty-less `codex app-server`; when we hit
-# a tty-less codex ancestor, resolve to the live codex TUI session (matching
-# thread cwd / PWD when more than one codex TUI is running).
+# Stop at a shared daemon. Only the engine can verify the owning terminal.
 caller_pid() {
-  local p=$PPID k t codex_fallback=""
+  local eng p=$PPID k
+  eng=$(seat_engine)
+  if [ -n "$eng" ]; then
+    python3 -I -B "$eng" caller "$PPID"
+    return
+  fi
   while [ -n "$p" ] && [ "$p" -gt 1 ]; do
     k=$(kind_of "$p")
     if [ -n "$k" ]; then
-      t=$(tty_of "$p")
-      if [ -n "$t" ]; then echo "$p"; return; fi
-      [ "$k" = codex ] && [ -z "$codex_fallback" ] && codex_fallback=$p
+      [ "$k" != codex ] && echo "$p"
+      return
     fi
     p=$(ps -o ppid= -p "$p" 2>/dev/null | tr -d ' ')
   done
-  if [ -n "$codex_fallback" ]; then
-    local cands n mycwd="" matches
-    cands=$(all_agents | awk '$2=="codex" {print $1}')
-    n=$(echo "$cands" | grep -c .)
-    if [ "$n" -eq 1 ]; then echo "$cands"; return; fi
-    if [ "$n" -gt 1 ]; then
-      if [ -n "${CODEX_THREAD_ID:-}" ] && [ -f "$BRIDGE_CODEX_ROOT/state_5.sqlite" ]; then
-        mycwd=$(python3 -c 'import sqlite3,sys; r=sqlite3.connect(sys.argv[1]).execute("SELECT cwd FROM threads WHERE id=?",(sys.argv[2],)).fetchone(); print(r[0]) if r and r[0] else None' "$BRIDGE_CODEX_ROOT/state_5.sqlite" "$CODEX_THREAD_ID" 2>/dev/null)
-      fi
-      [ -z "$mycwd" ] && mycwd=$PWD
-      matches=$(for c in $cands; do [ "$(cwd_of "$c")" = "$mycwd" ] && echo "$c"; done)
-      if [ -n "$matches" ] && [ "$(echo "$matches" | grep -c .)" -eq 1 ]; then
-        echo "$matches"; return
-      fi
-    fi
-    echo "$codex_fallback"
-  fi
 }
 
 # All running agent PIDs as "pid kind tty"
@@ -477,10 +467,7 @@ enforce_agy_dispatch_gate() {  # me target_pid
   fi
 }
 
-# ---- seat gate (the user, 2026-12-06): an audit runs above the normal executor's tier, a runner below it ----
-# A manager-seated sender's order to an audit or a runner on the wrong tier is refused (exit 2). The decision is
-# seat_lock.py's (general/tools/seat-lock/); a --raw send passes, so that "/model <id>" can put the tier right.
-# Any doubt lets the send through. BRIDGE_FORCE_DISPATCH=1 is the user's switch.
+# Shared terminal and native dispatch policy.
 seat_engine() {
   local d e
   d=$(dirname "$(readlink -f "$0" 2>/dev/null || echo "$0")")
@@ -489,6 +476,8 @@ seat_engine() {
     [ -n "$e" ] && [ -f "$e" ] && { echo "$e"; return; }
   done
 }
+# Preserve the standalone gate interfaces sourced by existing bridge clients
+# and install-agent-bridge-tool.sh. Sends use the combined policy below.
 enforce_seat_gate() {  # me target_pid
   local me=$1 tgt=$2 eng py out rc
   [ "$BRIDGE_FORCE_DISPATCH" = 1 ] && return 0
@@ -532,6 +521,16 @@ enforce_handover_gate() {  # me message
   rule=$(cd "$(dirname "$lint")/../../rules/user-words" 2>/dev/null && pwd)
   echo "  the form of a handover's head: section 6 of ${rule:-$HOME/AI-management/general/rules/user-words}/The_Users_Words_Rule.md" >&2
   exit 2
+}
+
+prepare_dispatch() {
+  ENGINE=$(seat_engine)
+  [ -n "$ENGINE" ] || die2 "seat-lock engine unavailable"
+  local prepared
+  prepared=$(printf '%s' "$1" | python3 -I -B "$ENGINE" dispatch "${me:-0}" "${T_PID:-0}" "$RAW" "$TARGET" "$DRY") || exit 2
+  CLASS=${prepared%% *}
+  EVENT=${prepared#* }
+  if [ "$CLASS" = order ]; then enforce_agy_dispatch_gate "$me" "$T_PID"; fi
 }
 
 # ---- delivery ----
@@ -1011,9 +1010,7 @@ TARGET=$1; shift
 me=$(caller_pid)
 if [ -n "$DRY" ]; then
   resolve "$me"
-  enforce_agy_dispatch_gate "$me" "$T_PID"
-  enforce_seat_gate "$me" "$T_PID"
-  enforce_handover_gate "$me" "$*"
+  prepare_dispatch "$*"
   echo "would send to $( [ -n "$T_PID" ] && label_of "$T_PID" || echo "?") (pid ${T_PID:--}, $T_TTY, via $(transport_of "$T_TTY"))"
   exit 0
 fi
@@ -1036,9 +1033,7 @@ if [ -n "$READ" ]; then
 fi
 
 [ -n "$*" ] || die "empty message"
-enforce_agy_dispatch_gate "$me" "$T_PID"
-enforce_seat_gate "$me" "$T_PID"
-enforce_handover_gate "$me" "$*"
+prepare_dispatch "$*"
 
 sender=$( [ -n "$me" ] && label_of "$me" || echo "user@$(tty 2>/dev/null | sed 's#/dev/##')" )
 if [ -n "$RAW" ]; then msg="$*"; else msg="[from $sender] $*"; fi
@@ -1310,7 +1305,15 @@ case "$result" in
       fi
     fi ;;
 esac
-echo "$(date '+%F %T') from=$sender(pid ${me:--}) target=$TARGET -> pid=${T_PID:--} tty=$T_TTY submit=$submit${NOTE:+ [$NOTE]} result=$result msg=${msg:0:80}" >> "$LOG"
+log_line="$(date '+%F %T') from=$sender(pid ${me:--}) target=$TARGET -> pid=${T_PID:--} tty=$T_TTY submit=$submit${NOTE:+ [$NOTE]} result=$result msg=${msg:0:80}"
+printf '%s\n' "$log_line" >> "$LOG"
+case "$result" in
+  "sent (unsubmitted"*) lifecycle=uncertain ;;
+  sent*) lifecycle=delivered ;;
+  *) lifecycle=failed ;;
+esac
+printf '%s' "$log_line" | python3 -I -B "$ENGINE" receipt "$EVENT" "$lifecycle" ||
+  echo "send_to_tty: receipt logging failed after transport attempt" >&2
 echo "$result${NOTE:+ ($NOTE)}"
 case "$result" in
   "sent (unsubmitted"*) exit 3 ;;

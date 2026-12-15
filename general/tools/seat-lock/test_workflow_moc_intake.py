@@ -1,0 +1,304 @@
+"""Isolated dispatch, tier and Stop regressions. No real queue or terminal writes."""
+import contextlib
+import io
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from unittest.mock import patch
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parents[2]
+sys.path[:0] = [str(HERE), str(ROOT / 'codex/custom-build/session-helpers')]
+import seat_lock as E
+import send
+
+THREAD = "01a27792-e702-7463-a932-bc55556e8375"
+TARGET = "01a274f1-c451-79d1-869a-cc8bafca9a71"
+TUIS = {806294: THREAD, 5619: TARGET, 909210: "01a277ba-79f5-7f11-8be0-f94aca245b2f",
+        4427: "01a1af76-e9c6-7210-9174-f1b4a3c76d4f"}
+
+
+class Fixture(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.root = Path(self.dir.name)
+        self.stack = contextlib.ExitStack()
+        self.addCleanup(self.stack.close)
+        self.stack.enter_context(patch.dict(os.environ, AGY_BRIDGE_HOME=str(self.root),
+                                           CODEX_THREAD_ID=THREAD))
+        self.stack.enter_context(patch.multiple(E, STATE_DIR=str(self.root), BRIDGE_HOME=str(self.root),
+                                               CODEX_HOME=str(self.root), AGY_HOME=str(self.root),
+                                               CLAUDE_HOME=str(self.root), AGY_CFG=str(self.root)))
+        self.mock('proc_stat', lambda p: ({90: 5748, 5748: 4427}.get(p, 0), "t%d" % p))
+        self.mock('proc_comm', lambda p: 'codex' if p in (*TUIS, 5748) else 'bash')
+        self.mock('proc_cmdline', lambda p: ['codex','app-server'] if p == 5748 else ['bash','-c','send_to_tty agy:877342 report'])
+        self.mock('proc_tty', lambda p: 'pts/14' if p in TUIS else '')
+        self.mock('_fd_targets', lambda p: [f'thread-writer-locks/{TUIS[p]}.lock'] if p in TUIS else [])
+        self.mock('_proc_thread', lambda p: '')
+        self.mock('all_agents', lambda: [(p,'codex') for p in TUIS])
+        self.mock('codex_title', lambda tid: 'Workflow MoC' if tid == THREAD else 'Workflow executor')
+        self.mock('kind_of', lambda pid: 'codex' if pid in TUIS or pid == 5748 else '')
+        self.manager = E.Session(806294)
+        self.worker = E.Session(5619)
+        self.mock('rollout_paths', lambda tid: [str(self.root / tid)] if tid else [])
+
+    def mock(self, name, fn):
+        self.stack.enter_context(patch.object(E, name, fn))
+
+    def event(self, text='work', back=False, **kw):
+        a, b = (self.worker, self.manager) if back else (self.manager, self.worker)
+        return E.prepare_dispatch(a, b, text, 'codex_queue', **kw)
+
+
+class Transport(Fixture):
+    def test_shared_daemon_both_transports(self):
+        # 12:04:48 / 12:05:10. All but the daemon parent 4427 share one cwd.
+        with patch.object(E.os, 'getppid', return_value=90):
+            self.assertEqual(E.agent_ancestor(), 806294)
+            self.stack.enter_context(patch.object(send, 'seat_engine', return_value=E))
+            with patch.object(E, 'gate', return_value=(True,'')):
+                send.send(self.root, {'id': TARGET, 'name':'exec'}, 'do work', {},
+                          runner=lambda *a,**k: subprocess.CompletedProcess([],0,
+                              f'Queued message {THREAD} for thread {TARGET}.',''), verify=lambda *a: None)
+            row = json.loads((self.root/'events.jsonl').read_text())
+            self.assertEqual((row['sender']['pid'], row['sender']['thread_or_conv']), (806294, THREAD))
+        bridge = Path(E.BRIDGE_SH).read_text()
+        shell = bridge[bridge.index("caller_pid() {"):bridge.index("# All running agent PIDs")]
+        # Run the bridge's actual caller_pid with a fixture engine under an isolated HOME.
+        script = self.root/'seat.py'
+        script.write_text("import sys\nsys.path.insert(0,%r)\n" % str(HERE) +
+                          "import test_workflow_moc_intake as t\nf=t.Fixture(); f.setUp()\n"
+                          "try: t.E.main(['caller','90'])\nfinally: f.doCleanups()\n")
+        captured = subprocess.check_output(['bash','-c',shell + '\nseat_engine(){ echo "$1FILE"; }\ncaller_pid'
+                                           .replace('$1FILE',str(script))],text=True)
+        self.assertEqual(captured.strip(), '806294')
+        self.assertNotIn('4427', captured)
+
+    def test_no_cwd_guess_unique_active_command_only(self):
+        os.environ.pop('CODEX_THREAD_ID')
+        self.assertEqual(E.agent_ancestor(start=90), 0)
+        call = dict(type='function_call', name='exec_command', arguments=json.dumps(
+            {'cmd':'send_to_tty agy:877342 report'}), call_id='a')
+        data = json.dumps(dict(payload=call))+'\n'
+        (self.root/THREAD).write_text(data)
+        self.assertEqual(E.agent_ancestor(start=90),806294)
+        (self.root/TARGET).write_text(data)
+        self.assertEqual(E.agent_ancestor(start=90),0)
+        (self.root/TARGET).write_text(data+json.dumps(dict(payload=dict(type='function_call_output',call_id='a'))))
+        self.assertEqual(E.agent_ancestor(start=90),806294)
+
+    def test_gate_only_orders_and_dedup(self):
+        with patch.object(E,'gate',return_value=(False,'wrong tier')) as gate:
+            self.assertEqual(self.event()['gate']['decision'],'blocked')
+            self.assertEqual(self.event('[NO-REPLY] go')['classification'],'notice')
+            self.assertEqual(self.event('/model x',raw=True)['classification'],'control')
+            self.assertEqual(E.prepare_dispatch(self.manager,self.manager,'hi','terminal_bridge')['classification'],'notice')
+            self.assertEqual(self.event('[DONE]',True)['classification'],'reply')
+            self.assertEqual(gate.call_count,1)
+        with patch.object(E,'gate',return_value=(True,'')):
+            order = self.event()
+            bad = self.root/'handover-invalid.md'
+            bad.write_text('No evidence here')
+            self.assertEqual(self.event(str(bad))['gate']['decision'],'blocked')
+        E.record_event(order,'uncertain')
+        self.assertEqual(E.read_log(),[])
+        E.record_event(order,'queued')
+        E.record_event(order,'queued')
+        rows = E.read_log()
+        self.assertEqual(len(rows),1)
+        self.assertEqual(E.team_of(rows,806294), [5619])
+        self.assertTrue(E.from_bridge('work',self.worker,rows))
+        self.assertFalse(E.from_bridge('work more',self.worker,rows))
+        self.assertTrue(E.owed_reports(rows,5619,lambda p: True))
+        E.record_event(self.event('[DONE]',True),'queued')
+        self.assertFalse(E.owed_reports(E.read_log(),5619,lambda p: True))
+        self.assertTrue(E.unassigned(E.read_log(),806294,[5619]))
+
+    def test_terminal_dual_logs(self):
+        line = '2026-12-15 12:04:48 from=codex:806294(pid 806294) target=agy:877342 -> pid=877342 tty=pts/17 submit=1 result=sent+enter msg=[from codex:806294] test'
+        (self.root/'send.log').write_text(line+'\n')
+        E.record_event(E.prepare_dispatch(self.manager,self.manager,'test','terminal_bridge'),
+                       'delivered', terminal_hash=E.digest(line))
+        self.assertEqual([r[4] for r in E.read_log()],['notice'])
+
+    def test_queue_refusal(self):
+        for hybrid in (True,False):
+            for cmd in ('codex queue --thread t', 'env codex queue --message x', 'bash -c "codex queue"'):
+                self.assertTrue(E.decide_codex_tool('manager',hybrid,'m','shell',cmd))
+            for cmd in ('codex queue -h','echo codex queue','codex-session-send --check'):
+                self.assertFalse(E.decide_codex_tool('manager',hybrid,'m','shell',cmd))
+
+
+class WorkerPolicy(Fixture):
+    def setUp(self):
+        super().setUp()
+        self.tiers = E.Tiers()
+        self.mock('proc_cmdline',lambda p:['agy','--dangerously-skip-permissions'])
+        self.mock('agy_live', lambda p: self.live)
+        self.live = dict(model='gemini-4-hydrogen-high',ts=100)
+        self.w = E.Session(123,'agy','abc')
+        self.w.seat = 'executor'
+
+    def allowed(self, message='work', rows=()):
+        return E.gate(806294,123,self.tiers,rows,(self.manager,self.w),message)[0]
+
+    def test_worker_ceiling_and_reserved(self):
+        for model in ('gemini-4-neon-high','gemini-4-hydrogen-xhigh','Orchestrator (Neon)','gemini-4-carbon-low'):
+            self.live['model'] = model
+            self.assertFalse(self.allowed(),model)
+        self.live['model'] = 'gemini-4-hydrogen-high'
+        self.assertTrue(self.allowed())
+        self.mock('all_agents',lambda:[(123,'agy')])
+        self.mock('agy_title',lambda *a:'worker exec')
+        self.live['model'] = 'Orchestrator (Neon)'
+        with patch.object(E,'agy_proof_finding',return_value=None),contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(E.cmd_check([]),1)
+            self.live['model'] = 'gemini-4-hydrogen-high'
+            self.assertEqual(E.cmd_check([]),0)
+
+    def test_band_and_low(self):
+        tiers = E.Tiers(text=Path(E.TIERS_FILE).read_text().replace('hydrogen      high','hydrogen      medium..high'))
+        for effort, expected in [('low','violation'),('medium','ok'),('high','ok'),('xhigh','violation')]:
+            self.assertEqual(E.tier_verdict(tiers,'agy','executor',('hydrogen',effort),[])[0],expected)
+        for brand in ('agy','codex','claude'):
+            self.assertEqual(E.tier_verdict(tiers,brand,'audit',('X','low'),[('Y','high')])[0],'violation')
+
+    def test_conflict_and_bootstrap(self):
+        self.mock('registered_name',lambda p:'vessel-audit')
+        self.mock('agy_title',lambda *a:'vessel-paper-exec')
+        self.w = E.Session(123,'agy','abc')
+        self.assertIn('registered=',self.w.seat_conflict)
+        self.assertFalse(self.allowed())
+        self.w.seat_conflict = ''
+        self.w.seat = None
+        self.assertFalse(self.allowed())
+        self.assertTrue(self.allowed('Target Seat: prep'))
+        self.w.seat = None
+        self.assertFalse(self.allowed('Target Seat: prep',[(1,'',806294,123,'order','')]))
+        e = E.prepare_dispatch(self.manager,self.w,'Target Executor: prep','codex_first_input')
+        E.record_event(e,'queued')
+        self.assertEqual(E.previous_assignment(123,'abc',E.read_log()),'executor')
+        self.assertIsNone(E.previous_assignment(123,'other',E.read_log()))
+
+    def test_fresh_and_explicit_dual(self):
+        (self.root/'history.jsonl').write_text(json.dumps(dict(display='/model hydrogen',timestamp=100,conversationId='abc')))
+        self.assertFalse(self.allowed())
+        self.assertEqual(self.w.tier_source,'stale_pending_switch')
+        self.live['ts'] = 101
+        self.assertTrue(self.allowed())
+        f = self.root/'brain/abc/.system_generated/logs/transcript_full.jsonl'
+        f.parent.mkdir(parents=True)
+        f.write_text(json.dumps(dict(type='PLANNER_RESPONSE',created_at=102,planner_model='neon',executor_model='hydrogen')))
+        self.assertFalse(self.allowed())
+        f.write_text(f.read_text()+'\n'+json.dumps(dict(type='PLANNER_RESPONSE',created_at=103,model='hydrogen-high')))
+        self.assertTrue(self.allowed())
+
+    def test_explicit_sandbox_and_default(self):
+        self.mock('proc_cmdline',lambda p:['agy'])
+        self.assertFalse(self.allowed())
+        self.assertTrue(self.allowed('restricted mode authorized'))
+        self.mock('proc_cmdline',lambda p:['agy','--permission-mode','default'])
+        self.assertTrue(self.allowed())
+        self.assertFalse(E._mode('codex',['codex','--sandbox','read-only'],[],'')[1])
+        self.assertTrue(E._mode('codex',['codex'],[('never','danger-full-access'),('on-request','workspace-write')],'')[1])
+
+    def test_inherit(self):
+        for model in ('Orchestrator (Neon)','carbon-high','hydrogen-high'):
+            for choice in (None,'inherit','','flash','flash_lite','pro'):
+                reason = E.decide_agy_tool('executor',False,'a','invoke_subagent',{'Model':choice},model)
+                self.assertEqual(bool(reason),model!='hydrogen-high' and choice in (None,'inherit',''))
+
+
+class Stop(Fixture):
+    def dump(self, *rows):
+        path = self.root / TARGET
+        path.write_text("".join(json.dumps(row)+"\n" for row in rows))
+        return str(path)
+
+    def test_idle_and_bounded(self):
+        with patch.object(E, 'gate', return_value=(True, '')):
+            E.record_event(self.event(), 'queued')
+            world = {5619:self.worker, 806294:self.manager}
+            def stop(text=''):
+                return E.stop_reason(self.manager, world, E.read_log(), turn_text=text)
+            self.worker.state = 'idle'
+            E.record_event(self.event('[STILL RUNNING] compute', True), 'queued')
+            self.assertIsNone(stop())
+            E.record_event(self.event('[DONE]', True), 'queued')
+            for state in ('working', '', 'thinking', 'shell'):
+                self.worker.state = state
+                self.assertIsNone(stop())
+            self.worker.state = 'idle'
+            self.worker.seat = 'manager'
+            self.assertIsNone(stop())
+            self.worker.seat = 'executor'
+            self.assertIn('P27', stop('5619 waiting for another worker'))
+            self.assertIsNone(stop())
+            for reason in ('awaiting user gate', 'quota/hardware saturated', 'zero unblocked non-conflicting tasks',
+                           'has no independent work'):
+                E.record_event(self.event('completed again', True), 'queued')
+                self.assertIsNone(stop('IDLE-REASON [codex:5619]: '+reason))
+                self.assertIn(reason, (self.root/'decisions.log').read_text())
+                self.assertIsNone(stop())
+            E.record_event(self.event('final', True), 'queued')
+            self.assertIn('P27',stop())
+            E.record_event(self.event('next'), 'queued')
+            self.assertIsNone(stop())
+
+    def test_codex_activity(self):
+        def row(typ, **kw):
+            return dict(timestamp=time.time(), payload=dict(type=typ, **kw))
+        done = row('task_complete')
+        self.dump(done)
+        self.assertEqual(E.Session(5619).state,'idle')
+        for call in ('custom_tool_call','function_call','CommandExecution','task_started'):
+            self.dump(done,row(call,call_id='c'))
+            self.assertEqual(E.Session(5619).state,'working')
+        self.dump(done,row('function_call'),row('turn_aborted'))
+        self.assertEqual(E.Session(5619).state,'idle')
+        E.heartbeat('codex',5619,{'thread':TARGET,'event':'PreToolUse'})
+        self.assertEqual(E.Session(5619).state,'working')
+        for call in ('custom_tool_call','function_call'):
+            timer = row(call,name='sleep',call_id='s',arguments='{"duration_ms": 60000}')
+            self.dump(timer)
+            self.assertTrue(E._turn_rows_codex(TARGET)[1])
+            self.dump(timer,row(call+'_output',call_id='s',output='returned'))
+            self.assertFalse(E._turn_rows_codex(TARGET)[1])
+        self.dump(row('function_call', name='exec_command',call_id='bg'),
+                  row('function_call_output',call_id='bg',output='Process running with session ID 45'))
+        self.assertTrue(E._turn_rows_codex(TARGET)[1])
+
+    def test_agy_deadlines(self):
+        def schedule(age):
+            return dict(type='PLANNER_RESPONSE',timestamp=time.time()-age,
+                        tool_calls=[dict(name='schedule',id='a',args=dict(DurationSeconds=45))])
+        self.assertTrue(E._turn_rows_agy(self.dump(schedule(0)))[1])
+        self.assertFalse(E._turn_rows_agy(self.dump(schedule(60)))[1])
+        running = dict(type='GENERIC',name='run_command',status='RUNNING',id='a')
+        self.assertTrue(E._turn_rows_agy(self.dump(running))[1])
+        for state in ('FAILED','EXITED','CANCELLED'):
+            self.assertFalse(E._turn_rows_agy(self.dump(running,dict(running,status=state)))[1])
+
+    def test_claude_cancel(self):
+        def tool(name, **params):
+            call = dict(name=name,type='tool_use',input=params,id='c')
+            return dict(type='assistant',timestamp=time.time(),message=dict(content=[call]))
+        wake = tool('ScheduleWakeup',seconds=60)
+        for active in (wake,tool('CronCreate'),tool('Monitor'),tool('Bash',run_in_background=True)):
+            self.assertTrue(E._turn_rows_claude(self.dump(active))[1])
+            error = dict(type='user',message=dict(content=[dict(type='tool_result',tool_use_id='c',is_error=True)]))
+            self.assertFalse(E._turn_rows_claude(self.dump(active,error))[1])
+        self.assertFalse(E._turn_rows_claude(self.dump(wake,tool('ScheduleWakeup',stop=True)))[1])
+        for brand in ('agy','claude','codex'):
+            self.assertTrue(E.phantom_timer_reason(brand,self.worker,'Waiting for the remote job.',False))
+            self.assertIsNone(E.phantom_timer_reason(brand,self.worker,'Waiting for user approval.',False))
+
+
+if __name__ == '__main__':
+    unittest.main(verbosity=2)

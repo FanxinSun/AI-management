@@ -5,6 +5,7 @@ import argparse
 import datetime
 import fcntl
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -119,15 +120,59 @@ def queued_payload(home, message_id, thread_id):
     if row is None:
         return None  # It may already have been consumed; this is not proof of reading.
     if row['thread_id'] != thread_id:
-        raise SendError('Durable queue entry belongs to a different recipient.', state='unconfirmed')
+        raise SendError('Durable queue entry belongs to a different recipient.', state='unconfirmed', may_have_queued=True)
     return json.loads(row['payload_json'])
 
 
 def payload_text(payload):
     content = payload.get('UserInput', {}).get('content', [])
     if len(content) != 1 or content[0].get('type') != 'text':
-        raise SendError('Durable message content is not the expected text input.', state='unconfirmed')
+        raise SendError('Durable message content is not the expected text input.', state='unconfirmed', may_have_queued=True)
     return content[0]['text']
+
+
+def seat_engine():
+    for path in (HELPER_DIR.parents[2] / 'general/tools/seat-lock/seat_lock.py',
+                 (Path.home() / '.local/bin/seat-lock').resolve(),
+                 Path.home() / 'AI-management/general/tools/seat-lock/seat_lock.py'):
+        if path.is_file():
+            spec = importlib.util.spec_from_file_location('dispatch_policy', path)
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            return module
+    raise SendError('Seat-lock engine unavailable.', state='blocked', may_have_queued=False)
+
+
+def dispatch(home, thread, message, availability, transport, attempt):
+    engine = seat_engine()
+    sender_pid = engine.agent_ancestor()
+    pid = (thread.get('writer_identity') or {}).get('pid') or engine.codex_pid_for(thread['id'])
+    if pid and engine._daemon(pid):
+        pid = engine.codex_pid_for(thread['id'])
+    target = engine.Session(pid, 'codex', thread['id'])
+    if not target.title and thread.get('name'):
+        target.title = target.name = thread['name']
+        target.seat, target.hybrid, target.seat_source = engine.resolve_seat(target.title, target.reg)
+    key = hashlib.sha256(json.dumps([str(home), thread['id'], message], ensure_ascii=False).encode()).hexdigest()
+    event = engine.prepare_dispatch(engine.Session(sender_pid), target, message, transport, key)
+    if event['gate']['decision'] == 'blocked':
+        engine.record_event(event, 'blocked')
+        raise SendError(event['reason'], state='blocked', may_have_queued=False)
+    try:
+        result = attempt()
+    except SendError as exc:
+        engine.record_event(event, 'uncertain' if exc.details.get('may_have_queued') else 'failed',
+                            queue_message_id=exc.details.get('queue_message_id'))
+        raise
+    except (OSError, status.StatusError, sqlite3.Error, subprocess.SubprocessError):
+        engine.record_event(event, 'failed')
+        raise
+    try:
+        engine.record_event(event, 'queued', queue_message_id=result['queue_message_id'])
+    except OSError as exc:
+        # Never discard a verified queue acknowledgment or permit a duplicate.
+        result['ledger_error'] = str(exc)
+    return result
 
 
 def send(home, thread, message, availability, *, runner=subprocess.run,
@@ -140,10 +185,15 @@ def send(home, thread, message, availability, *, runner=subprocess.run,
             raise
         except (status.StatusError, OSError, sqlite3.Error, subprocess.SubprocessError) as exc:
             raise SendError(str(exc), state='held', may_have_queued=False) from exc
+    return dispatch(home, thread, message, availability, 'codex_queue',
+                    lambda: _queue(home, thread, message, availability, runner, verify))
+
+
+def _queue(home, thread, message, availability, runner, verify):
     try:
         result = runner([CODEX, 'queue', '--thread', thread['id'], '--message', message],
                         capture_output=True, text=True, timeout=12,
-                        env=dict(os.environ, CODEX_HOME=str(home)))
+                        env=dict(os.environ, CODEX_HOME=str(home), AI_MGMT_CODEX_SEND_HELPER="1"))
     except subprocess.TimeoutExpired as exc:
         raise SendError('Queue command timed out. Outcome is unknown; do not blindly retry.',
                         state='unconfirmed', may_have_queued=True) from exc
@@ -195,6 +245,11 @@ def bridge_first_input(home, thread, message, availability, *, writer_query=None
     watcher consumes it. Never invent a thread row, rollout or conversation.
     Schema/version checks deliberately fail closed after incompatible updates.
     """
+    return dispatch(home, thread, message, availability, 'codex_first_input',
+                    lambda: _first_input(home, thread, message, availability, writer_query, owner_query, version_query))
+
+
+def _first_input(home, thread, message, availability, writer_query, owner_query, version_query):
     writer_query = writer_query or status.writer_snapshot
     owner_query = owner_query or status.visible_initial_owner
     if (availability.get('thread_id') != thread['id']

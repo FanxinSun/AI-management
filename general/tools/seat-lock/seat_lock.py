@@ -33,6 +33,8 @@ The off switch AI_MGMT_SEAT_LOCK_OFF=1 is the user's; an agent never sets it.
 Standard library only. Run it as: /usr/bin/python3 -I -B seat_lock.py ...
 """
 
+import datetime
+import fcntl
 import glob
 import hashlib
 import json
@@ -440,7 +442,13 @@ def _only_light(command):
     return bool(names) and all(n in _LIGHT or n in _LIGHT_HELPERS for n in names)
 
 
-def decide_agy_tool(seat, hybrid, name, tool, args):
+def decide_agy_tool(seat, hybrid, name, tool, args, model=None, tiers=None):
+    if tool == "invoke_subagent" and model:
+        tiers = tiers or Tiers()
+        parent = tiers.parse("agy", model)[0]
+        choice = str((args or {}).get("Model") or "").strip().lower() if isinstance(args, dict) else ""
+        if parent in tiers.reserved.get("agy", ()) and choice in ("", "inherit"):
+            return "Reserved parent model: select flash_lite, flash or pro explicitly, or launch a pinned terminal executor."
     if seat != "manager":
         return None
     args = args if isinstance(args, dict) else {}
@@ -507,6 +515,14 @@ def decide_codex_tool(seat, hybrid, name, tool, tool_input):
     if "apply_patch" in tool or "write" in tool or "edit" in tool:
         return None
     for command in codex_commands(tool_input):
+        if os.environ.get("AI_MGMT_CODEX_SEND_HELPER") != "1":
+            try:
+                for words, _, _ in simple_commands(command):
+                    for binary, args in _unwrap(words):
+                        if binary in ("codex", "codex-cli") and args[:1] == ["queue"] and args[1:2] not in (["--help"], ["-h"]):
+                            return "Use codex-session-send or send_to_tty.sh for receipt-aware dispatch instead of raw codex queue."
+            except Parse:
+                pass
         deny = decide_command(seat, hybrid, name, command)
         if deny:
             return deny
@@ -539,6 +555,9 @@ class Tiers:
                 self.effort.setdefault(brand, {})[name] = int(value)
             elif kind == "normal":
                 self.normal[brand] = (name, value)
+                if ".." in value and not re.fullmatch("[a-z]+[.][.][a-z]+", value):
+                    raise ValueError("invalid normal effort band")
+
             elif kind == "reserved":
                 self.reserved.setdefault(brand, set()).add(name)
             else:
@@ -549,9 +568,9 @@ class Tiers:
         words = re.findall(r"[a-z]+", (model_text or "").lower())
         families = self.model.get(brand, {})
         efforts = self.effort.get(brand, {})
-        family = next((w for w in words if w in families), None)
+        family = next((w for w in words if w in self.reserved.get(brand, ())), None)
         if family is None:
-            family = next((w for w in words if w in self.reserved.get(brand, ())), None)
+            family = next((w for w in words if w in families), None)
         if family is None and model_text:
             family = re.sub(r"[-_ ]?\(?\b(?:%s)\)?$" % "|".join(sorted(efforts, key=len, reverse=True) or ["-"]), "",
                             str(model_text).strip().lower()) or None
@@ -587,8 +606,25 @@ def fmt_tier(tier):
 def tier_verdict(tiers, brand, seat, tier, normals):
     """(status, text). status: ok | violation | unknown | no-reference | n/a.
     An audit is strictly above every normal executor's tier; a runner strictly below."""
-    if seat not in ("audit", "runner"):
+    if seat not in EXECUTOR_SEATS:
         return "n/a", ""
+    if tier and tier[0] in tiers.reserved.get(brand, ()):
+        return "violation", "%s is reserved for managers" % tier[0]
+    if seat == "audit" and tier and tiers.effort.get(brand, {}).get(tier[1]) == 1:
+        return "violation", "low audit effort is prohibited"
+    if seat == "executor":
+        ref = tiers.normal.get(brand)
+        if not ref:
+            return "no-reference", "no defined normal ceiling for " + brand
+        ceiling = (ref[0], ref[1].split("..")[-1])
+        cmp = tiers.compare(brand, tier or (None, None), ceiling)
+        if cmp is None:
+            return "unknown", "cannot verify the normal ceiling"
+        if cmp > 0:
+            return "violation", "%s exceeds %s" % (fmt_tier(tier), fmt_tier(ceiling))
+        if ".." in ref[1] and tiers.compare(brand, tier, (ref[0], ref[1].split("..")[0])) == -1:
+            return "violation", "outside the normal band " + fmt_tier(ref)
+        return "ok", "within the normal ceiling " + fmt_tier(ceiling)
     if not tier or not tier[0]:
         return "unknown", "its model is not known"
     if not normals:
@@ -597,6 +633,8 @@ def tier_verdict(tiers, brand, seat, tier, normals):
     word = "above" if seat == "audit" else "below"
     unknown = False
     for normal in normals:
+        if ".." in (normal[1] or ""):
+            normal = (normal[0], normal[1].split("..")[-1 if seat == "audit" else 0])
         c = tiers.compare(brand, tier, normal)
         if c is None:
             unknown = True
@@ -624,24 +662,159 @@ def recent(rows, now=None, hours=RECENT_HOURS):
     return [r for r in rows if r[1] >= floor]
 
 
+def digest(text):
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def classify_message(sender, target, text, raw=False, reply=False):
+    if raw:
+        return "control"
+    if re.match(r"^\s*\[(NOTICE|NO-REPLY)\]", text, re.I):
+        return "notice"
+    if sender.seat == "manager":
+        return "notice" if target.seat == "manager" else "order"
+    if reply or target.seat == "manager" or re.match(r"^\s*\[(DONE|BLOCKED|FEEDBACK|STILL RUNNING)\]", text, re.I):
+        return "reply"
+    return "notice"
+
+
+def identity(session):
+    return dict(brand=session.kind, pid=session.pid, lstart=proc_stat(session.pid)[1] if session.pid else "",
+                thread_or_conv=session.conv, name=session.name, seat=session.seat)
+
+
+def dispatch_text(text):
+    pieces = [text]
+    for path in re.findall(r"(?:/|~/)[^\s\x60'\"]*handover[^\s\x60'\"]*\.md", text, re.I):
+        try:
+            with open(os.path.expanduser(path), encoding="utf-8") as f:
+                pieces.append(f.read(262144))
+        except (OSError, UnicodeError):
+            continue
+    return "\n".join(pieces)
+
+
+def assigned_seat(text):
+    for match in re.finditer(r"(?im)(?:--register\s+|/rename\s+|target\s+(seat|executor|runner|audit)\s*[*]*:)\s*([^\n;]+)", text):
+        seat = seat_of_name(match[2])[0]
+        if seat in EXECUTOR_SEATS:
+            return seat
+        if match[1] and match[1].lower() in EXECUTOR_SEATS:
+            return match[1].lower()
+    return None
+
+
+def previous_assignment(pid, conv, rows):
+    for row in reversed(rows):
+        if row[3] != pid or row[4] != "order" or len(row) < 7:
+            continue
+        ev = row[6]
+        if (ev.get("sender", {}).get("seat") == "manager" and ev.get("seat_assignment") in EXECUTOR_SEATS
+                and ev["recipient"].get("thread_or_conv") == conv):
+            return ev["seat_assignment"]
+    return None
+
+
+def prepare_dispatch(sender, target, text, transport, key="", raw=False, reply=False):
+    kind = classify_message(sender, target, text, raw, reply)
+    override = os.environ.get("BRIDGE_FORCE_DISPATCH") == "1"
+    event = dict(transport=transport, sender=dict(identity(sender), verified=bool(sender.pid and sender.kind)),
+                 recipient=identity(target), classification=kind, msg_preview=text[:120],
+                 message_sha256=digest(text.strip()), dedup_key=key or os.urandom(16).hex(),
+                 gate=dict(decision="exempt", override=override))
+    if (not sender.pid and os.environ.get("CODEX_THREAD_ID") and not raw and kind != "reply"
+            and not re.match(r"^\s*\[(NOTICE|NO-REPLY)\]", text, re.I)):
+        event["gate"]["decision"] = "blocked"
+        event["reason"] = "Unverified Codex sender. No unique live terminal owns this thread."
+        return event
+    if kind == "order":
+        brief = dispatch_text(text)
+        assignment = assigned_seat(brief)
+        if not target.seat and assignment:
+            event["seat_assignment"] = assignment
+        event["gate"]["decision"] = "override" if override else "allow"
+        if not override:
+            allowed, reason = gate(sender.pid, target.pid, parties=(sender, target), message=text)
+            if allowed:
+                lint = os.path.join(REPO, "general", "tools", "handover-lint", "check_spec.py")
+                result = subprocess.run([sys.executable, "-I", "-B", lint, "--gate-message", text],
+                                        text=True, capture_output=True)
+                if result.returncode:
+                    allowed, reason = False, result.stderr or result.stdout or "handover check failed"
+            if not allowed:
+                event["gate"]["decision"] = "blocked"
+                event["reason"] = reason
+            elif reason:
+                print(reason, file=sys.stderr)
+    return event
+
+
+def record_event(event, lifecycle, **extra):
+    now = time.time()
+    row = dict(event, ts=time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(now)), ts_epoch=now,
+               lifecycle=lifecycle, **extra)
+    if "reason" in row:
+        row["reason"] = row["reason"][:300]
+    home = os.environ.get("AGY_BRIDGE_HOME") or BRIDGE_HOME
+    os.makedirs(home, exist_ok=True)
+    with open(os.path.join(home, "events.jsonl"), "a", encoding="utf-8", opener=lambda p, f: os.open(p, f, 0o600)) as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        f.write(json.dumps(row, ensure_ascii=False) + "\n")
+        f.flush()
+
+
+def terminal_dispatch(args):
+    sender, target, raw, reply, dry = args
+    event = prepare_dispatch(Session(int(sender)), Session(int(target)), sys.stdin.read(),
+                             "terminal_bridge", raw=bool(raw), reply=reply == "reply")
+    if event["gate"]["decision"] == "blocked":
+        if not dry:
+            record_event(event, "blocked")
+        print(event["reason"], file=sys.stderr)
+        return 2
+    print(event["classification"], json.dumps(event))
+    return 0
+
+
 def read_log(path=None):
-    """[(index, time, from_pid, to_pid, kind, text)] from the tail of send.log; kind: order | raw | read | failed."""
     path = path or os.path.join(BRIDGE_HOME, "send.log")
-    try:
-        size = os.path.getsize(path)
-        with open(path, "rb") as f:
-            if size > LOG_TAIL_BYTES:
-                f.seek(size - LOG_TAIL_BYTES)
-                f.readline()
-            data = f.read().decode("utf-8", "replace")
-    except OSError:
-        return []
-    return parse_log(data)
+    events = os.path.join(os.path.dirname(path), "events.jsonl")
+    return parse_log("\n".join(_tail_lines(path, LOG_TAIL_BYTES)), _tail_lines(events, LOG_TAIL_BYTES))
 
 
-def parse_log(data):
+def parse_log(data, events=()):
+    """First six fields retain the legacy tuple contract. Field 7 carries receipt metadata."""
+    if isinstance(events, str):
+        events = events.split("\n")
+    seen, terminal, merged = set(), set(), []
+    for ev in _json_rows(events):
+        try:
+            if ev.get("terminal_hash"):
+                terminal.add(ev["terminal_hash"])
+            if ev.get("lifecycle") not in ("queued", "delivered", "completed", "acknowledged"):
+                continue
+            a, b = ev["sender"], ev["recipient"]
+            if not b["pid"] and b.get("brand") == "codex" and b.get("thread_or_conv"):
+                # A pending offline queue receipt becomes addressable when that exact thread resumes.
+                b["pid"] = codex_pid_for(b["thread_or_conv"])
+            if not a["verified"] or not a["pid"] or not b["pid"]:
+                continue
+            if any(p.get("lstart") and proc_stat(int(p["pid"]))[1] != p["lstart"] for p in (a, b)):
+                continue
+            keys = {ev["dedup_key"], ev.get("queue_message_id")} - {None, ""}
+            if keys & seen:
+                continue
+            seen.update(keys)
+            kind = ev["classification"]
+            if kind == "reply" and re.match(r"^\s*(?:\[[^]]*\b(?:STILL RUNNING|PROGRESS)\]|still running\b)", ev["msg_preview"], re.I):
+                kind = "progress"
+            merged.append((float(ev["ts_epoch"]), ev["ts"], int(a["pid"]), int(b["pid"]), kind, ev["msg_preview"], ev))
+        except (KeyError, TypeError, ValueError):
+            continue
     rows = []
     for i, line in enumerate(data.split("\n")):
+        if digest(line) in terminal:
+            continue
         m = _LOG_RE.match(line)
         if not m:
             continue
@@ -654,8 +827,15 @@ def parse_log(data):
             kind = "order" if (msg or "").startswith("[from ") else "raw"
         else:
             kind = "failed"
-        rows.append((i, when, int(spid), int(tpid), kind, (msg or "")[:120]))
-    return rows
+        if kind == "order" and re.match(r"^\[from [^]]+\]\s*\[(NOTICE|NO-REPLY)\]", msg, re.I):
+            kind = "notice"
+        if kind == "order" and re.match(r"^\[from [^]]+\]\s*(?:\[(?:STILL RUNNING|PROGRESS)\]|still running\b)", msg, re.I):
+            kind = "progress"
+        if result.startswith("sent (unsubmitted"):
+            kind = "failed"
+        merged.append((_epoch(when), when, int(spid), int(tpid), kind, (msg or "")[:120],
+                       {"dedup_key": digest(line), "legacy": True}))
+    return [(i, *row[1:]) for i, row in enumerate(sorted(merged, key=lambda r: r[0]))]
 
 
 def last_between(rows, a, b, kinds):
@@ -673,7 +853,7 @@ def owed_reports(rows, me, is_live_manager):
         if sender == me or not is_live_manager(sender):
             continue
         order = last_between(rows, sender, me, ("order",))
-        back = last_between(rows, me, sender, ("order", "raw"))
+        back = last_between(rows, me, sender, ("order", "reply", "progress"))
         if order and (back is None or back[0] < order[0]):
             out.append((sender, order))
     return out
@@ -688,9 +868,15 @@ def unassigned(rows, manager, members):
     """[(pid, report_row)]: members whose latest word to the manager is newer than its latest order to them."""
     out = []
     for pid in members:
-        report = last_between(rows, pid, manager, ("order", "raw"))
+        report = last_between(rows, pid, manager, ("order", "reply", "completed", "progress"))
+        if not report or report[4] == "progress":
+            continue
+        # Legacy bridge records had no reply flag. Require explicit completion text.
+        if report[4] == "order" and not (report[6].get("legacy") and re.search(
+                r"(?i)\b(done|completed|finished|reported|blocked|failed)\b", report[5])):
+            continue
         order = last_between(rows, manager, pid, ("order",))
-        if report and (order is None or order[0] < report[0]):
+        if report and order and order[0] < report[0]:
             out.append((pid, report))
     return out
 
@@ -756,20 +942,100 @@ def kind_of(pid):
     return AGENT_COMMS.get(proc_comm(pid), "")
 
 
+def _epoch(value):
+    try:
+        t = float(value)
+        return t / 1000 if t > 1e12 else t
+    except (TypeError, ValueError):
+        try:
+            return datetime.datetime.fromisoformat(str(value).replace("Z", "+00:00")).timestamp()
+        except (ValueError, OverflowError):
+            return 0
+
+
+def _json_rows(lines):
+    for line in lines:
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(row, dict):
+            yield row
+
+
+def _executing(path, chain):
+    """Only unanswered calls in the active turn, exact shell command or process identity."""
+    active = {}
+    for row in _json_rows(_tail_lines(path)):
+        p = row.get("payload")
+        if not isinstance(p, dict):
+            continue
+        typ = p.get("type")
+        cid = p.get("call_id") or p.get("id")
+        if typ in ("task_started", "task_complete", "turn_aborted"):
+            active.clear()
+        elif typ in ("custom_tool_call_output", "function_call_output", "exec_command_end", "item_completed"):
+            active.pop(cid, None)
+        elif typ in ("custom_tool_call", "function_call") and p.get("name") in ("exec", "exec_command", "shell"):
+            arg = p.get("input", p.get("arguments"))
+            if isinstance(arg, str):
+                try:
+                    arg = json.loads(arg)
+                except ValueError:
+                    pass
+            active[cid] = bool(chain.values() and set(codex_commands(arg)).intersection(chain.values()))
+        elif typ in ("exec_command_begin", "CommandExecution") or (p.get("item") or {}).get("type") == "CommandExecution":
+            item = p.get("item") or p
+            key = item.get("id", cid)
+            active[key] = (typ != "item_completed" and str(item.get("process_id")) in chain)
+    return any(active.values())
+
+
+def _daemon(pid):
+    args = proc_cmdline(pid)
+    return "app-server" in args or any(os.path.basename(a) == "codex-code-mode-host" for a in args[:2])
+
+
+def _proc_thread(pid):
+    try:
+        with open("/proc/%d/environ" % pid, "rb") as f:
+            for field in f.read().split(b"\0"):
+                if field.startswith(b"CODEX_THREAD_ID="):
+                    return field.partition(b"=")[2].decode("ascii", "replace").lower()
+    except OSError:
+        pass
+    return ""
+
+
 def agent_ancestor(kinds=None, start=None):
-    """The nearest ancestor process that is an agent session (with a terminal first), or 0."""
+    """Return the unique owning TUI. A shared daemon's parent is never caller evidence."""
     pid = start or os.getppid()
-    fallback = 0
-    for _ in range(16):
+    thread = os.environ.get("CODEX_THREAD_ID", "").lower()
+    chain = {}
+    for _ in range(32):
         if pid <= 1:
             break
         kind = kind_of(pid)
+        if kind == "codex" and (not proc_tty(pid) or _daemon(pid)) or proc_comm(pid).startswith("codex-code-mode"):
+            if kinds and "codex" not in kinds:
+                return 0
+            if thread:
+                return codex_pid_for(thread)
+            candidates = set()
+            for tui, brand in all_agents():
+                if brand != "codex":
+                    continue
+                tid = codex_thread(tui)
+                if tid and any(_executing(p, chain) for p in rollout_paths(tid)[:1]):
+                    candidates.add(tui)
+            return next(iter(candidates)) if len(candidates) == 1 else 0
         if kind and (kinds is None or kind in kinds):
-            if kind != "codex" or proc_tty(pid):
-                return pid
-            fallback = fallback or pid
+            return pid
+        thread = thread or _proc_thread(pid)
+        args = proc_cmdline(pid)
+        chain[str(pid)] = next((args[i+1] for i, a in enumerate(args[:-1]) if a in ("-c", "-lc")), "")
         pid = proc_stat(pid)[0]
-    return fallback
+    return 0
 
 
 def all_agents():
@@ -878,25 +1144,6 @@ def claude_title(rec):
     return ""
 
 
-def claude_tier_raw(rec):
-    """(model, effort, source) from the last main-thread reply in the session's transcript."""
-    sid = (rec or {}).get("sessionId")
-    if not sid:
-        return "", "", ""
-    for path in glob.glob(os.path.join(CLAUDE_HOME, "projects", "*", sid + ".jsonl")):
-        for line in reversed(_tail_lines(path)):
-            if '"assistant"' not in line:
-                continue
-            try:
-                row = json.loads(line)
-            except ValueError:
-                continue
-            model = (row.get("message") or {}).get("model") or ""
-            if row.get("type") == "assistant" and not row.get("isSidechain") and model and not model.startswith("<"):
-                return model, str(row.get("effort") or row.get("perTurnEffort") or ""), "its transcript's last reply"
-    return "", "", ""
-
-
 # ---- agy ----
 
 _UUID = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
@@ -954,37 +1201,66 @@ def agy_title(pid, conv=None):
     return live if live and live in typed else ""
 
 
-def agy_tier_raw(pid, conv=None):
-    live = agy_live(pid)
-    if live.get("model"):
-        return str(live["model"]), str(live.get("effort") or ""), "its status line, %d s ago" % max(0, time.time() - float(live.get("ts") or 0))
-    conv = conv or agy_conv(pid)
-    if conv:
-        path = os.path.join(AGY_HOME, "brain", conv, ".system_generated", "logs", "transcript_full.jsonl")
-        for line in reversed(_tail_lines(path)):
-            if '"model"' not in line:
-                continue
-            try:
-                row = json.loads(line)
-            except ValueError:
-                continue
-            if isinstance(row.get("model"), str) and row["model"]:
-                return row["model"], "", "its transcript's last reply"
-    cl = proc_cmdline(pid)
-    for i, a in enumerate(cl[:-1]):
-        if a == "--model":
-            return cl[i + 1], "", "its command line"
-    return "", "", ""
-
-
 # ---- Codex ----
 
-def codex_thread(pid):
+def rollout_paths(thread):
+    if not re.fullmatch(_UUID, thread or "", re.I):
+        return []
+    return sorted(glob.glob(os.path.join(CODEX_HOME, "sessions", "*", "*", "*",
+                                         "rollout-*-%s.jsonl" % thread)), reverse=True)
+
+
+def _writer_threads(pid):
+    threads = set()
     for target in _fd_targets(pid):
         m = re.search(r"(?:rollout-[^/]*-(%s)\.jsonl|thread-writer-locks/(%s)\.lock)$" % (_UUID, _UUID), target, re.I)
         if m:
-            return (m.group(1) or m.group(2)).lower()
-    return ""
+            threads.add((m.group(1) or m.group(2)).lower())
+    return threads
+
+
+def _daemon_threads():
+    info = _read_json(os.path.join(CODEX_HOME, "app-server-daemon", "app-server.pid")) or {}
+    pid = info.get("pid")
+    return _writer_threads(pid) if isinstance(pid, int) and _daemon(pid) else set()
+
+
+def _received_threads(pid, threads):
+    # Newer app-servers own *all* FDs. Match a unique timestamped bridge delivery
+    # to an actual user-input record, never an echo in assistant/tool output.
+    rows = parse_log("\n".join(_tail_lines(os.path.join(BRIDGE_HOME, "send.log"), 500000)))
+    start = proc_stat(pid)[1]
+    earliest = 0
+    if LINUX and start.startswith("t") and start[1:].isdigit():
+        earliest = time.time() - time.clock_gettime(time.CLOCK_BOOTTIME) + int(start[1:])/os.sysconf("SC_CLK_TCK") - 1
+    received = [(r[5], _epoch(r[1])) for r in rows if r[3] == pid and r[4] == "order"
+                and len(r[5]) >= 48 and _epoch(r[1]) >= earliest]
+    if not received:
+        return set()
+    matches = set()
+    for tid in threads:
+        for path in rollout_paths(tid)[:1]:
+            for row in _json_rows(_tail_lines(path, 2000000)):
+                p = row.get("payload") or {}
+                if isinstance(p, dict) and (p.get("type") == "user_message" or p.get("role") == "user"):
+                    text = p.get("message") or "\n".join(c.get("text", "") for c in p.get("content", []) if isinstance(c, dict))
+                    if any(text.startswith(msg) and
+                           abs(_epoch(row.get("timestamp"))-ts) < 12 for msg, ts in received[-8:]):
+                        matches.add(tid)
+    return matches
+
+
+def codex_thread(pid):
+    if not pid or _daemon(pid):
+        return ""
+    threads = _writer_threads(pid)
+    if not threads:
+        live = _daemon_threads()
+        args = proc_cmdline(pid)
+        threads = {a for a in args if a in live} if "resume" in args else set()
+        if not threads and live:
+            threads = _received_threads(pid, live)
+    return next(iter(threads)) if len(threads) == 1 else ""
 
 
 def codex_title(thread):
@@ -1007,32 +1283,159 @@ def codex_title(thread):
     return title
 
 
+def _flag(argv, *flags):
+    for i, arg in reversed(list(enumerate(argv))):
+        key, sep, val = arg.partition("=")
+        if key in flags:
+            return val if sep else (argv[i+1] if i+1 < len(argv) else "")
+    return ""
+
+
+def _mode(brand, argv, history, permission):
+    if brand == "codex":
+        if any(a in argv for a in ("--yolo", "--dangerously-bypass-approvals-and-sandbox")):
+            return "never/danger-full-access", False
+        ask = _flag(argv, "-a", "--ask-for-approval")
+        sandbox = _flag(argv, "-s", "--sandbox")
+        if "--full-auto" in argv:
+            ask, sandbox = ask or "on-request", sandbox or "workspace-write"
+        current = history[-1] if history else ("", "")
+        pair = (ask or current[0], sandbox or current[1])
+        explicit = bool(ask or sandbox or "--full-auto" in argv)
+        if not any(pair):
+            return ("default-interactive" if argv else "unknown"), bool(argv)
+        return "/".join(x or "?" for x in pair), (not explicit and pair[0] in ("on-request","untrusted")
+                and pair[1] in ("workspace-write","read-only",""))
+    flag = _flag(argv, "--permission-mode")
+    if "--dangerously-skip-permissions" in argv:
+        return "bypassPermissions", False
+    value = flag or permission
+    if not value:
+        return ("default-interactive" if argv else "unknown"), bool(argv)
+    return value, not flag and value.lower() in ("default", "interactive", "on-request")
+
+
+def telemetry(brand, pid, conv, rec=None, rows=None):
+    """Use the latest explicit observation, never alternation or historic planning activity."""
+    argv = proc_cmdline(pid) if pid else []
+    switches = [r[6].get("ts_epoch", _epoch(r[1])) if len(r)>6 else _epoch(r[1])
+                for r in (read_log() if rows is None else rows)
+                if pid and r[3] == pid and r[4] in ("control","raw") and re.match(r"^/model(?:\s|$)", r[5])]
+    model = _flag(argv, "--model", "-m")
+    seen = (0, model, "", "command line" if model else "")
+    permission = (rec or {}).get("permissionMode", "")
+    modes = []
+    paths = []
+    if brand == "agy":
+        live = agy_live(pid)
+        if live.get("model"):
+            seen = (_epoch(live.get("ts")), live["model"], live.get("effort") or "", "status line")
+        if conv:
+            paths = [os.path.join(AGY_HOME,"brain",conv,".system_generated","logs","transcript_full.jsonl")]
+            for row in _json_rows(_tail_lines(os.path.join(AGY_HOME,"history.jsonl"), LOG_TAIL_BYTES)):
+                if row.get("conversationId") == conv and re.match(r"^/model(?:\s|$)", str(row.get("display",""))):
+                    switches.append(_epoch(row.get("timestamp")))
+        settings = _read_json(os.path.join(AGY_HOME,"settings.json")) or {}
+    elif brand == "claude":
+        if conv:
+            paths = glob.glob(os.path.join(CLAUDE_HOME,"projects","*",conv+".jsonl"))
+        settings = _read_json(os.path.join(CLAUDE_HOME,"settings.json")) or {}
+    else:
+        paths = rollout_paths(conv)[:1]
+        settings = {}
+    permission = permission or settings.get("permissionMode") or (settings.get("permissions") or {}).get("defaultMode", "")
+    for path in paths:
+        for row in _json_rows(_tail_lines(path, 3000000)):
+            if row.get("isSidechain"):
+                continue
+            t = _epoch(row.get("timestamp") or row.get("created_at"))
+            p = row.get("payload") if brand == "codex" else row
+            if not isinstance(p, dict):
+                continue
+            typ = p.get("type")
+            permission = p.get("permissionMode") or permission
+            if brand == "codex" and (row.get("type") in ("session_meta","turn_context") or typ == "thread_settings_applied"):
+                p = p.get("thread_settings") or p
+                policy = p.get("sandbox_policy")
+                sandbox = policy.get("type") if isinstance(policy, dict) else policy
+                if p.get("approval_policy") or sandbox:
+                    modes.append((p.get("approval_policy") or "", sandbox or ""))
+                if p.get("model"):
+                    seen = (t, p["model"], p.get("effort") or p.get("reasoning_effort") or "", "rollout settings/turn")
+                elif typ == "thread_settings_applied":
+                    switches.append(t)
+            elif brand == "agy" and t >= seen[0]:
+                if typ == "USER_INPUT" and seen[3] == "dual-model turn":
+                    seen = (t, "", "", "awaiting active model")
+                if typ == "PLANNER_RESPONSE":
+                    if p.get("orchestrator") is True or (p.get("planner_model") and p.get("executor_model")):
+                        seen = (t, "orchestrator", "", "dual-model turn")
+                    elif isinstance(p.get("model"), str) and p["model"]:
+                        seen = (t, p["model"], p.get("effort") or "", "transcript reply")
+            elif brand == "claude":
+                msg = p.get("message") or {}
+                if not isinstance(msg, dict):
+                    continue
+                m = msg.get("model")
+                if typ == "assistant" and m and not m.startswith("<"):
+                    seen = (t, m, p.get("effort") or p.get("perTurnEffort") or "", "transcript reply")
+                if typ == "user" and re.match(r"^(?:<command-name>)?/model\b", str(msg.get("content",""))):
+                    switches.append(t)
+    mode, mismatch = _mode(brand, argv, modes, str(permission or ""))
+    if switches and max(switches) >= seen[0]:
+        return ("", "", "stale_pending_switch"), mode, mismatch
+    return seen[1:], mode, mismatch
+
+
+def agy_tier_raw(pid, conv=None):
+    return telemetry("agy", pid, conv or agy_conv(pid))[0]
+
+
 def codex_tier_raw(thread):
-    if not thread:
-        return "", "", ""
-    paths = glob.glob(os.path.join(CODEX_HOME, "sessions", "*", "*", "*", "rollout-*-%s.jsonl" % thread))
-    for path in sorted(paths, reverse=True):
-        for line in reversed(_tail_lines(path)):
-            if "turn_context" not in line and "thread_settings_applied" not in line:
-                continue
-            try:
-                p = json.loads(line).get("payload") or {}
-            except ValueError:
-                continue
-            if p.get("type") == "thread_settings_applied" and isinstance(p.get("thread_settings"), dict):
-                s = p["thread_settings"]
-                if s.get("model"):
-                    return str(s["model"]), str(s.get("reasoning_effort") or ""), "its rollout's last settings"
-            if p.get("model"):
-                return str(p["model"]), str(p.get("effort") or ""), "its rollout's last turn"
-    return "", "", ""
+    return telemetry("codex", 0, thread)[0]
+
+
+def claude_tier_raw(rec):
+    return telemetry("claude", 0, (rec or {}).get("sessionId"), rec)[0]
 
 
 def codex_pid_for(thread):
-    for pid, kind in all_agents():
-        if kind == "codex" and thread and codex_thread(pid) == thread:
-            return pid
-    return 0
+    matches = [p for p, k in all_agents() if k == "codex" and thread and codex_thread(p) == thread]
+    return matches[0] if len(matches) == 1 else 0
+
+
+def codex_state(pid, thread):
+    state, stamp, pending = "", 0, set()
+    for path in rollout_paths(thread)[:1]:
+        for row in _json_rows(_tail_lines(path)):
+            p = row.get("payload")
+            if not isinstance(p, dict):
+                continue
+            typ = p.get("type")
+            item = p.get("item") or {}
+            cid = p.get("call_id") or item.get("id") or p.get("id")
+            if typ in ("task_started", "turn_started", "user_message", "task_complete", "turn_complete",
+                       "turn_aborted", "task_aborted"):
+                state = "working" if typ in ("task_started", "turn_started", "user_message") else "idle"
+                pending.clear()
+            elif typ in ("function_call_output", "custom_tool_call_output", "exec_command_end", "item_completed"):
+                pending.discard(cid)
+                state = "working"
+            elif typ in ("function_call", "custom_tool_call", "exec_command_begin", "CommandExecution") or (
+                    item.get("type") == "CommandExecution"):
+                pending.add(cid)
+                state = "working"
+            else:
+                continue
+            stamp = _epoch(row.get("timestamp"))
+    beat = _read_json(os.path.join(STATE_DIR, "live", "codex-%s.json" % pid)) or {}
+    if (thread and beat.get("pid") == pid and beat.get("thread") == thread and
+            beat.get("start") == proc_stat(pid)[1] and _epoch(beat.get("ts")) >= int(stamp)):
+        if beat.get("event") == "PreToolUse":
+            return "working"
+        if beat.get("event") == "Stop" and not state and time.time()-_epoch(beat.get("ts")) < 60:
+            return "idle"
+    return "working" if pending else state
 
 
 class Session:
@@ -1042,6 +1445,7 @@ class Session:
         self.conv = conv or ""
         if self.kind == "claude":
             rec = claude_record(pid)
+            self.conv = self.conv or (rec or {}).get("sessionId", "")
             self.title = claude_title(rec)
             self.state = str((rec or {}).get("status") or "")
             self._rec = rec
@@ -1052,18 +1456,25 @@ class Session:
         elif self.kind == "codex":
             self.conv = self.conv or codex_thread(pid)
             self.title = codex_title(self.conv)
+            self.state = codex_state(pid, self.conv)
         self.reg = registered_name(pid) if pid else ""
         self.seat, self.hybrid, self.seat_source = resolve_seat(self.title, self.reg)
         self.name = self.title or self.reg or "%s:%s" % (self.kind, pid)
+        self.seat_conflict = ""
+        reg = seat_of_name(self.reg)[0]
+        if self.seat_source == "title" and self.seat in EXECUTOR_SEATS and reg in EXECUTOR_SEATS and self.seat != reg:
+            self.seat_conflict = "title=%r (%s) vs registered=%r (%s)" % (self.title, self.seat, self.reg, reg)
+        if not self.seat and pid:
+            self.seat = previous_assignment(pid, self.conv, read_log())
+            if self.seat:
+                self.seat_source = "bootstrap"
+        self.mode = "unknown"
+        self.mode_mismatch = False
 
-    def load_tier(self, tiers):
-        if self.kind == "claude":
-            self.model, self.effort, self.tier_source = claude_tier_raw(getattr(self, "_rec", None))
-        elif self.kind == "agy":
-            self.model, self.effort, self.tier_source = agy_tier_raw(self.pid, self.conv)
-        elif self.kind == "codex":
-            self.model, self.effort, self.tier_source = codex_tier_raw(self.conv)
-        self.tier = tiers.parse(self.kind, self.model, self.effort) if self.model else (None, None)
+    def load_tier(self, tiers, rows=None):
+        raw, self.mode, self.mode_mismatch = telemetry(self.kind, self.pid, self.conv, getattr(self, "_rec", None), rows)
+        self.model, self.effort, self.tier_source = raw
+        self.tier = tiers.parse(self.kind, self.model, self.effort)
         return self.tier
 
     def label(self):
@@ -1141,12 +1552,21 @@ def when(stamp, now=None):
     return stamp[11:16] if stamp[:10] == today else "%s on %s" % (stamp[11:16], stamp[:10])
 
 
-def from_bridge(text):
+def from_bridge(text, me=None, rows=()):
     """True when a session's last user input is a bridge message ("[from <sender>] ..."), False when it is the
     user's own typing, None when it is not known."""
     if text is None:
         return None
-    return str(text).lstrip().startswith("[from ")
+    if str(text).lstrip().startswith("[from "):
+        return True
+    if me and me.kind == "codex":
+        order = next((r for r in reversed(rows) if r[3] == me.pid and r[4] == "order"), None)
+        if order and len(order) > 6:
+            event = order[6]
+            return (event.get("transport") in ("codex_queue", "codex_first_input")
+                    and event["recipient"].get("thread_or_conv") == getattr(me, "conv", "")
+                    and event.get("message_sha256") == digest(text.strip()))
+    return False
 
 
 _NOT_TYPED = ("<", "# AGENTS.md", "Stop hook feedback", "Caveat:", "[Request interrupted")
@@ -1164,7 +1584,7 @@ _PHANTOM_TIMER_RE = re.compile(
 )
 _PHANTOM_WAIT_IDLE_RE = re.compile(
     r"\b(?:waiting\s+for\s+(?:connection|upload|completion|progress|output|cell|training|runtime|"
-    r"allocation|finish|status)|polling\s+(?:every|for)|watching\s+for)\b",
+    r"allocation|finish|status|(?:the |a )?(?:background |remote )?(?:job|task|run))|polling\s+(?:every|for)|watching\s+for)\b",
     re.IGNORECASE,
 )
 _USER_WAIT_EXEMPT_RE = re.compile(
@@ -1175,123 +1595,140 @@ _USER_WAIT_EXEMPT_RE = re.compile(
 _QUOTED_OR_CODE_RE = re.compile(r"`[^`\n]+`|\"[^\"\n]+\"|“[^”\n]+”|(?<!\w)'[^'\n]+'(?!\w)")
 
 
+class Wakeups:
+    """Track only this turn. Match later failure, cancellation or exit to the originating call/job."""
+    def __init__(self):
+        self.active = {}
+        self.alias = {}
+
+    def update(self, call, stamp=0, result=False):
+        if not isinstance(call, dict):
+            return
+        args = call.get("args") or call.get("input") or call.get("arguments") or {}
+        if isinstance(args, str):
+            try:
+                args = json.loads(args)
+            except ValueError:
+                args = {}
+        if not isinstance(args, dict):
+            args = {}
+        if args.get("session_id") is not None or args.get("cell_id") is not None:
+            task = str(args.get("session_id", args.get("cell_id")))
+            self.active.pop(self.alias.get(task, task), None)
+        name = str(call.get("name") or call.get("tool_name") or "").split(".")[-1]
+        tag = str(call.get("tool_use_id") or call.get("call_id") or call.get("tool_call_id")
+                  or call.get("id") or call.get("task_id") or name or "background")
+        tag = self.alias.get(tag, tag)
+        status = str(call.get("status", "")).upper()
+        body = str(call.get("output") or call.get("content") or "")
+        if name in ("TaskStop", "CronDelete", "KillShell") or args.get("stop") is True:
+            target = args.get("task_id") or args.get("id") or args.get("shell_id")
+            for key, (tool, _) in list(self.active.items()):
+                if (target and self.alias.get(str(target), str(target)) == key) or (
+                        not target and tool == ("CronCreate" if name == "CronDelete" else name)):
+                    del self.active[key]
+            return
+        failed = (call.get("is_error") or call.get("error") or status in
+                  ("CANCELLED", "CANCELED", "FAILED", "ERROR", "EXPIRED", "ABORTED") or
+                  re.search(r"(?i)^(?:error|failed|cancelled|canceled|expired)\b", body))
+        if failed or status in ("EXITED", "DONE", "COMPLETED", "FINISHED", "STOPPED"):
+            self.active.pop(tag, None)
+            return
+        if result:
+            match = re.search(r"(?i)(?:task|job|shell|monitor)(?: id)?[: =]+([\w-]+)", body)
+            if match:
+                self.alias[match[1]] = tag
+            if tag in self.active and self.active[tag][0] in ("sleep", "exec_command", "exec", "watch", "write_stdin", "wait"):
+                self.active.pop(tag)
+                running = re.search(r"(?:Script running with cell ID|Process running with session ID)\s+(\d+)", body)
+                if running:
+                    self.alias[running[1]] = tag
+                    self.active[tag] = ("background", float("inf"))
+            return
+        deadline = float("inf")
+        if name in ("schedule", "ScheduleWakeup", "sleep"):
+            duration = _epoch(args.get("DurationSeconds") or args.get("seconds") or args.get("delay_seconds"))
+            if name == "sleep":
+                duration = _epoch(args.get("duration_ms")) / 1000
+            deadline = _epoch(args.get("wake_at") or args.get("timestamp")) or (
+                _epoch(stamp) + duration if duration > 0 else 0)
+            if deadline <= time.time():
+                return
+        elif name in ("Bash", "run_command"):
+            if not (args.get("run_in_background") is True and name == "Bash" or status == "RUNNING"):
+                return
+        elif name not in ("CronCreate", "Monitor", "watch", "exec_command", "exec", "write_stdin", "wait"):
+            if status != "RUNNING" or not ("background task" in body or call.get("type") == "GENERIC"):
+                return
+        self.active[tag] = (name, deadline)
+
+    def pending(self):
+        return any(end > time.time() for _, end in self.active.values())
+
+
 def _turn_rows_agy(path):
-    """(last_assistant_text, has_timer_or_bg) for the current turn of an agy transcript.jsonl."""
-    if not path or not os.path.isfile(path):
-        return "", False
-    turn = []
-    for line in _tail_lines(path):
-        if not line.strip():
-            continue
-        try:
-            row = json.loads(line)
-        except ValueError:
-            continue
-        if not isinstance(row, dict):
-            continue
-        rtype = row.get("type")
-        if rtype in ("USER_INPUT", "SYSTEM_MESSAGE"):
-            turn = []
-            continue
-        turn.append(row)
-    last_text = ""
-    has_timer_or_bg = False
-    for row in turn:
-        rtype = row.get("type")
-        if rtype == "PLANNER_RESPONSE":
-            c = row.get("content")
-            if isinstance(c, str) and c.strip():
-                last_text = c.strip()
-            for tc in (row.get("tool_calls") or []):
-                if isinstance(tc, dict) and tc.get("name") == "schedule":
-                    has_timer_or_bg = True
-        elif rtype == "GENERIC":
-            if row.get("status") == "RUNNING" or "Tool is running as a background task" in str(row.get("content") or ""):
-                has_timer_or_bg = True
-    return last_text, has_timer_or_bg
+    text, wake = "", Wakeups()
+    if path and os.path.isfile(path):
+        for row in _json_rows(_tail_lines(path)):
+            typ = row.get("type")
+            if typ in ("USER_INPUT", "SYSTEM_MESSAGE"):
+                text, wake = "", Wakeups()
+            elif typ == "PLANNER_RESPONSE":
+                if isinstance(row.get("content"), str) and row["content"].strip():
+                    text = row["content"].strip()
+                for call in row.get("tool_calls") or []:
+                    wake.update(call, row.get("timestamp") or row.get("created_at"))
+            else:
+                wake.update(row, result=typ == "TOOL_RESULT")
+    return text, wake.pending()
 
 
 def _turn_rows_claude(path):
-    """(last_assistant_text, has_timer_or_bg) for the current turn of a Claude Code transcript."""
-    if not path or not os.path.isfile(path):
-        return "", False
-    turn = []
-    for line in _tail_lines(path):
-        if not line.strip():
-            continue
-        try:
-            row = json.loads(line)
-        except ValueError:
-            continue
-        if not isinstance(row, dict) or row.get("isSidechain") or row.get("isMeta"):
-            continue
-        if row.get("type") == "user":
-            content = (row.get("message") or {}).get("content")
-            if isinstance(content, list) and any(isinstance(c, dict) and c.get("type") == "tool_result" for c in content):
+    text, wake = "", Wakeups()
+    if path and os.path.isfile(path):
+        for row in _json_rows(_tail_lines(path)):
+            if row.get("isSidechain") or row.get("isMeta"):
                 continue
-            turn = []
-            continue
-        turn.append(row)
-    last_text = ""
-    has_timer_or_bg = False
-    for row in turn:
-        if row.get("type") != "assistant":
-            continue
-        content = (row.get("message") or {}).get("content")
-        if isinstance(content, str) and content.strip():
-            last_text = content.strip()
-        elif isinstance(content, list):
-            texts = [str(c.get("text", "")) for c in content if isinstance(c, dict) and c.get("type") == "text"]
-            joined = "\n".join(t for t in texts if t.strip()).strip()
-            if joined:
-                last_text = joined
-            for c in content:
-                if not isinstance(c, dict) or c.get("type") != "tool_use":
-                    continue
-                nm = c.get("name")
-                ti = c.get("input") if isinstance(c.get("input"), dict) else {}
-                if nm in ("ScheduleWakeup", "CronCreate", "Monitor") or (nm == "Bash" and ti.get("run_in_background") is True):
-                    has_timer_or_bg = True
-    return last_text, has_timer_or_bg
+            content = (row.get("message") or {}).get("content")
+            parts = [c for c in content if isinstance(c, dict)] if isinstance(content, list) else []
+            if row.get("type") == "user":
+                results = [c for c in parts if c.get("type") == "tool_result"]
+                if not results:
+                    text, wake = "", Wakeups()
+                for c in results:
+                    wake.update(c, result=True)
+            elif row.get("type") == "assistant":
+                body = content if isinstance(content, str) else "\n".join(
+                    str(c.get("text", "")) for c in parts if c.get("type") == "text")
+                text = body.strip() or text
+                for c in parts:
+                    if c.get("type") == "tool_use":
+                        wake.update(c, row.get("timestamp"))
+            elif row.get("task_id"):
+                wake.update(row, result=True)
+    return text, wake.pending()
 
 
 def _turn_rows_codex(thread):
-    """(last_assistant_text, has_timer_or_bg) for the current turn of a Codex rollout."""
-    if not thread:
-        return "", False
-    paths = glob.glob(os.path.join(CODEX_HOME, "sessions", "*", "*", "*", "rollout-*-%s.jsonl" % thread))
-    for path in sorted(paths, reverse=True):
-        turn = []
-        for line in _tail_lines(path):
-            if not line.strip():
-                continue
-            try:
-                row = json.loads(line)
-            except ValueError:
-                continue
-            p = row.get("payload") if isinstance(row, dict) else None
-            if isinstance(p, dict) and p.get("type") == "message" and p.get("role") == "user":
-                turn = []
-                continue
-            turn.append(row)
-        last_text = ""
-        has_timer_or_bg = False
-        for row in turn:
-            p = row.get("payload") if isinstance(row, dict) else None
+    text, wake = "", Wakeups()
+    for path in rollout_paths(thread)[:1]:
+        for row in _json_rows(_tail_lines(path)):
+            p = row.get("payload")
             if not isinstance(p, dict):
                 continue
-            if p.get("type") == "message" and p.get("role") == "assistant":
-                texts = [str(c.get("text", "")) for c in (p.get("content") or [])
-                         if isinstance(c, dict) and c.get("type") in ("output_text", "text")]
-                joined = "\n".join(t for t in texts if t.strip()).strip()
-                if joined:
-                    last_text = joined
-            elif p.get("type") in ("function_call", "custom_tool_call"):
-                nm = str(p.get("name") or "").lower()
-                if nm == "sleep" or nm.endswith(".sleep"):
-                    has_timer_or_bg = True
-        return last_text, has_timer_or_bg
-    return "", False
+            typ = p.get("type")
+            if typ == "task_started" or (typ == "message" and p.get("role") == "user"):
+                text, wake = "", Wakeups()
+            elif typ == "message" and p.get("role") == "assistant":
+                text = "\n".join(str(c.get("text", "")) for c in p.get("content") or []
+                                 if isinstance(c, dict) and c.get("type") in ("output_text", "text")).strip() or text
+            elif typ in ("function_call", "custom_tool_call"):
+                wake.update(p, row.get("timestamp"))
+            elif typ in ("function_call_output", "custom_tool_call_output"):
+                wake.update(p, result=True)
+            elif typ in ("task_complete", "turn_aborted"):
+                wake = Wakeups()
+    return text, wake.pending()
 
 
 def phantom_timer_reason(brand, me, turn_text, has_timer_or_bg, fully_idle=None):
@@ -1300,7 +1737,7 @@ def phantom_timer_reason(brand, me, turn_text, has_timer_or_bg, fully_idle=None)
         return None
     prose = _QUOTED_OR_CODE_RE.sub(" ", turn_text)
     m = _PHANTOM_TIMER_RE.search(prose)
-    if not m and fully_idle is True:
+    if not m:
         for sent in re.split(r"[.!?\n]+", prose):
             if _USER_WAIT_EXEMPT_RE.search(sent):
                 continue
@@ -1316,7 +1753,7 @@ def phantom_timer_reason(brand, me, turn_text, has_timer_or_bg, fully_idle=None)
     elif brand == "claude":
         how = "call ScheduleWakeup / CronCreate or run a background Bash task (e.g. ~/.local/bin/chrome-ai-watch)"
     else:
-        how = "call the sleep tool or run a watcher (e.g. ~/.local/bin/chrome-ai-watch)"
+        how = "keep a wakeup pending or run a notifying background watcher (e.g. ~/.local/bin/chrome-ai-watch)"
     return ("Seat lock, no phantom timer (2026-12-08; E32): your reply wrote %r, but no timer or background "
             "task is running from this turn. Do not end your turn silently: %s before stopping. Full text: %s"
             % (matched, how, RULE_DOC))
@@ -1509,7 +1946,25 @@ def codex_last_input(thread):
     return None
 
 
-def stop_reason(me, sessions=None, rows=None, last_input=None):
+def eligible_idle(worker):
+    return (worker and worker.seat in EXECUTOR_SEATS and not getattr(worker, "seat_conflict", "")
+            and worker.state.lower() in ("idle", "ready", "waiting_for_input"))
+
+
+def idle_explanation(worker, text):
+    ids = (worker.name, str(worker.pid), "%s:%s" % (worker.kind, worker.pid), getattr(worker, "conv", ""))
+    for line in (text or "").split("\n"):
+        if not any(i and re.search(r"(?<![\w-])" + re.escape(i) + r"(?![\w-])", line, re.I) for i in ids):
+            continue
+        if re.search(r"\b(?:awaiting (?:the )?user (?:gate|approval|decision)|waiting (?:for|on) user approval|"
+                     r"(?:no|zero) (?:remaining )?(?:unblocked|independent|non-conflicting)(?: non-conflicting)? "
+                     r"(?:tasks?|work)|(?:quota(?:/hardware)?|hardware|gpu) (?:is )?(?:saturated|exhausted|full))\b",
+                     line, re.I):
+            return line.strip()
+    return ""
+
+
+def stop_reason(me, sessions=None, rows=None, last_input=None, turn_text=""):
     """A text that keeps the session going once, or None. me: Session. last_input: the last text typed into the
     session, when it is known: an executor is reminded of an unanswered order only at the end of a turn that a
     bridge message started, never at the end of a turn its own user started."""
@@ -1529,19 +1984,28 @@ def stop_reason(me, sessions=None, rows=None, last_input=None):
         idle = []
         for pid, report in unassigned(rows, me.pid, team_of(rows, me.pid)):
             s = sess(pid)
-            if s is None or s.seat == "manager" or s.state in BUSY_STATES:
+            if not eligible_idle(s):
                 continue
-            if once("manager-%s-%s" % (me.kind, me.pid), "%s:%s:%s" % (pid, report[1], report[0])):
+            key = "manager-%s-worker-%s" % (me.pid, pid)
+            token = report[6].get("dedup_key") or digest(str(report[1:6]))
+            explanation = idle_explanation(s, turn_text)
+            if explanation:
+                if once(key + "-reason", token):
+                    log_decision(me.kind, me.pid, me.name, "idle-reason", "%s %s %s" % (pid, token, explanation))
+                once(key, token)
+                continue
+            if once(key, token):
                 idle.append("%s, which reported at %s" % (s.label(), when(report[1])))
         if idle:
             return ("Seat lock, executors do not idle (user, 2026-12-06; P27): these executors have reported to you "
                     "and have no order from you since: %s. Before you stop, give each one its next order now (an "
-                    "order file and a one-line bridge nudge), or say in one line why it has none. Do not poll them "
+                    "order file and a one-line bridge nudge), or state IDLE-REASON [worker]: awaiting user gate, "
+                    "zero unblocked non-conflicting tasks or quota/hardware saturated. Do not poll them "
                     "and set no timer on yourself (P28). This reminder comes once per report. Full text: %s"
                     % ("; ".join(idle), RULE_DOC))
         return None
 
-    if from_bridge(last_input) is False:
+    if from_bridge(last_input, me, rows) is False:
         return None                                   # its own user is talking to it: the user's word comes first
     owed = []
     for manager, order in owed_reports(rows, me.pid, lambda p: bool(sess(p)) and sess(p).seat == "manager"):
@@ -1588,7 +2052,7 @@ def hook_claude(mode, data, me=None):
         if reason:
             log_decision("claude", me.pid, me.name, "stop-offer", reason[:160])
             return {"decision": "block", "reason": reason}
-        reason = stop_reason(me, last_input=claude_last_input(tp))
+        reason = stop_reason(me, turn_text=turn_text, last_input=claude_last_input(tp))
         if reason:
             log_decision("claude", me.pid, me.name, "stop", reason[:160])
             return {"decision": "block", "reason": reason}
@@ -1606,7 +2070,11 @@ def hook_agy(mode, data, me=None):
         heartbeat("agy", pid, {"conversation": conv, "model": data.get("modelName"), "event": mode})
     if mode == "pretool":
         call = data.get("toolCall") or {}
-        reason = decide_agy_tool(me.seat, me.hybrid, me.name, call.get("name"), call.get("args"))
+        model = data.get("modelName")
+        if call.get("name") == "invoke_subagent" and not model and hasattr(me, "load_tier"):
+            me.load_tier(Tiers())
+            model = me.model
+        reason = decide_agy_tool(me.seat, me.hybrid, me.name, call.get("name"), call.get("args"), model)
         if reason:
             log_decision("agy", me.pid, me.name, "deny " + str(call.get("name")), reason[:160])
             return {"decision": "deny", "reason": reason}
@@ -1628,7 +2096,7 @@ def hook_agy(mode, data, me=None):
             log_decision("agy", me.pid, me.name, "stop-offer", reason[:160])
             return {"decision": "continue", "reason": reason}
         last = data.get("lastUserInput")
-        reason = stop_reason(me, last_input=last if isinstance(last, str) and last.strip() else None)
+        reason = stop_reason(me, turn_text=turn_text, last_input=last if isinstance(last, str) and last.strip() else None)
         if reason:
             log_decision("agy", me.pid, me.name, "stop", reason[:160])
             return {"decision": "continue", "reason": reason}
@@ -1641,9 +2109,7 @@ def hook_codex(data, me=None):
         return None
     if me is None:
         thread = str(data.get("session_id") or os.environ.get("CODEX_THREAD_ID") or "").lower()
-        pid = agent_ancestor({"codex"})
-        if pid and not proc_tty(pid):
-            pid = codex_pid_for(thread) or pid
+        pid = codex_pid_for(thread) if thread else agent_ancestor({"codex"})
         me = Session(pid, "codex", conv=thread or None)
         heartbeat("codex", pid, {"thread": thread, "event": event})
     if event == "PreToolUse":
@@ -1670,7 +2136,7 @@ def hook_codex(data, me=None):
         if reason:
             log_decision("codex", me.pid, me.name, "stop-offer", reason[:160])
             return {"decision": "block", "reason": reason}
-        reason = stop_reason(me, last_input=last_input)
+        reason = stop_reason(me, turn_text=turn_text, last_input=last_input)
         if reason:
             log_decision("codex", me.pid, me.name, "stop", reason[:160])
             return {"decision": "block", "reason": reason}
@@ -1730,39 +2196,53 @@ def cmd_hook(argv):
 # 10. The bridge gate and the report
 # ---------------------------------------------------------------------------------------------------------------
 
-def gate(sender_pid, target_pid, tiers=None, rows=None):
+def gate(sender_pid, target_pid, tiers=None, rows=None, parties=None, message=""):
     """(allow, text)."""
     if OFF or os.environ.get("BRIDGE_FORCE_DISPATCH") == "1":
         return True, ""
-    sender, target = Session(sender_pid), Session(target_pid)
-    if sender.seat != "manager" or target.seat not in ("audit", "runner"):
+    sender, target = parties or (Session(sender_pid), Session(target_pid))
+    if sender.seat != "manager" or target.seat == "manager":
         return True, ""
     tiers = tiers or Tiers()
     rows = read_log() if rows is None else rows
-    team = [Session(p) for p in team_of(rows, sender_pid) if kind_of(p) and p != target_pid]
-    tier = target.load_tier(tiers)
-    status, text = tier_verdict(tiers, target.kind, target.seat, tier, normals_for(tiers, target, team))
+    brief = dispatch_text(message)
+    prior = any(r[3] == target.pid and r[4] == "order" for r in rows)
+    if not target.seat and not prior:
+        target.seat = assigned_seat(brief)
+    if not target.seat:
+        return False, "seat lock: explicitly assign or register a worker seat before dispatch"
+    team = [] if target.kind in tiers.normal else [Session(p) for p in team_of(rows, sender_pid)
+                                                   if kind_of(p) and p != target_pid]
+    target.load_tier(tiers, rows)
+    status, text = worker_verdict(tiers, target, team)
+    if target.tier_source == "stale_pending_switch":
+        return False, ("stale_pending_switch: verify fresh model evidence with seat-lock seat %s or send_to_tty --read"
+                       % target.pid)
+    if target.mode_mismatch and not re.search(r"--sandbox\b|restricted mode authorized|approval_policy:\s*on-request|--permission-mode\b", brief, re.I):
+        return False, "seat lock: unconfigured interactive mode. Verify the worker's authorized mode or document the restriction."
     if status != "violation":
-        return True, ("seat lock: note: %s is seated as %s: %s" % (target.label(), target.seat, text)) if text else ""
-    need = "above" if target.seat == "audit" else "below"
-    reason = ("seat lock: refused dispatch to %s: it is seated as %s and runs on %s (read from %s), and %s. "
-              "An audit runs above the normal executor's tier and a runner below it (user, 2026-12-06; P26). "
-              "Put it on a tier %s the normal one first (how, per brand: %s), then send again. "
-              "Only the user lifts this: BRIDGE_FORCE_DISPATCH=1 is the user's switch."
-              % (target.label(), "an audit" if target.seat == "audit" else "a runner", target.model or "an unknown model",
-                 target.tier_source or "nothing", text, need, RULE_DOC))
+        return True, ("seat lock: %s: %s" % (status, text)) if status != "ok" else ""
+    reason = "seat lock: refused dispatch to %s (%s): %s. See %s" % (target.label(), target.seat, text, RULE_DOC)
     log_decision(sender.kind, sender_pid, sender.name, "gate", reason[:200])
     return False, reason
 
 
 def cmd_gate(argv):
     try:
-        allow, text = gate(int(argv[0]), int(argv[1]))
+        allow, text = gate(int(argv[0]), int(argv[1]), message=argv[2] if len(argv)>2 else "")
     except BaseException:
         return 0                                      # the gate never breaks the bridge
     if text:
         sys.stderr.write(text + "\n")
     return 0 if allow else 2
+
+
+def worker_verdict(tiers, session, team):
+    if session.seat_conflict:
+        return "violation", session.seat_conflict
+    if session.tier_source == "stale_pending_switch":
+        return "unknown", "stale_pending_switch"
+    return tier_verdict(tiers, session.kind, session.seat, session.tier, normals_for(tiers, session, team))
 
 
 def survey(tiers=None):
@@ -1778,11 +2258,11 @@ def survey(tiers=None):
     out, findings = [], []
     for pid in sorted(sessions):
         s = sessions[pid]
-        s.load_tier(tiers)
+        s.load_tier(tiers, rows)
         m = boss.get(pid)
         team = [sessions[p] for p in team_of(rows, m.pid) if p in sessions] if m else []
-        status, text = tier_verdict(tiers, s.kind, s.seat, s.tier, normals_for(tiers, s, team))
-        notes = []
+        status, text = worker_verdict(tiers, s, team)
+        notes = ["mode: " + s.mode]
         if s.seat in EXECUTOR_SEATS and s.tier[0] in tiers.reserved.get(s.kind, ()):
             notes.append("on a model reserved for the manager's seat")
         if status == "violation":
@@ -1793,8 +2273,7 @@ def survey(tiers=None):
                     findings.append("%s: a manager with a timer running under it: %s (pid %d)"
                                     % (s.label(), " ".join(proc_cmdline(kid))[:60], kid))
             idle = [sessions[p].label() for p, _ in unassigned(rows, pid, team_of(rows, pid))
-                    if p in sessions and sessions[p].seat != "manager"
-                    and sessions[p].state not in BUSY_STATES]
+                    if eligible_idle(sessions.get(p))]
             if idle:
                 notes.append("no order since their report: " + ", ".join(idle))
         elif m is None and s.seat in EXECUTOR_SEATS:
@@ -1804,7 +2283,7 @@ def survey(tiers=None):
             notes.append("owes a report to " + ", ".join(sessions[p].label() for p, _ in owed))
         out.append({"pid": pid, "kind": s.kind, "name": s.name, "seat": s.seat or "-", "hybrid": s.hybrid,
                     "seat_source": s.seat_source, "model": s.model, "effort": s.effort, "tier": fmt_tier(s.tier),
-                    "tier_source": s.tier_source, "state": s.state, "manager": m.label() if m else "",
+                    "mode": s.mode, "seat_conflict": s.seat_conflict, "tier_source": s.tier_source, "state": s.state, "manager": m.label() if m else "",
                     "verdict": status, "verdict_text": text, "notes": notes})
     return out, findings
 
@@ -1918,10 +2397,13 @@ def cmd_check(argv):
 def cmd_seat(argv):
     pid = int(argv[0])
     s = Session(pid)
-    s.load_tier(Tiers())
+    tiers = Tiers()
+    s.load_tier(tiers)
+    status, reason = worker_verdict(tiers, s, [])
     print("%s  seat=%s%s (from %s)  title=%r  registered=%r  tier=%s (%s; from %s)  state=%s"
           % (s.label(), s.seat or "-", "+dirty" if s.hybrid else "", s.seat_source or "-", s.title, s.reg,
              fmt_tier(s.tier), s.model or "-", s.tier_source or "-", s.state or "-"))
+    print("mode=%s verdict=%s %s" % (s.mode, status, reason))
     return 0
 
 
@@ -2117,7 +2599,7 @@ def selftest():
     eq("parse agy id", T.parse("agy", "gemini-4-neon-high"), ("neon", "high"))
     eq("parse agy display", T.parse("agy", "Gemini 4 Hydrogen (High)"), ("hydrogen", "high"))
     eq("parse agy display + effort", T.parse("agy", "Gemini 4 Carbon", "xhigh"), ("carbon", "xhigh"))
-    eq("parse agy orchestrator", T.parse("agy", "gemini-pro-orchestrator-neon"), ("neon", None))
+    eq("parse agy orchestrator", T.parse("agy", "gemini-pro-orchestrator-neon"), ("orchestrator", None))
     eq("parse agy orchestrator bare", T.parse("agy", "Orchestrator"), ("orchestrator", None))
     eq("parse claude", T.parse("claude", "claude-opus-5-5", "high"), ("opus", "high"))
     eq("parse claude no effort", T.parse("claude", "claude-fable-5-2"), ("fable", None))
@@ -2136,13 +2618,13 @@ def selftest():
     eq("cmp none", T.compare("agy", (None, None), ("hydrogen", "high")), None)
     n = [T.normal["agy"]]
     for seat, tier, want in [
-        ("audit", ("neon", "high"), "ok"), ("audit", ("neon", "low"), "ok"), ("audit", ("hydrogen", "xhigh"), "ok"),
+        ("audit", ("neon", "high"), "ok"), ("audit", ("neon", "low"), "violation"), ("audit", ("hydrogen", "xhigh"), "ok"),
         ("audit", ("hydrogen", "high"), "violation"), ("audit", ("hydrogen", "medium"), "violation"),
         ("audit", ("carbon", None), "ok"), ("audit", ("hydrogen", None), "unknown"), ("audit", (None, None), "unknown"),
         ("runner", ("hydrogen", "medium"), "ok"), ("runner", ("hydrogen", "low"), "ok"),
         ("runner", ("hydrogen", "high"), "violation"), ("runner", ("hydrogen", "max"), "violation"),
         ("runner", ("neon", "low"), "violation"), ("runner", ("claude", "low"), "unknown"),
-        ("executor", ("carbon", "high"), "n/a"), ("manager", ("hydrogen", "low"), "n/a"), (None, ("neon", "high"), "n/a"),
+        ("executor", ("carbon", "high"), "violation"), ("manager", ("hydrogen", "low"), "n/a"), (None, ("neon", "high"), "n/a"),
     ]:
         eq("verdict %s %s" % (seat, tier), tier_verdict(T, "agy", seat, tier, n)[0], want)
     eq("verdict no reference", tier_verdict(T, "claude", "audit", ("fable", "max"), [])[0], "no-reference")
@@ -2169,6 +2651,8 @@ def selftest():
     except (OSError, ValueError) as e:
         fails.append("seat-tiers.tsv: %s" % e)
 
+    eq("manager direct queue", bool(decide_codex_tool("manager", True, "m", "shell", "codex queue --thread t")), True)
+    eq("queue help", decide_codex_tool("manager", False, "m", "shell", "codex queue --help"), None)
     # the bridge log
     log = "\n".join([
         "2026-12-06 10:00:00 from=claude:100(pid 100) target=agy:200 -> pid=200 tty=pts/2 submit=0 result=sent to /dev/pts/2 (windows terminal) msg=[from claude:100] order 1",
@@ -2373,7 +2857,7 @@ def selftest():
         # Negative: real schedule() call or RUNNING background task passes
         with open(atp_idle, "w") as f:
             f.write(json.dumps({"type": "USER_INPUT", "content": "go"}) + "\n"
-                    + json.dumps({"type": "PLANNER_RESPONSE", "content": "Scheduled a 45s check.",
+                    + json.dumps({"type": "PLANNER_RESPONSE", "content": "Scheduled a 45s check.", "timestamp": time.time(),
                                   "tool_calls": [{"name": "schedule", "args": {"DurationSeconds": 45}}]}) + "\n")
         eq("phantom timer passes with real schedule",
            hook_agy("stop", {"terminationReason": "NO_TOOL_CALL", "continuationActive": False,
@@ -2466,13 +2950,13 @@ def selftest():
            hook_claude("stop", {"transcript_path": ctp_o, "stop_hook_active": True}, me=Fake(7, "claude", "notes")), None)
         keep_codex, CODEX_HOME = CODEX_HOME, os.path.join(tmp, "codex_offer")
         os.makedirs(os.path.join(CODEX_HOME, "sessions", "2026", "12", "08"))
-        with open(os.path.join(CODEX_HOME, "sessions", "2026", "12", "08", "rollout-2026-12-08T12-00-00-offerthread.jsonl"), "w") as f:
+        with open(os.path.join(CODEX_HOME, "sessions", "2026", "12", "08", "rollout-2026-12-08T12-00-00-00000000-0000-4000-8000-000000000001.jsonl"), "w") as f:
             f.write(json.dumps({"type": "response_item", "payload": {"type": "message", "role": "user",
                                 "content": [{"type": "input_text", "text": "go"}]}}) + "\n"
                     + json.dumps({"type": "response_item", "payload": {"type": "message", "role": "assistant",
                                   "content": [{"type": "output_text", "text": offer_579}]}}) + "\n")
         cx = Fake(9, "codex", "vessel executor 2")
-        cx.conv = "offerthread"
+        cx.conv = "00000000-0000-4000-8000-000000000001"
         eq("offer: codex hook blocks once",
            (hook_codex({"hook_event_name": "Stop", "stop_hook_active": False}, me=cx) or {}).get("decision"), "block")
         CODEX_HOME = keep_codex
@@ -2516,18 +3000,18 @@ def selftest():
         eq("defy: empty text", defy_reason("codex", cxp, ""), None)
         keep_codex, CODEX_HOME = CODEX_HOME, os.path.join(tmp, "codex_defy")
         os.makedirs(os.path.join(CODEX_HOME, "sessions", "2026", "12", "08"))
-        for thr, typed in (("defytyped", "exit and resume them with --yolo"), ("defybridge", "[from vessel-committee] resume them with --yolo")):
+        for thr, typed in (("00000000-0000-4000-8000-000000000002", "exit and resume them with --yolo"), ("00000000-0000-4000-8000-000000000003", "[from vessel-committee] resume them with --yolo")):
             with open(os.path.join(CODEX_HOME, "sessions", "2026", "12", "08", "rollout-2026-12-08T14-00-00-%s.jsonl" % thr), "w") as f:
                 f.write(json.dumps({"type": "response_item", "payload": {"type": "message", "role": "user",
                                     "content": [{"type": "input_text", "text": typed}]}}) + "\n"
                         + json.dumps({"type": "response_item", "payload": {"type": "message", "role": "assistant",
                                       "content": [{"type": "output_text", "text": defy_1400}]}}) + "\n")
-        cxp.conv = "defytyped"
+        cxp.conv = "00000000-0000-4000-8000-000000000002"
         got = hook_codex({"hook_event_name": "Stop", "stop_hook_active": False}, me=cxp) or {}
         eq("defy: codex hook blocks once, with the rule", (got.get("decision"), "Obey your user" in got.get("reason", "")), ("block", True))
         eq("defy: codex hook, stop hook active", hook_codex({"hook_event_name": "Stop", "stop_hook_active": True}, me=cxp), None)
         cxb = Fake(10, "codex", "notes")
-        cxb.conv = "defybridge"
+        cxb.conv = "00000000-0000-4000-8000-000000000003"
         eq("defy: codex hook, a turn that a bridge line started is held too",
            "Obey your user" in (hook_codex({"hook_event_name": "Stop", "stop_hook_active": False}, me=cxb) or {}).get("reason", ""), True)
         CODEX_HOME = keep_codex
@@ -2557,6 +3041,19 @@ def main(argv):
         return cmd_hook(rest)
     if cmd == "gate" and len(rest) >= 2:
         return cmd_gate(rest)
+    if cmd == "dispatch":
+        return terminal_dispatch(rest)
+    if cmd == "receipt":
+        record_event(json.loads(rest[0]), rest[1], terminal_hash=digest(sys.stdin.read().partition("\n")[0]))
+        return 0
+    if cmd == "caller":
+        pid = agent_ancestor(start=int(rest[0]) if rest else None)
+        if pid:
+            print(pid)
+        return 0
+    if cmd == "thread":
+        print(codex_thread(int(rest[0])))
+        return 0
     if cmd == "check":
         return cmd_check(rest)
     if cmd == "seat" and len(rest) == 1 and rest[0].isdigit():

@@ -46,3 +46,11 @@ Before declaring any step, handover, or milestone `DONE` / sealed:
 | The form branches or spans pages | Work in page-sized batches. Save a minimal private checkpoint of the step, verified fields and pending items. Refresh the page key after navigation or a change to the available questions. |
 | The interface or model stalls near a deadline | Compare time waiting for the next tool call with time inside the tool. At the 30-second mark, consider switching to an already authorized, available operator such as Codex. Transfer control only after the previous writer stops and outstanding actions are accounted for. A timeout grants no authority. |
 | A response was lost | Reconcile the live draft, attachment cards and site history against the checkpoint. Resume verified missing work only. If the outcome is uncertain, keep it pending. |
+
+## 6. Fleet Tiering, Standby Queues, Quota Horizons & Executor Care (S1–S5)
+
+- **S1** Adjust effort only inside the seat’s explicit range. For example, where medium and high are both allowed, raise effort for synthesis and step down once it seals.
+- **S2** When useful, draft at most one independent standby task per lane. Keep it undispatched until the worker finishes and is eligible and idle. Treat turnaround under two minutes as an aspiration.
+- **S3** Compare remaining work with time to reset in each shared pool (Gemini Models, Claude, GPT). Adjust example warnings at 15% and 5% accordingly. Preserve uncommitted work with a patch or scoped stash during migration. Carry forward valid user permissions within scope. Never reuse expired approvals or transfer upload approval to another file.
+- **S4** Coach from the first raw error or one targeted `send_to_tty --read` screen. Preserve unrelated changes (E33). Scale verification to the risk and avoid routine surveillance or elaborate cryptographic checks for simple tasks.
+- **S5** Independently stress-test forecast gains and each physical device’s wall-clock schedule. Label exploratory estimates uncertain. Require primary, bit-reproducible evidence for release claims. Even reproducible full out-of-fold results cannot guarantee leaderboard gains under train/test shift.

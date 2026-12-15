@@ -32,8 +32,8 @@ A seat is read from a session's name, by whole words, in any letter case.
 
 - **`MoC` (`Member of Committee`) is a manager marker, same level as `Committee`** (the user, 2026-12-15: "for all
   brands, now MoC (member of Committee) is recognized as manager level session, same level as Committee").
-- A manager's word wins over an executor's word in the same name. A session with none of these words has no seat:
-  no lock below applies to it, and every other rule still does.
+- A manager's word wins over an executor's word in the same name. A session without a marker can receive a first order with an explicit worker assignment.
+  A later order requires a title, registration or verified bootstrap record.
 - **Only the user seats a manager.** The manager's words count in the title the user gave and nowhere else:
   - Claude Code: `name` in `~/.claude/sessions/<pid>.json`, when `nameSource` is `user` (`/rename`, `--name`). A name
     that Claude Code derived by itself is no designation.
@@ -42,6 +42,9 @@ A seat is read from a session's name, by whole words, in any letter case.
   - Codex: `thread_name` in `~/.codex/session_index.jsonl`.
 - **An executor seat may also come from the bridge-registered name** (`send_to_tty.sh --register odl-runner`). A
   manager's word in a registered name seats nobody: a session never makes itself a manager.
+- Conflicting worker markers in the title and registration break the lock. Align both before sending work.
+  A first order may assign a worker through `Target Seat:`, `Target Executor:`, `Target Runner:`,
+  `Target Audit:`, `/rename` or `--register`. Verified dispatch metadata records the assignment.
 
 ## 2. Lock 1: an audit runs above the normal executor's tier, a runner below it
 
@@ -59,16 +62,24 @@ A seat is read from a session's name, by whole words, in any letter case.
 
 - Where the user has set no normal tier for a brand, an audit or a runner is measured against the normal executors
   of its own team and brand (the sessions its manager has sent orders to). Where there are none, or the models
-  cannot be ordered, the lock reports "not checked" and refuses nothing.
-- **The lock:** the bridge refuses a manager's order to an audit or a runner on the wrong tier
-  (`send_to_tty.sh`, exit 2, with the tier it read and where it read it). A `--raw` send passes, so that the tier
+  cannot be ordered, the comparison reports `unknown` or `no-reference`. Independent locks still apply.
+- **Order gates** refuse a reserved worker model, a normal executor above its defined ceiling, an audit at low
+  effort even on an unranked family, or an audit/runner on the wrong side of the normal tier. Optional
+  `medium..high` bands compare runners to the floor and audits to the ceiling. No band changes today's table.
+  An unconfigured interactive default requires a documented mode decision. Keep authorized sandboxes.
+  Replies, peer notices and `--raw` setup pass the order checks so the tier
   can be put right. How to switch a tier:
   - agy: [The Agy Model Tier Rule](../../../agy/rules/model-tier-setup/The_Agy_Model_Tier_Rule.md) (`--model` at
     launch; `send_to_tty.sh --raw <target> "/model <id>"` on a live session, with its side effect on the default).
   - Claude Code and Codex: `/model` in the session (Codex: `/model <model> --reasoning=<level>`).
-- An executor of any seat on a model kept for the manager's seat (agy: Carbon, Orchestrator) is reported by
-  `seat-lock check`, and not refused. A model the table does not order (in agy: the Claude and Argon entries of
-  `agy models`) is "not checked".
+- A worker using Carbon or Orchestrator breaks the lock. Only a current explicit model, launch setting
+  or active dual-model turn establishes Orchestrator. Past alternation and exiting plan mode prove nothing.
+  After `/model`, a cached observation is `stale_pending_switch`. Wait for newer status, settings or reply
+  evidence, and verify with `seat-lock seat <pid>` or `send_to_tty --read`. Launch and resume with an explicit
+  `--model <tier-id>` and authorized mode flags. Never copy and restore global settings around a launch.
+- On a confirmed reserved agy parent, `invoke_subagent` cannot inherit (including an omitted or empty Model).
+  Explicit schema choices are `flash_lite`, `flash`, `pro`. These labels do not establish a raw model tier.
+  For exact pinning use the terminal model IDs in the agy rule.
 
 ## 3. Lock 2: the manager's least labour; no idle executor
 
@@ -108,17 +119,15 @@ that installed the lock and approved by the user (2026-12-09: "yes to your propo
 through the bridge when it finishes, stops or is blocked. The manager gives a reporting executor its next order at
 once, or says why it has none. Two reminders hold this, each given once, on orders and reports of the last 24 hours:
 
-- A session that is about to stop with an order from a live manager unanswered is kept going once, and told to
-  report or to go on. It reads the order in `~/.claude/agy-bridge/send.log`: a sent line whose text begins with
-  `[from `; anything the session sent to that manager afterwards answers it. The reminder comes only at the end of
-  a turn that a bridge message started: a turn the session's own user started is left alone, since the user's word
-  comes first. An order that is not from today is named with its date.
-- A manager that is about to stop while executors have reported and have no order since is kept going once, with
-  their names. An executor whose state reads as working is left out.
-- **No phantom timer (2026-12-08):** a non-manager session that ends a turn writing that it scheduled a timer,
-  check or poll (or is waiting for a job while idle with no active timer or background task) without actually
-  calling its timer tool (`schedule` / `ScheduleWakeup` / `CronCreate` / `sleep`) or starting a background task
-  is kept going once to start the timer or `~/.local/bin/chrome-ai-watch` first (E32).
+- A worker receives one reminder for an unanswered live manager order on a bridge turn. Native Codex input
+  matches the recipient thread and message digest. A user's own turn is exempt. A progress reply answers
+  the order without establishing idle eligibility.
+- A manager receives at most one reminder per completion of a live, idle team worker after its prior order.
+  Peer managers and unrelated or busy sessions are excluded. Dispatch eligible work, or explain
+  `IDLE-REASON [worker]: awaiting user gate`, `zero unblocked non-conflicting tasks` or
+  `quota/hardware saturated`. Reasons are recorded. A new completion allows a new reminder.
+- A worker claiming a future check or waiting on a job needs an active future wakeup for that job.
+  An expired timer, finished synchronous sleep or exited background process does not qualify.
 
 ## 4. Lock 3: no timer on the manager
 
@@ -134,7 +143,7 @@ A manager puts no timer and no repeated check on its own session. The harness re
 
 One wait shorter than 60 s passes. **When a wait is needed, the timer goes on the executor:** the manager orders it
 to report when its job ends or at a set time, and ends its turn; the report wakes it. An executor sets the timer on
-itself (agy: the `schedule` tool; Codex: the `sleep` tool; Claude Code: a background job, which calls the session
+itself (agy: the `schedule` tool; Codex: a live watcher or pending wakeup; Claude Code: a background job, which calls the session
 back when it exits, or `CronCreate` or `ScheduleWakeup`). A manager needs no timer to know whether a nudge arrived:
 the bridge prints it and exits 0 (sent), 3 (typed, not submitted), 1 (not sent) or 2 (refused).
 
@@ -149,14 +158,18 @@ reminder with its reason is ever printed.
 | | Claude Code | agy | Codex |
 |---|---|---|---|
 | Hook script | `~/.claude/hooks/ai-management-seat-lock.sh` | `~/.gemini/config/hooks/ai-management-seat-lock.sh` | `~/.ai-management/seat-lock/hooks/codex-seat-lock.sh` |
-| Wired in | `~/.claude/settings.json`: `PreToolUse` (matcher `Bash\|ScheduleWakeup\|CronCreate\|Skill\|Monitor\|RemoteTrigger`) and `Stop` | `~/.gemini/config/hooks.json`, named hook `ai-management-seat-lock`: `PreToolUse` (matcher `run_command\|schedule`) and `Stop` | `~/.codex/hooks.json`: `PreToolUse` (matcher `.*`) and `Stop`. **The user wires it**: the file is guarded |
+| Wired in | `~/.claude/settings.json`: `PreToolUse` (matcher `Bash\|ScheduleWakeup\|CronCreate\|Skill\|Monitor\|RemoteTrigger`) and `Stop` | `~/.gemini/config/hooks.json`, named hook `ai-management-seat-lock`: `PreToolUse` (matcher `run_command\|schedule\|invoke_subagent`) and `Stop` | `~/.codex/hooks.json`: `PreToolUse` (matcher `.*`) and `Stop`. **The user wires it**: the file is guarded |
 | A refusal | `permissionDecision: "deny"` | `decision: "deny"` | `permissionDecision: "deny"` |
 | A reminder before a stop | `decision: "block"` | `decision: "continue"` | `decision: "block"` |
 | Subagents | left alone (`agent_id` in the event) | left alone (another conversation id) | not told apart: held to the same lock |
 | Installer | `claude/hooks/seat-lock/install-claude-seat-lock-hook.sh` | `agy/hooks/seat-lock/install-agy-seat-lock-hook.sh` (proves the hook in the real agy before it wires it) | `codex/hooks/seat-lock/install-codex-seat-lock-hook.sh`, then `--wire` by the user and trust in `/hooks` |
 
-- The bridge (`general/tools/agent-bridge/send_to_tty.sh`) calls `seat_lock.py gate <sender pid> <target pid>`
-  before every send that is not `--raw`: exit 0 lets it through, exit 2 refuses it with the reason.
+- The terminal bridge and both Codex queue paths apply the same `gate` and `check_spec.py --gate-message`
+  checks to manager orders only (exit 2 on refusal). The linter covers qualifying recent handover paths.
+  Direct manager `codex queue` calls are refused except help and internal helper calls.
+  `events.jsonl` beside `send.log` records process and thread identities, classification, decision, transport
+  and receipt state. Queued means pending, uncertain requires reconciliation, and neither proves review.
+  Shared Codex daemons require unique thread ownership. Their parent and working directory cannot identify a sender.
 - agy's status line (`agy/tools/statusline/statusline.py`) records each session's live title, state and model in
   `~/.ai-management/seat-lock/agy/<pid>.json` (a `.partial` file, then a rename). It is the only source that
   follows a `/model` switch at once; without it the transcript's last reply is read, then the command line.
@@ -219,6 +232,9 @@ Prove the agy hook, and put a lifted hook back (the user's):
 ```
 
 ## 8. What the locks do not see
+
+- Gemini CLI currently lacks seat discovery. Missing evidence is unverified. The queue and terminal logs
+  cannot prove delivery, acceptance, or complete coverage of arbitrary transports.
 
 - **Codex is not wired until the user wires it**, and Codex has no record of who gave a thread its name: a thread
   name that Codex made up with a manager's word in it is read as a manager.

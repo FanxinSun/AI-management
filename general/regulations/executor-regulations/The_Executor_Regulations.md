@@ -258,6 +258,16 @@ standing rules: for Claude Code, `~/.claude/CLAUDE.md`.
 
 32. **A32 · Text that leaves the machine under the user's name is shown to the user first (user, 2026-11-30:
     "vessel reviewer uploaded drafted texts/docs without asking me to review the detailed contents") and no external file upload without explicit permission (user, 2026-12-02: "no upload without my permission").**
+    Phase A. Before requesting upload or submission approval, run `~/.local/bin/chrome-ai-form inspect` on the
+    current form. Check the account, destination URL, required and optional fields (`required` in
+    `fix/chrome-remote-control/chrome_ai_form.mjs`) and exact externally visible draft. Never select or attach a
+    file before upload approval, even for inspection. Selection can upload immediately. Separately check local
+    `sha256sum` and bytes, plus schema and row count only where meaningful (structured data, excluding opaque
+    binaries, archives and PDFs).
+    Phase B. Only after explicit user approval for that upload, select the approved file and repeat
+    `~/.local/bin/chrome-ai-form inspect`. Verify the displayed filename and clean validation state. Require
+    separate explicit submission approval before `--submit`. Recheck both sides if either changes and renew any
+    approval affected.
     - Any text you draft that goes to an outside site or service under the user's name is shown to your user word
       for word, and sent only after the user's yes for that text: a comment or description in a submission form, a
       write-up, a report, a post, a message, an email, an issue.
@@ -315,9 +325,19 @@ standing rules: for Claude Code, `~/.claude/CLAUDE.md`.
     - **Explicit self-correction diff:** never silently replace a number, claim, or verdict stated earlier in the
       thread or project; state `Previously X -> Now Y (because Z)` in one plain line.
 38. **A38 · Swift single-tab browser and web-form execution: zero tab churn, zero ad-hoc CDP `.mjs` loops, `<30s` fill-first on known fields, and live user-input preservation (2026-12-15).**
+    Phase A. Before requesting upload or submission approval, run `~/.local/bin/chrome-ai-form inspect` on the
+    current form. Check the account, destination URL, required and optional fields (`required` in
+    `fix/chrome-remote-control/chrome_ai_form.mjs`) and exact externally visible draft. Never select or attach a
+    file before upload approval, even for inspection. Selection can upload immediately. Separately check local
+    `sha256sum` and bytes, plus schema and row count only where meaningful (structured data, excluding opaque
+    binaries, archives and PDFs).
+    Phase B. Only after explicit user approval for that upload, select the approved file and repeat
+    `~/.local/bin/chrome-ai-form inspect`. Verify the displayed filename and clean validation state. Require
+    separate explicit submission approval before `--submit`. Recheck both sides if either changes and renew any
+    approval affected.
     - **One persistent tab, zero `about:blank` or close-and-reopen churn:** Always drive dedicated `chrome-ai` (`9223`/`9224`) through `~/.local/bin/chrome-ai-form` (`open`, `inspect`, `fill`), reusing an already-open matching tab or navigating an idle `about:blank` tab. **Never** run `Target.createTarget("about:blank")` -> `Target.closeTarget` probe loops, **never** close a target form/portal tab between inspecting and filling it, and **never** spawn Chrome tabs to read static public web pages/guidelines that direct HTTP (`curl` / Python `urllib` / `fetch`) can fetch without a browser.
-    - **Use `chrome-ai-form`, never throwaway raw-CDP `.mjs` scripts:** Inspect schema, batch-fill text/radio/select/checkbox controls, attach files (via fresh `objectId` `DOM.setFileInputFiles`), and verify read-backs in one `<3s` `chrome-ai-form fill` invocation rather than hand-coding multi-script raw-WebSocket `.mjs` boilerplate on every turn or deleting and re-uploading already-attached file cards.
-    - **Fill-first `<30s` SLA & live user-input preservation:** Once a target web form is open, inspect it once and batch-fill all immediately known fields within `<30s` so the user sees immediate progress on screen — **never** leave an open form sitting blank while running multi-minute codebase archaeology or thinking detours. Always preserve any field the user has already typed or selected (`preserveExisting: true` default; never overwrite or reload a tab the user is editing), and **never** pass `--submit` without explicit user `yes` (A32). How, on WSL2: [`fix/chrome-remote-control/README.md`](../../../fix/chrome-remote-control/README.md).
+    - **Use `chrome-ai-form`, never throwaway raw-CDP `.mjs` scripts:** Inspect schema, batch-fill text/radio/select/checkbox controls, after explicit upload approval attach files (via fresh `objectId` `DOM.setFileInputFiles`), and verify read-backs in one `<3s` `chrome-ai-form fill` invocation rather than hand-coding multi-script raw-WebSocket `.mjs` boilerplate on every turn or deleting and re-uploading already-attached file cards.
+    - **Fill-first `<30s` SLA & live user-input preservation:** Once a target web form is open, inspect it once and batch-fill all immediately known safe non-file fields within `<30s` so the user sees immediate progress on screen — **never** leave an open form sitting blank while running multi-minute codebase archaeology or thinking detours. Always preserve any field the user has already typed or selected (`preserveExisting: true` default; never overwrite or reload a tab the user is editing), and **never** pass `--submit` without explicit user `yes` (A32). How, on WSL2: [`fix/chrome-remote-control/README.md`](../../../fix/chrome-remote-control/README.md).
 
 ## Part B. Rules for the manager who controls an executor
 
@@ -377,8 +397,16 @@ These are suggestions from the manager's own mistakes. Several executor failures
 7. **B7 · Check by independent re-derivation, sized to the step.** Checkers start from the raw sources, not from the
    executor's derived files. One checker for a routine checkpoint, more only for a blocker. Ten agents and 79
    findings on a smoke test was the manager's failure. Grade findings by real harm.
+   Before accepting results, using them in dependent tasks or reporting milestone or release metrics, the planner
+   checks raw logs, metrics, row counts and `sha256sum` on disk or reviews returned primary evidence from an
+   independent audit seat. The planner owns the verdict. Executor prose and a pending audit dispatch supply no
+   verification. Aim to review in the same or next cycle.
 8. **B8 · Never trust a reported total.** Re-derive the compute from the log, the hashes from the files, the line numbers
    from the source.
+   Before accepting results, using them in dependent tasks or reporting milestone or release metrics, the planner
+   checks raw logs, metrics, row counts and `sha256sum` on disk or reviews returned primary evidence from an
+   independent audit seat. The planner owns the verdict. Executor prose and a pending audit dispatch supply no
+   verification. Aim to review in the same or next cycle.
 9. **B9 · Keep what the checkers derived.** The checkers' verified facts are the reference for the next re-check, so the
    second round is a comparison, not a new investigation.
 10. **B10 · After two failed rounds of the same kind, change the route.** Do not send a third order of the same shape. Give
@@ -410,6 +438,9 @@ These are suggestions from the manager's own mistakes. Several executor failures
 19. **B19 · When a step that worked before suddenly fails, check the environment first:** free disk space, stale
     registrations and the tool version. In E1 a full root disk cost about 1,500 s of compute in failed container
     starts before anyone looked at `df`.
+    For batches and multi-job schedules count each physical GPU or device once across lanes. Deduct occupied
+    hours and budget setup, transfers, validation, OOF, checkpoints and retries. Size shared CPU concurrency by
+    actual cores and RAM.
 20. **B20 · After a session restarts, its first command checks HEAD and a clean tree,** and the record's hashes protect the
     generated files. That is how a stale resume's damage was found and repaired.
 21. **B21 · "Sent" is not "delivered". Check that a nudge arrived.**
@@ -514,6 +545,9 @@ These are suggestions from the manager's own mistakes. Several executor failures
     - The format of a script is never put to the user.
 34. **B34 · Cloud compute and execution target governance (user, 2026-11-28; GPU order 2026-11-29; parallel start
     2026-12-02; dual accounts 2026-12-12).**
+    For batches and multi-job schedules count each physical GPU or device once across lanes. Deduct occupied
+    hours and budget setup, transfers, validation, OOF, checkpoints and retries. Size shared CPU concurrency by
+    actual cores and RAM.
     - **Capability and fidelity:** two Google AI accounts (`200 USD` primary + `100 USD` secondary; IDs in private repo)
       run `colab-acct`/`colab` (`T4`, `L4`, `A100`, `H100`, TPUs), `gdrive`, and `gcp-cpu-ctl`/`gcloud` for large CPU
       jobs. Probe **both** accounts simultaneously for Colab GPU and Cloud CPU/GPU (`colab-acct probe`/`lottery`,
@@ -549,6 +583,16 @@ These are suggestions from the manager's own mistakes. Several executor failures
       permission-prefix trap):
       [How to Control Agent Sessions (WSL)](../../guides/agent-control-wsl/How_to_Control_Agent_Sessions_WSL.md).
 37. **B37 · Text that leaves the machine under the user's name is shown to the user first (user, 2026-11-30) and no external upload without permission (user, 2026-12-02: "no upload without my permission").**
+    Phase A. Before requesting upload or submission approval, run `~/.local/bin/chrome-ai-form inspect` on the
+    current form. Check the account, destination URL, required and optional fields (`required` in
+    `fix/chrome-remote-control/chrome_ai_form.mjs`) and exact externally visible draft. Never select or attach a
+    file before upload approval, even for inspection. Selection can upload immediately. Separately check local
+    `sha256sum` and bytes, plus schema and row count only where meaningful (structured data, excluding opaque
+    binaries, archives and PDFs).
+    Phase B. Only after explicit user approval for that upload, select the approved file and repeat
+    `~/.local/bin/chrome-ai-form inspect`. Verify the displayed filename and clean validation state. Require
+    separate explicit submission approval before `--submit`. Recheck both sides if either changes and renew any
+    approval affected.
     - Whatever you or your executor send to an outside site or service under the user's name is shown to the user
       word for word and sent only after the user's yes for that text (A32).
     - A yes to upload a file is not a yes to text added to it. No handover orders such a send without that yes
@@ -582,5 +626,15 @@ These are suggestions from the manager's own mistakes. Several executor failures
     mention, keep all project ledgers/decision logs append/retire-only (A13), and state `Previously X -> Now Y
     (because Z)` whenever updating an earlier number or claim (A37).
 43. **B43 · Swift single-tab browser and web-form governance; never stall an open form behind ad-hoc CDP scripts or codebase archaeology (2026-12-15).**
+    Phase A. Before requesting upload or submission approval, run `~/.local/bin/chrome-ai-form inspect` on the
+    current form. Check the account, destination URL, required and optional fields (`required` in
+    `fix/chrome-remote-control/chrome_ai_form.mjs`) and exact externally visible draft. Never select or attach a
+    file before upload approval, even for inspection. Selection can upload immediately. Separately check local
+    `sha256sum` and bytes, plus schema and row count only where meaningful (structured data, excluding opaque
+    binaries, archives and PDFs).
+    Phase B. Only after explicit user approval for that upload, select the approved file and repeat
+    `~/.local/bin/chrome-ai-form inspect`. Verify the displayed filename and clean validation state. Require
+    separate explicit submission approval before `--submit`. Recheck both sides if either changes and renew any
+    approval affected.
     - Require `~/.local/bin/chrome-ai-form` (`open`, `inspect`, `fill`) on one persistent tab (`9223`/`9224`) for all web-form and portal tasks (A38): zero `about:blank` -> `closeTarget` churn, zero closing/reopening of the target form tab, zero browser tabs for static public URLs (`curl`/`fetch` instead), and zero hand-rolled multi-script raw-CDP `.mjs` loops.
-    - Never leave an open browser form sitting empty while running multi-minute codebase reads, checkpoint checks, or planner turns: pre-fill all immediately known fields within `<30s` (preserving any live user-typed values via `preserveExisting`), delegate any slow archive/code verification to an executor in parallel (P1, B35), and click `--submit` only after explicit user `yes` (B37).
+    - Never leave an open browser form sitting empty while running multi-minute codebase reads, checkpoint checks, or planner turns: pre-fill all immediately known safe non-file fields within `<30s` (preserving any live user-typed values via `preserveExisting`), delegate any slow archive/code verification to an executor in parallel (P1, B35), and click `--submit` only after explicit user `yes` (B37).

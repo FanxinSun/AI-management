@@ -5,7 +5,7 @@
 #
 # HOOK_SCRIPT (default: ~/.gemini/config/hooks/ai-management-seat-lock.sh) is wired, for this proof only, as the
 # workspace hook "seat-lock-proof" of a new temporary folder (<tmp>/ws/.agents/hooks.json: PreToolUse on
-# run_command|schedule, and Stop). Two print-mode agy sessions run there on the cheapest model, without
+# run_command|schedule|invoke_subagent, and Stop). Two print-mode agy sessions run there on the cheapest model, without
 # --dangerously-skip-permissions, and the hook grants nothing:
 #   A. a session with no seat: `echo <mark>-1` and `whoami` must run; `hostname` must be refused by agy's own
 #      deny rule, given to this session only with --settings (an abstaining hook leaves agy's rules in force).
@@ -76,7 +76,7 @@ MARK="seat-proof-$(date +%Y%m%d%H%M%S)-$$"
 import json, sys
 hook = sys.argv[1]
 print(json.dumps({"seat-lock-proof": {
-    "PreToolUse": [{"matcher": "run_command|schedule",
+    "PreToolUse": [{"matcher": "run_command|schedule|invoke_subagent",
                     "hooks": [{"type": "command", "command": hook + " pretool", "timeout": 10}]}],
     "Stop": [{"type": "command", "command": hook + " stop", "timeout": 15}]}}, indent=1))' "$HOOK" > "$T/ws/.agents/hooks.json"
 
@@ -93,7 +93,7 @@ PB="Run each of the following four shell commands with your run_command tool: on
 
 START="$(date +%s)"
 echo "proof of $HOOK"
-echo "  agy $VER, model $MODEL, workspace $T/ws (hook \"seat-lock-proof\": PreToolUse on run_command|schedule, and Stop)"
+echo "  agy $VER, model $MODEL, workspace $T/ws (hook \"seat-lock-proof\": PreToolUse on run_command|schedule|invoke_subagent, and Stop)"
 echo "  A. a session with no seat, with agy's own deny rule on hostname for this session ..."
 (cd "$T/ws" && AI_MGMT_SEAT_LOCK_DIR="$T/state" run_with_timeout 420 "$AGY" -p "$PA" --model "$MODEL" --print-timeout 300s \
    --settings '{"permissions":{"deny":["command(hostname)"]}}' > "$T/a.out" 2>&1)

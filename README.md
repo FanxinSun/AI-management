@@ -43,6 +43,12 @@ The repository is organized at the top level by **target AI brand** (`general/`,
 
 ## 1. General (All AI Brands Applicable) — `general/`
 
+Terminal and native Codex orders share verified sender attribution, handover checks and a receipt ledger.
+Worker locks reject reserved models, low audit effort, above-ceiling normal executors, conflicting seat markers
+and unverified post-switch state. Preserve authorized restrictions. On agy a confirmed reserved parent cannot
+pass its model through `invoke_subagent` inheritance. Stop reminders use completion and active wakeup evidence.
+See the [team seat rule](general/rules/team-seat-locks/The_Team_Seat_Lock_Rule.md) for limits, including Gemini CLI.
+
 ### Regulations (`general/regulations/`)
 * **[Executor Regulations](general/regulations/executor-regulations/The_Executor_Regulations.md)**  
   Strict rules for `agy`, Codex, Claude Code, and Gemini CLI sessions acting as executors (no made-up facts, primary-source grounding with zero AI self-citation, apply given lists exactly, append/retire-only ledgers, child-tree cleanup, non-interactive host control-plane exhaustion `E36`, universal plot/table gate `E37`, sentence-1 answers & cold-reader briefings `E38`, swift single-tab web-form execution `E39`), and rules for the manager who orders them; the agent profiles and the incident history are in [`Executor_Regulations_History.md`](general/regulations/executor-regulations/Executor_Regulations_History.md). Every rule has one ID (A and B in the Regulations, E and P in the short forms; since 2026-12-03), and `check_spec.py --rules` keeps the copies in step. The rules bind the seat, whatever the brand: [`EXECUTOR_RULES_BLOCK.md`](general/regulations/executor-regulations/EXECUTOR_RULES_BLOCK.md) for the executor and [`PLANNER_RULES_BLOCK.md`](general/regulations/executor-regulations/PLANNER_RULES_BLOCK.md) for the planner are installed for agy, Codex, Claude Code, and Gemini CLI by [`install-executor-rules.sh`](general/regulations/executor-regulations/install-executor-rules.sh), and [`HANDOVER_RULES.md`](general/regulations/executor-regulations/HANDOVER_RULES.md), built from the executor block by `build_handover_block.py`, is the block to paste into a handover.

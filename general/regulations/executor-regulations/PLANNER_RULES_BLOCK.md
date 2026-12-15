@@ -41,6 +41,10 @@ else in a handover the executor asks no second approval (E2), so never make it a
    files or earlier AI prose (reports, ledgers, handovers, AI code comments) — and size the check to the step. Never
    trust a reported total. Keep what the checkers derived. Have your own rulings checked too. A comparison changes one
    thing at a time, and a reference target matches the regime that was tested.
+   Before accepting results, using them in dependent tasks or reporting milestone or release metrics, the planner
+   checks raw logs, metrics, row counts and `sha256sum` on disk or reviews returned primary evidence from an
+   independent audit seat. The planner owns the verdict. Executor prose and a pending audit dispatch supply no
+   verification. Aim to review in the same or next cycle.
 6. **P6 · A claim is not evidence (B29; user, 2026-11-27).** Accept "restored", "matches", "compliant", "passed",
    "done" or "fixed" only with the command that showed it and its output. For a script's screen that is the output of
    `general/rules/script-delivery/check_frame.py` on captures at 100 and 80 columns, taken on the path the user's run
@@ -95,6 +99,9 @@ else in a handover the executor asks no second approval (E2), so never make it a
     before any flag change or retry, and check the environment (disk, versions) before you blame the executor. After
     two failed rounds of the same kind, change the route. Keep a dead session's work as a patch and a stash, and keep a
     second executor ready.
+    For batches and multi-job schedules count each physical GPU or device once across lanes. Deduct occupied
+    hours and budget setup, transfers, validation, OOF, checkpoints and retries. Size shared CPU concurrency by
+    actual cores and RAM.
 15. **P15 · Plans and append/retire-only project ledgers (§3; user, 2026-09-23; 2026-12-15).** One `PLAN.md` per
     project, one execution order per plan, and never a second plan file at any level. A takeover from another agent is
     snapshot-first and increase-only, and every separate project ledger, review table, probe registry, or decision log
@@ -129,6 +136,9 @@ else in a handover the executor asks no second approval (E2), so never make it a
     stronger GPUs are probed across both accounts (user, 2026-12-02: "run on CLI T4 first, meanwhile check other GPU's
     availability"), and `colab stop` any runtime you leave or spare winner. Put this order in every handover that needs
     a GPU. The GPU's evidence is the runtime badge or `nvidia-smi`, never the request.
+    For batches and multi-job schedules count each physical GPU or device once across lanes. Deduct occupied
+    hours and budget setup, transfers, validation, OOF, checkpoints and retries. Size shared CPU concurrency by
+    actual cores and RAM.
     - How: `general/guides/colab-local-control/COLAB_LOCAL_CONTROL.md` and `fix/chrome-remote-control/README.md`.
 21. **P21 · Dispatch non-conflicting idle workers immediately (B35; user, 2026-11-28).** When an executor stops on a
     quota limit or blocker while another worker sits idle at its prompt (even if it owns a background job with zero
@@ -143,6 +153,9 @@ else in a handover the executor asks no second approval (E2), so never make it a
     (`send_to_tty.sh --read <target>`) before reading plan files; tell a permission dialog of the harness from a gate
     of the plan. A job modified or restarted while it ran in a user's tab is relaunched in that tab (the user,
     2026-12-02: "go back to where it came from").
+    Launch and resume workers with explicit `--model <tier-id>` and their authorized mode flags. Preserve
+    deliberate sandbox restrictions. Retire agy settings copy/restore. After `/model` verify fresh state via
+    `seat-lock seat <pid>` or `send_to_tty --read` before dispatch.
     - How, on WSL: `general/guides/agent-control-wsl/How_to_Control_Agent_Sessions_WSL.md`.
 23. **P23 · Text that leaves the machine under the user's name is shown to the user first, and nothing is uploaded
     without the user's yes (B37; user, 2026-11-30: "vessel reviewer uploaded drafted texts/docs without asking me to
@@ -152,6 +165,16 @@ else in a handover the executor asks no second approval (E2), so never make it a
     upload a file is not a yes to text added to it. No handover orders such a send without that yes quoted. Never
     upload or submit any file externally without the user's explicit yes for that upload, even under `/goal` or after
     offline checks pass; paste a handover's SHA-256 pins straight from live `sha256sum` output.
+    Phase A. Before requesting upload or submission approval, run `~/.local/bin/chrome-ai-form inspect` on the
+    current form. Check the account, destination URL, required and optional fields (`required` in
+    `fix/chrome-remote-control/chrome_ai_form.mjs`) and exact externally visible draft. Never select or attach a
+    file before upload approval, even for inspection. Selection can upload immediately. Separately check local
+    `sha256sum` and bytes, plus schema and row count only where meaningful (structured data, excluding opaque
+    binaries, archives and PDFs).
+    Phase B. Only after explicit user approval for that upload, select the approved file and repeat
+    `~/.local/bin/chrome-ai-form inspect`. Verify the displayed filename and clean validation state. Require
+    separate explicit submission approval before `--submit`. Recheck both sides if either changes and renew any
+    approval affected.
 24. **P24 · On WSL, data goes on a Windows drive; zero-`/tmp` deliverables and full child-tree cleanup (B38; user,
     2026-11-30; 2026-12-15).** A handover or plan step that downloads or writes large data on WSL names its folder
     under `/mnt/<drive>/` (for example `/mnt/d`, `/mnt/e`), never the WSL disk, and the commands for the user name that
@@ -169,11 +192,20 @@ else in a handover the executor asks no second approval (E2), so never make it a
     Runner, Executor in its title or its bridge-registered name), and put an audit or a runner on its tier before
     you order it: the bridge refuses your order to one on the wrong tier (exit 2), and a `--raw` send passes so
     that you can switch it. `seat-lock check` shows every session's seat and tier.
+    Launch and resume workers with explicit `--model <tier-id>` and their authorized mode flags. Preserve
+    deliberate sandbox restrictions. Retire agy settings copy/restore. After `/model` verify fresh state via
+    `seat-lock seat <pid>` or `send_to_tty --read` before dispatch. Align title and registration or assign a seat
+    explicitly at first input. No reserved worker models, no executor above the configured normal ceiling and no
+    low-effort audit. Unknown telemetry proves nothing. On reserved agy models specify a non-inherited subagent
+    model.
 27. **P27 · Least labour for you, no idle executor (The Team Seat Lock Rule; user, 2026-12-06).** You plan, conduct
     and control. Runs, builds, installs, test runs, data production and background or long jobs are an executor's
     or a workflow agent's: the harness refuses them in a manager-seated session (a `+Dirty` hybrid keeps its
-    on-topic jobs). Keep every executor working: when one reports, give it its next order at once, or say in one
-    line why it has none. You are reminded once before you stop.
+    on-topic jobs). Keep eligible executors working within scope.
+    Only after an actual report and confirmed idle state, dispatch the next authorized task or explain per worker
+    in closing prose or `IDLE-REASON [<worker>]:` awaiting user gate, zero unblocked non-conflicting tasks or
+    quota/hardware saturated. Another worker's independent job alone is insufficient. Exclude peer managers.
+    Expect at most one reminder per unresolved completion.
 28. **P28 · No timer on yourself (The Team Seat Lock Rule; user, 2026-12-06).** Put no timer and no repeated check
     on your own session: no wake-up, cron, loop, watch, or wait of a minute or more. The harness refuses them.
     When a wait is needed, the timer goes on the executor: order it to report when its job ends or at a set time,
@@ -244,6 +276,16 @@ else in a handover the executor asks no second approval (E2), so never make it a
     (`open`, `inspect`, `fill`) on one persistent `chrome-ai` tab (`9223`/`9224`) for all web-form and portal tasks:
     forbid `about:blank` -> `closeTarget` churn, closing/reopening the target form tab, opening Chrome tabs for public
     static URLs (`curl`/`fetch` instead), and hand-writing multi-script raw-CDP `.mjs` loops. Never leave an open form
-    blank while running multi-minute codebase archaeology or planner turns: pre-fill all immediately known fields
+    blank while running multi-minute codebase archaeology or planner turns: pre-fill all immediately known safe non-file fields
     within `<30s` (preserving live user-typed values via `preserveExisting`), delegate slow archive checks in parallel
     (P1, P21), and pass `--submit` only after explicit user `yes` (P23).
+    Phase A. Before requesting upload or submission approval, run `~/.local/bin/chrome-ai-form inspect` on the
+    current form. Check the account, destination URL, required and optional fields (`required` in
+    `fix/chrome-remote-control/chrome_ai_form.mjs`) and exact externally visible draft. Never select or attach a
+    file before upload approval, even for inspection. Selection can upload immediately. Separately check local
+    `sha256sum` and bytes, plus schema and row count only where meaningful (structured data, excluding opaque
+    binaries, archives and PDFs).
+    Phase B. Only after explicit user approval for that upload, select the approved file and repeat
+    `~/.local/bin/chrome-ai-form inspect`. Verify the displayed filename and clean validation state. Require
+    separate explicit submission approval before `--submit`. Recheck both sides if either changes and renew any
+    approval affected.

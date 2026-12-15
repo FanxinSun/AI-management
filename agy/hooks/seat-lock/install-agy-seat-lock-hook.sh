@@ -1,6 +1,6 @@
 #!/bin/bash
 # Installs the agy seat-lock hook (the user, 2026-12-06): ~/.gemini/config/hooks/ai-management-seat-lock.sh, wired
-# into ~/.gemini/config/hooks.json as the named hook "ai-management-seat-lock" (PreToolUse on run_command|schedule,
+# into ~/.gemini/config/hooks.json as the named hook "ai-management-seat-lock" (PreToolUse on run_command|schedule|invoke_subagent,
 # and Stop). Other named hooks are left as they are.
 #
 #   install-agy-seat-lock-hook.sh             writes the hook script, and wires it where it was never wired or where
@@ -55,7 +55,7 @@ cat > "$C" <<'EOF'
 #!/bin/bash
 # Seat locks of the manager/executor team setup (the user, 2026-12-06). Rule text:
 #   @REPO@/general/rules/team-seat-locks/The_Team_Seat_Lock_Rule.md
-#   pretool : PreToolUse (run_command|schedule). A session seated as a manager (Manager, Router, Committee, MoC, CEO, CTO
+#   pretool : PreToolUse (run_command|schedule|invoke_subagent). A session seated as a manager (Manager, Router, Committee, MoC, CEO, CTO
 #             or Planner in the title its user gave it with /rename) puts no timer and no repeated check on itself,
 #             and does no running, building or installing; with +Dirty in the title it may run its on-topic jobs.
 #   stop    : Stop. A session with an unanswered order from a live manager reports before it stops; a manager whose
@@ -111,6 +111,9 @@ call run_command '{"CommandLine":"cd build && make -j8"}'                       
 call schedule '{"DurationSeconds":"240"}'                                                     | as "odl-runner" pretool | silent
 call run_command '{"CommandLine":"cd build && make -j8"}'                                     | as "vessel executor" pretool | silent
 call run_command '{"CommandLine":"nvidia-smi -q -d TEMPERATURE,FAN"}'                         | as "Env Set Up" pretool | silent
+printf '%s' '{"modelName":"gemini-4-carbon-high","toolCall":{"name":"invoke_subagent","args":{}}}' | as "odl Committee" pretool | refuses
+printf '%s' '{"modelName":"Orchestrator (Neon)","toolCall":{"name":"invoke_subagent","args":{"Model":"inherit"}}}' | as "odl Committee" pretool | refuses
+printf '%s' '{"modelName":"gemini-4-carbon-high","toolCall":{"name":"invoke_subagent","args":{"Model":"pro"}}}' | as "odl Committee" pretool | silent
 call schedule '{"DurationSeconds":"30"}'                                                      | as "odl Committee" pretool | silent
 call schedule '{"DurationSeconds":"240"}' | AI_MGMT_SEAT_LOCK_OFF=1 AI_MGMT_SEAT_LOCK_TEST_NAME="odl Committee" "$C" pretool | silent
 echo 'not json'                                                                               | as "odl Committee" pretool | silent
@@ -146,7 +149,7 @@ if os.path.exists(path):
     if text.strip():
         data = json.loads(text)
 mine = {
-    "PreToolUse": [{"matcher": "run_command|schedule",
+    "PreToolUse": [{"matcher": "run_command|schedule|invoke_subagent",
                     "hooks": [{"type": "command", "command": cmd + " pretool", "timeout": 10}]}],
     "Stop": [{"type": "command", "command": cmd + " stop", "timeout": 15}],
 }
@@ -241,10 +244,10 @@ else
 fi
 if [ "$WILL_WIRE" = 1 ]; then
   "$PY" -I -B "$T/wire.py" wire "$HOOKS_JSON" "$H" "$STAMP"
-  echo "wired: $HOOKS_JSON now names the hook (PreToolUse on run_command|schedule, and Stop); backup $HOOKS_JSON.bak-seat-lock"
+  echo "wired: $HOOKS_JSON now names the hook (PreToolUse on run_command|schedule|invoke_subagent, and Stop); backup $HOOKS_JSON.bak-seat-lock"
 elif [ "$ACTION" = same ]; then
   "$PY" -I -B "$T/wire.py" stamp "$HOOKS_JSON" "$H" "$STAMP"
-  echo "wired: $HOOKS_JSON names the hook (PreToolUse on run_command|schedule, and Stop); nothing changed"
+  echo "wired: $HOOKS_JSON names the hook (PreToolUse on run_command|schedule|invoke_subagent, and Stop); nothing changed"
 elif [ "$ACTION" = lifted ]; then
   echo "NOT WIRED, left as it is: the \"ai-management-seat-lock\" entry of $HOOKS_JSON is not the one this installer wrote (it now holds: $("$PY" -I -B "$T/wire.py" holds "$HOOKS_JSON" "$H" "$STAMP")). The user, or a session on the user's word, took it out or changed it, and only the user puts it back (the hook is proved in the real agy first):"
   echo "    $SCRIPT_DIR/$(basename "$0") --rewire"

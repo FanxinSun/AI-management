@@ -1,6 +1,6 @@
 # `workflow/` — Proactive Engineering, Analytical, Visual & Multi-Agent Playbooks
 
-Synthesized on **2026-12-15** from `51` closed multi-brand user–agent debate episodes across `177` audited conversations (`CS-001` `sPHENIX` `50` episodes across `D1`–`D7` & `G1`–`G7`; `CS-002` `odl` `ODL-DEB-001`; archived under `/mnt/d/workflow-case-studies/`).
+Synthesized on **2026-12-15** from `51` closed multi-brand user–agent debate episodes across `177` audited conversations (`CS-001` `sPHENIX` `50` episodes across `D1`–`D7` & `G1`–`G7`; `CS-002` `odl` `ODL-DEB-001`; archived under `/mnt/d/workflow-case-studies/`). The separate `CS-003` Zindi Vessel Noise fleet audit covers 36 sessions and informs Playbook 06 and the pre-seal checklist.
 
 While **Category I** (`general/regulations/`, `general/rules/`, `general/templates/`, `viz/`, and `E1`–`E39` / `P1`–`P36`) enforces **unconditional mandatory rules** (honesty, primary-source grounding, seat locks, user gates, append/retire-only ledgers, universal plot/table verification `E37`/`P34`, sentence-1 answers `E38`/`P35`, host control-plane exhaustion `E36`/`P33`, and swift single-tab browser form execution `E39`/`P36`), **`workflow/`** provides **task-phase playbooks and fast pre-delivery checklists** so AI agents (`agy`, `Claude Code`, `Codex`, `Gemini CLI`) apply strong scientific, architectural, visual, and communicative judgment **on their own without waiting for user pushes** — without imposing multi-stage scaffolding on simple one-file tasks.
 

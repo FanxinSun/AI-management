@@ -17,11 +17,27 @@ MID = '01a08056-193d-77a3-951f-5613c9ec11e8'
 NAME = 'Example Supervisor (Manager)'
 
 
+def fake(engine, pid):
+    obj = engine.Named(pid, 'codex', 'Workflow MoC' if pid == 806294 else 'exec')
+    obj.title, obj.conv = obj.name, NEW
+    return obj
+
+
 class DeliveryTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.home = Path(self.tmp.name)
+        env = patch.dict(send.os.environ, AGY_BRIDGE_HOME=str(self.home), AI_MGMT_SEAT_LOCK_DIR=str(self.home/'locks'))
+        env.start()
+        self.addCleanup(env.stop)
+        self.engine = send.seat_engine()
+        self.engine.agent_ancestor = lambda: 0
+        self.engine.codex_pid_for = lambda tid: 0
+        send.os.environ.pop('CODEX_THREAD_ID', None)
+        policy = patch.object(send, 'seat_engine', return_value=self.engine)
+        policy.start()
+        self.addCleanup(policy.stop)
         with contextlib.closing(sqlite3.connect(self.home / 'state_5.sqlite')) as db, db:
             db.execute('CREATE TABLE threads(id TEXT,name TEXT,archived INTEGER,rollout_path TEXT,history_mode TEXT,cwd TEXT,source TEXT)')
             for tid in (OLD, NEW):
@@ -81,6 +97,25 @@ class DeliveryTests(unittest.TestCase):
                            runner=run, verify=lambda *args: payload)
         self.assertEqual(result['verification'], 'queue_acknowledgment_and_exact_durable_payload')
         self.assertEqual(result['delivery'], 'pending_or_unconfirmed')
+
+    def test_receipt_classes_and_timeout(self):
+        def timeout(*a, **kw):
+            self.assertEqual(kw['env']['AI_MGMT_CODEX_SEND_HELPER'], '1')
+            raise subprocess.TimeoutExpired('queue', 12)
+        with self.assertRaises(send.SendError) as exc:
+            send.send(self.home, self.thread, 'report', self.availability, runner=timeout)
+        self.assertTrue(exc.exception.details['may_have_queued'])
+        event = json.loads((self.home/'events.jsonl').read_text())
+        self.assertEqual((event['classification'], event['lifecycle']), ('reply', 'uncertain'))
+
+    def test_manager_gate_blocks_before_queue(self):
+        self.engine.agent_ancestor = lambda: 806294
+        self.thread['name'] = 'exec'
+        with patch.object(self.engine, 'Session', side_effect=lambda pid,*a: fake(self.engine, pid)), \
+                patch.object(self.engine, 'gate', return_value=(False, 'wrong tier')), self.assertRaises(send.SendError) as error:
+            send.send(self.home, self.thread, 'do work', self.availability, runner=lambda *a,**k: self.fail())
+        self.assertFalse(error.exception.details['may_have_queued'])
+        self.assertEqual(error.exception.details['state'], 'blocked')
 
     def test_consumed_entry_does_not_claim_review(self):
         result = send.send(self.home, self.thread, 'report', self.availability,
@@ -242,6 +277,16 @@ class UnregisteredDeliveryTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.home = Path(self.tmp.name)
+        env = patch.dict(send.os.environ, AGY_BRIDGE_HOME=str(self.home), AI_MGMT_SEAT_LOCK_DIR=str(self.home/'locks'))
+        env.start()
+        self.addCleanup(env.stop)
+        self.engine = send.seat_engine()
+        self.engine.agent_ancestor = lambda: 0
+        self.engine.codex_pid_for = lambda tid: 0
+        send.os.environ.pop('CODEX_THREAD_ID', None)
+        policy = patch.object(send, 'seat_engine', return_value=self.engine)
+        policy.start()
+        self.addCleanup(policy.stop)
         self.owner = {'pid': 42, 'start_ticks': 100, 'inode': 20, 'device': 1}
         with contextlib.closing(sqlite3.connect(self.home / 'state_5.sqlite')) as db, db:
             db.execute('CREATE TABLE threads(id,name,archived,rollout_path,history_mode,cwd,source)')
@@ -271,6 +316,9 @@ class UnregisteredDeliveryTests(unittest.TestCase):
 
     def test_bridge_matches_native_payload_revision_and_creates_no_thread(self):
         result = self.bridge()
+        event = json.loads((self.home/'events.jsonl').read_text())
+        self.assertEqual(event['transport'], 'codex_first_input')
+        self.assertEqual(event['queue_message_id'], result['queue_message_id'])
         self.assertEqual(result['state'], 'queued')
         payload = send.queued_payload(self.home, result['queue_message_id'], NEW)
         self.assertEqual(send.payload_text(payload), 'Approved brief\n$(literal) 报告')
@@ -282,6 +330,15 @@ class UnregisteredDeliveryTests(unittest.TestCase):
             self.assertEqual(db.execute('SELECT count(*) FROM threads').fetchone()[0], 0)
         with self.assertRaises(send.status.StatusError):
             self.bridge()  # Even a consumed prior input retains a revision.
+
+    def test_order_blocked_before_first_input(self):
+        self.engine.agent_ancestor = lambda: 806294
+        with patch.object(self.engine, 'Session', side_effect=lambda pid,*a: fake(self.engine, pid)), \
+                patch.object(self.engine, 'gate', return_value=(False, 'blocked')), self.assertRaises(send.SendError) as error:
+            self.bridge()
+        self.assertFalse(error.exception.details['may_have_queued'])
+        with send.status.read_db(self.home / 'queue_1.sqlite') as db:
+            self.assertEqual(db.execute('SELECT count(*) FROM queued_items').fetchone()[0], 0)
 
     def test_unknown_version_and_schema_fail_without_queue(self):
         with self.assertRaises(send.SendError):

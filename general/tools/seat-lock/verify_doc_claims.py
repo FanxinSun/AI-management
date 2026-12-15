@@ -173,16 +173,24 @@ eq("agy normal line", T.normal, {"agy": ("hydrogen", "high")})
 for seat, model, want in [
     ("audit", "gemini-4-neon-medium", "ok"), ("audit", "gemini-4-neon-high", "ok"), ("audit", "gemini-4-hydrogen-xhigh", "ok"),
     ("audit", "gemini-4-hydrogen-high", "violation"), ("audit", "gemini-4-hydrogen-medium", "violation"),
-    ("audit", "Gemini 4 Neon (High)", "ok"), ("audit", "gemini-4-carbon-high", "ok"),
+    ("audit", "Gemini 4 Neon (High)", "ok"), ("audit", "gemini-4-carbon-high", "violation"),
     ("runner", "gemini-4-hydrogen-medium", "ok"), ("runner", "gemini-4-hydrogen-low", "ok"),
     ("runner", "Gemini 4 Hydrogen (Medium)", "ok"),
     ("runner", "gemini-4-hydrogen-high", "violation"), ("runner", "gemini-4-hydrogen-xhigh", "violation"),
     ("runner", "gemini-4-neon-low", "violation"),
     ("audit", "claude-opus-5-5-high", "unknown"), ("runner", "claude-sonnet-5-5-low", "unknown"),
-    ("audit", "Orchestrator (Argon)", "unknown"), ("audit", "gemini-4-argon-high", "unknown"),
-    ("executor", "gemini-4-hydrogen-high", "n/a"),
+    ("audit", "Orchestrator (Argon)", "violation"), ("audit", "gemini-4-argon-high", "unknown"),
+    ("executor", "gemini-4-hydrogen-high", "ok"),
 ]:
     eq("agy %s on %s" % (seat, model), E.tier_verdict(T, "agy", seat, A(model), normal)[0], want)
+for role in E.EXECUTOR_SEATS:
+    for model in ("Orchestrator (Neon)", "gemini-4-carbon-high"):
+        eq("reserved " + role + model, E.tier_verdict(T, "agy", role, A(model), normal)[0], "violation")
+for brand in ("agy", "codex", "claude"):
+    eq("audit low " + brand, E.tier_verdict(T, brand, "audit", ("unknown", "low"), [])[0], "violation")
+for choice in (None, "", "inherit", "flash_lite", "flash", "pro"):
+    eq("inherit %s" % choice, bool(E.decide_agy_tool("manager",False,"x","invoke_subagent",
+        {"Model":choice},"Orchestrator (Neon)")), choice in (None,"","inherit"))
 eq("agy reserved", sorted(T.reserved.get("agy", ())), ["carbon", "orchestrator"])
 C = lambda m, e: T.parse("claude", m, e)
 eq("claude: no normal line, no team", E.tier_verdict(T, "claude", "audit", C("claude-fable-5-2", "max"), [])[0], "no-reference")

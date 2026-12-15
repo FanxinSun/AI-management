@@ -4,8 +4,9 @@
 #   model     <family>  <rank>     a higher rank is a more capable model; a family is one word of the model's id
 #   effort    <level>   <rank>     a higher rank is more reasoning effort
 #   normal    <family>  <effort>   the normal executor's tier: an audit runs strictly above it, a runner strictly below
-#   reserved  <family>  -          a model kept for the manager's seat (reported by "seat-lock check", not refused)
+#   reserved  <family>  -          a model kept for the manager's seat (worker order refused, reported by seat-lock check)
 #
+# A normal effort may be a low..high band. Compare runners to its floor and audits to its ceiling.
 # A tier is compared within one brand only: the model decides first; on the same model, the effort.
 # Only what the user has set, or what the brand's own files state, is written here. A brand with no "normal"
 # line is measured against the normal executors of its own team (the sessions its manager has sent orders to);

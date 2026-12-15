@@ -63,6 +63,10 @@ keystroke (§1).
     and building; its part is organizing, planning, reasoning and the verdict. The running and building is yours: do
     it under these rules and report the evidence, and leave the verdict to the main session. Any agent can be the
     executor, Claude Code included.
+    Before accepting results, using them in dependent tasks or reporting milestone or release metrics, the
+    planner checks raw logs, metrics, row counts and `sha256sum` on disk or reviews returned primary evidence
+    from an independent audit seat. The planner owns the verdict. Executor prose and a pending audit dispatch
+    supply no verification. Aim to review in the same or next cycle.
 14. **E14 · Full runnable command at the very end (A24; user, 2026-11-22; clarified 2026-11-23).** Whenever you
     deliver a script, tool or task that the **user is meant to manually run** (download, build, manual task), you MUST
     provide the complete, exact, copy-paste ready command line(s) (with `cd <repo>` or absolute paths, and all options)
@@ -150,12 +154,15 @@ keystroke (§1).
     2026-11-28 and 2026-12-02).** When restoring sessions after a crash, restore tabs into their original windows
     identically, and resume with the exact same mode and flags as the previous run: if a session was run with
     `--dangerously-skip-permissions`, the resume command must also include it
-    (`agy --dangerously-skip-permissions -r <id>`), never dropping flags to cause interactive permission blocks. When
+    (`agy --model <tier-id> --dangerously-skip-permissions -r <id>`), never dropping flags to cause interactive permission blocks. When
     investigating a halted session or a user report of prompts, inspect the live console screen
     (`send_to_tty.sh --read <target>`) first rather than assuming a plan-level gate. When you modify, replace or
     restart a script or command that was running in a user terminal tab, relaunch it in that exact original tab (the
     user, 2026-12-02: "go back to where it came from"), never in an agent background task or left for the user to
     re-type.
+    Launch and resume workers with explicit `--model <tier-id>` and their authorized mode flags. Preserve
+    deliberate sandbox restrictions. Retire agy settings copy/restore. After `/model` verify fresh state via
+    `seat-lock seat <pid>` or `send_to_tty --read` before dispatch.
 28. **E28 · Text that leaves the machine under the user's name is shown to the user first, and nothing is uploaded
     without the user's yes (A32; user, 2026-11-30: "vessel reviewer uploaded drafted texts/docs without asking me to
     review the detailed contents"; user, 2026-12-02: "no upload without my permission").** Any text you draft that
@@ -165,6 +172,16 @@ keystroke (§1).
     leave optional text fields empty unless the user approved their text. Never upload or submit any file to an
     external site or platform under the user's account without the user's explicit yes for that upload, even under
     `/goal` or after offline checks pass.
+    Phase A. Before requesting upload or submission approval, run `~/.local/bin/chrome-ai-form inspect` on the
+    current form. Check the account, destination URL, required and optional fields (`required` in
+    `fix/chrome-remote-control/chrome_ai_form.mjs`) and exact externally visible draft. Never select or attach a
+    file before upload approval, even for inspection. Selection can upload immediately. Separately check local
+    `sha256sum` and bytes, plus schema and row count only where meaningful (structured data, excluding opaque
+    binaries, archives and PDFs).
+    Phase B. Only after explicit user approval for that upload, select the approved file and repeat
+    `~/.local/bin/chrome-ai-form inspect`. Verify the displayed filename and clean validation state. Require
+    separate explicit submission approval before `--submit`. Recheck both sides if either changes and renew any
+    approval affected.
 29. **E29 · On WSL, data goes on a Windows drive (A33; user, 2026-11-30: "for wsl, the download should go outside wsl,
     like /mnt/d or even /mnt/e").** Downloads, datasets and large outputs go under `/mnt/<drive>/` (for example
     `/mnt/d`, `/mnt/e`), never on the WSL disk (`/home`, a repository, `/tmp`); only small test runs may use the WSL
@@ -180,10 +197,16 @@ keystroke (§1).
     it runs on a model or effort above the normal executor's and checks other sessions' work independently. A
     runner runs well-planned work as it is written, on a model or effort below the normal executor's: where the
     plan does not say what to do, it stops and reports instead of working it out. Stay on the tier of your seat.
+    Align title and registration or assign a seat explicitly at first input. No reserved worker models, no
+    executor above the configured normal ceiling and no low-effort audit. Unknown telemetry proves nothing. On
+    reserved agy models specify a non-inherited subagent model.
 32. **E32 · No idling; the timer is yours (The Team Seat Lock Rule; user, 2026-12-06).** Keep the project moving:
     while any part of your order is unblocked, work on it. Never end a turn silently: tell the manager through the
     bridge when you finish, stop or are blocked (E15), in that same turn. When you wait for a job you started, set
     the timer on yourself and report when it ends: a manager sets no timer on itself and does not poll you.
+    Before stopping while waiting on background or remote work, verify a pending future wakeup for that job or a
+    running job with automatic notification. A finished synchronous `sleep`, expired check or cancelled timer
+    cannot wake you.
 33. **E33 · Beyond the handover: say it, never slip it in (The User's Words Rule; requested by the user,
     2026-12-07).** Your report lists under **Beyond the handover** everything you did, changed or left out
     against the order, or says "nothing". Never change silently an expectation, a tolerance, a name or an error
@@ -234,9 +257,19 @@ keystroke (§1).
     on one persistent `chrome-ai` tab (`9223`/`9224`): never run `Target.createTarget("about:blank")` -> `closeTarget`
     tab loops, never close a target form tab after inspecting it, never open Chrome tabs just to read public URLs
     (`curl`/`fetch` instead), and never hand-write multi-script raw-CDP `.mjs` boilerplate or re-upload already-attached
-    file cards. Once a form is open, batch-fill all immediately known fields within `<30s` while preserving any
+    file cards. Once a form is open, batch-fill all immediately known safe non-file fields within `<30s` while preserving any
     user-filled values (`preserveExisting` default; never overwrite or reload a tab the user is editing), and pass
     `--submit` only with explicit user `yes` (E28).
+    Phase A. Before requesting upload or submission approval, run `~/.local/bin/chrome-ai-form inspect` on the
+    current form. Check the account, destination URL, required and optional fields (`required` in
+    `fix/chrome-remote-control/chrome_ai_form.mjs`) and exact externally visible draft. Never select or attach a
+    file before upload approval, even for inspection. Selection can upload immediately. Separately check local
+    `sha256sum` and bytes, plus schema and row count only where meaningful (structured data, excluding opaque
+    binaries, archives and PDFs).
+    Phase B. Only after explicit user approval for that upload, select the approved file and repeat
+    `~/.local/bin/chrome-ai-form inspect`. Verify the displayed filename and clean validation state. Require
+    separate explicit submission approval before `--submit`. Recheck both sides if either changes and renew any
+    approval affected.
 ```
 <!-- END GENERATED -->
 
