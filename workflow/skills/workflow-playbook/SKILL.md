@@ -1,6 +1,6 @@
 ---
 name: workflow-playbook
-description: "Proactive engineering, data-grounding, pipeline-versioning, statistical/fitting, visual-QA, cold-reader briefing, and multi-agent milestone-sealing playbooks (~/AI-management/workflow/). Load at the start of data exploration, pipeline refactoring/upgrades, model/simulation evaluation, plot/table generation, status briefings/slides, or milestone sealing so you do high-leverage checks on your own without user pushes."
+description: "Proactive engineering, data-grounding, pipeline-versioning, statistical/fitting, visual-QA, cold-reader briefing, and multi-agent milestone-sealing playbooks (~/AI-management/workflow/). Load at the start of data exploration, pipeline refactoring/upgrades, model/simulation evaluation, plot/table generation, status briefings/slides, or milestone sealing so you do high-leverage checks on your own without user pushes. For time-sensitive routing, see Playbook 06 §7 (CS-004 empirical brand/model/effort speed tables and S6)."
 ---
 
 # Workflow Playbooks & Pre-Delivery Checklists (`~/AI-management/workflow/`)
@@ -27,6 +27,8 @@ Reading `~/AI-management/workflow/` whole is **mandatory** for every session (`g
 6. **Sealing milestones (`ok2seal`), maintaining ledgers, background jobs, or multi-agent/host ops (`E36`/`P33`):**  
    Read `/home/rog/AI-management/workflow/playbooks/06-multi-agent-and-session-hygiene.md` and run `/home/rog/AI-management/workflow/checklists/pre-seal-and-handoff.md`  
    *(Zero-zombie child-tree check; `set -o pipefail` + persistent non-`/tmp` logs; `<100 MB` git binary check; `N/N` schema parity; per-role append/retire-only ledgers; sequential step creation without mixing `DONE`/`NOT YET`; `[NO-REPLY]` token silence; exhausting non-interactive host control planes; approval-blind cross-brand peer audits.)*
+
+7. **Choosing a brand, model or effort when speed matters.** Read Playbook 06 §7 in `/home/rog/AI-management/workflow/playbooks/06-multi-agent-and-session-hygiene.md` for CS-004 response and whole-turn timings. Check seat eligibility first and use S6 in `/home/rog/AI-management/workflow/checklists/pre-seal-and-handoff.md` for live forms, dispatch, executor loops and audits.
 
 ## 2. Overview & Case-Study Provenance
 

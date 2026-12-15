@@ -9,10 +9,11 @@ Run all 6 checks before declaring any milestone, step, version (`vN`), or cross-
 - [ ] **5. Append/Retire-Only Ledgers & Clean Git Diff (`E5`, `E11`, `E20`, `E34`):** Updated project ledgers/decision logs strictly increase/retire-only (`SOLVED` / `RETIRED` / `NEGATIVE` with timestamp and reason — zero deleted history), ran `changed_paths.py`, and confirmed zero data files, build scratch, or oversized binaries (`>= 100 MB`) in `git status`.
 - [ ] **6. Bridge & Host Self-Reliance (`E15`, `E35`, `E36`):** Exhausted every non-interactive host control plane before claiming any blocker (`E36`), respected `[NO-REPLY]` on broadcast notices while reporting back to any active nudger (`E15`), and closed with explicit `Pending Probes / Open User Gates` (zero trailing `"Do you want me to...?"` offers per `E35`).
 
-## Fleet checks when relevant (CS-003)
+## Fleet checks when relevant (CS-003, CS-004)
 
 - [ ] **S1** Adjust effort only inside the seat’s explicit range. For example, where medium and high are both allowed, raise effort for synthesis and step down once it seals.
 - [ ] **S2** When useful, draft at most one independent standby task per lane. Keep it undispatched until the worker finishes and is eligible and idle. Treat turnaround under two minutes as an aspiration.
 - [ ] **S3** Compare remaining work with time to reset in each shared pool (Gemini Models, Claude, GPT). Adjust example warnings at 15% and 5% accordingly. Preserve uncommitted work with a patch or scoped stash during migration. Carry forward valid user permissions within scope. Never reuse expired approvals or transfer upload approval to another file.
 - [ ] **S4** Coach from the first raw error or one targeted `send_to_tty --read` screen. Preserve unrelated changes (E33). Scale verification to the risk and avoid routine surveillance or elaborate cryptographic checks for simple tasks.
 - [ ] **S5** Independently stress-test forecast gains and each physical device’s wall-clock schedule. Label exploratory estimates uncertain. Require primary, bit-reproducible evidence for release claims. Even reproducible full out-of-fold results cannot guarantee leaderboard gains under train/test shift.
+- [ ] **S6** For time-sensitive work, check seat locks and use [Playbook 06 §7](../playbooks/06-multi-agent-and-session-hygiene.md#7-time-sensitive-brand-model--effort-speed-selection-cs-004-s6) to select an eligible fast tier for the workload. Batch independent tool calls to reduce `steps_per_turn` and keep slow manager tiers off the live `<30s` path.

@@ -1,6 +1,6 @@
 # `workflow/` — Proactive Engineering, Analytical, Visual & Multi-Agent Playbooks
 
-Synthesized on **2026-12-15** from `51` closed multi-brand user–agent debate episodes across `177` audited conversations (`CS-001` `sPHENIX` `50` episodes across `D1`–`D7` & `G1`–`G7`; `CS-002` `odl` `ODL-DEB-001`; archived under `/mnt/d/workflow-case-studies/`). The separate `CS-003` Zindi Vessel Noise fleet audit covers 36 sessions and informs Playbook 06 and the pre-seal checklist.
+Synthesized on **2026-12-15** from `51` closed multi-brand user–agent debate episodes across `177` audited conversations (`CS-001` `sPHENIX` `50` episodes across `D1`–`D7` & `G1`–`G7`; `CS-002` `odl` `ODL-DEB-001`; archived under `/mnt/d/workflow-case-studies/`). The separate `CS-003` Zindi Vessel Noise fleet audit covers 36 sessions and informs Playbook 06 and the pre-seal checklist. The CS-004 speed benchmark covers 1,106 transcripts and 173,403 valid timed steps across 4 brands and informs time-sensitive routing in Playbook 06 §7.
 
 While **Category I** (`general/regulations/`, `general/rules/`, `general/templates/`, `viz/`, and `E1`–`E39` / `P1`–`P36`) enforces **unconditional mandatory rules** (honesty, primary-source grounding, seat locks, user gates, append/retire-only ledgers, universal plot/table verification `E37`/`P34`, sentence-1 answers `E38`/`P35`, host control-plane exhaustion `E36`/`P33`, and swift single-tab browser form execution `E39`/`P36`), **`workflow/`** provides **task-phase playbooks and fast pre-delivery checklists** so AI agents (`agy`, `Claude Code`, `Codex`, `Gemini CLI`) apply strong scientific, architectural, visual, and communicative judgment **on their own without waiting for user pushes** — without imposing multi-stage scaffolding on simple one-file tasks.
 
@@ -19,6 +19,7 @@ Reading `workflow/` is **mandatory** for every session (listed in `general/rules
 | Answering direct user questions or preparing status pages, slides, or external briefings | [`playbooks/05-communication-and-briefing-craft.md`](playbooks/05-communication-and-briefing-craft.md) | [`checklists/pre-briefing-and-reply.md`](checklists/pre-briefing-and-reply.md) |
 | Running background jobs, sealing milestones, maintaining ledgers, or multi-agent/host ops | [`playbooks/06-multi-agent-and-session-hygiene.md`](playbooks/06-multi-agent-and-session-hygiene.md) | [`checklists/pre-seal-and-handoff.md`](checklists/pre-seal-and-handoff.md) |
 | Complex agy browser tasks, deadlines or lost responses | [Playbook 06, §5](playbooks/06-multi-agent-and-session-hygiene.md#5-part-ii-for-agy-on-complex-browser-tasks) · Part II is selective | [Part I](../agy/rules/browser/AGY_BROWSER.md) applies on every page |
+| Choosing brand, model, or effort for time-sensitive tasks, `<30s` forms, or fast dispatch/audit loops | [Playbook 06, §7](playbooks/06-multi-agent-and-session-hygiene.md#7-time-sensitive-brand-model--effort-speed-selection-cs-004-s6) | [checklists/pre-seal-and-handoff.md](checklists/pre-seal-and-handoff.md) |
 
 ---
 

@@ -14,6 +14,7 @@ In accordance with `E11` (no bulk data in git) and `E29` / `P24` (WSL bulk datas
 | `CS-001` | `sPHENIX` Simulation & Reconstruction Pipelines (`TPC_Sim_Pipeline`, `sim_validation`, `3D_ClusterFindingML`) | `176` multi-brand conversations, `11,793` turns, `941` debate windows, `28` bridge relays | `50` closed episodes (`DEB-001`..`DEB-050`): `44` user-dissatisfaction episodes (`D1`–`D7`) + `43` accepted user insights (`G1`–`G7`) | `/mnt/d/workflow-case-studies/sphenix-conversation-sweep/` (`data/debates/SHA256SUMS` `54/54` `OK`) | 6 Category I mandatory updates (`A1`/`A13`/`A16`/`A28`/`A33`/`A36`/`A37`, `E1`/`E5`/`E7`/`E19`/`E20`/`E23`/`E29`/`E37`/`E38`, `P4`/`P5`/`P14`/`P15`/`P24`/`P34`/`P35`) + `workflow/playbooks/01..06-*.md` + `workflow/checklists/*.md` |
 | `CS-002` | `odl20Lite` WSL2-to-M1-Mac Migration & External USB SSD Safe Eject (`agy "odl Committee"` `c841a6cd`) | 4-brand `/home/rog/odl20Lite` inventory (`Claude Code` `6` transcripts, `agy` `c841a6cd` + `07ef0e80`, `Codex` `0`, `Gemini CLI` `0`), lines `3023`–`3216` | `1` multi-push episode (`ODL-DEB-001`): `4` premature hand-back stops (`01:48:33`–`02:01:24`) despite `Windows Admin: True`, resolved autonomously in `47s` after `5` user pushes | `/mnt/d/workflow-case-studies/odl-committee-unmount-20261215/` (`data/SHA256SUMS` `8/8` `OK`, `25/25` raw turn byte-matches) | Category I `A35`/`B40`/`E36`/`P33` (non-interactive host control-plane exhaustion) + WSL2 zero-`sudo` USB safe-eject section in `How_to_Control_Agent_Sessions_WSL.md` + `Playbook 06` §3 |
 | `CS-003` | Zindi Vessel Noise | 36 sessions | Fleet audit | `/mnt/d/workflow-case-studies/zindi-vessel-noise-conversation-sweep/report-2026-12-15-vessel-executor-model-and-care-audit.md` | M1–M5 and Playbook 06 S1–S5 |
+| `CS-004` | Cross-brand response and process speed | 1,106 transcripts and 173,403 valid timed steps across 4 brands | Speed benchmark | `/mnt/d/workflow-case-studies/cross-brand-speed-benchmark/report-2026-12-15-cross-brand-model-effort-speed-benchmark.md` | Playbook 06 §7 and S6 |
 
 ## CS-003 · Zindi Vessel Noise fleet audit
 
@@ -25,6 +26,19 @@ The index has 55 rows across four brands. The 36 extracted sessions comprise 17 
 - R15’s field read `Comment (optional)` (`R15_AGY_REPORT.md:45`). `MC-01717` and `MC-01718` concern confusing communication about an empty comment while the upload remained on hold. `MC-00098` records the separate earlier unauthorized comment complaint.
 
 ---
+
+## CS-004 · Cross-brand model, effort & seat response/process speed benchmark
+
+CS-004 covers 1,106 transcripts and 173,403 valid timed steps across 4 brands. It contributes speed guidance to Playbook 06 §7 and checklist S6. It adds no closed debate episodes or mandatory tier changes.
+
+- **Claude Code** · 61,770 identified steps out of 61,770 valid. Median 9.889 s, p90 45.094 s, 82.90% within 30 s. 1 ms resolution.
+- **Codex** · 70,329 identified steps out of 70,330 valid. Median 8.263 s, p90 35.580 s, 87.65% within 30 s. 1 ms resolution.
+- **Gemini CLI** · 557 identified steps out of 4,015 valid. Median 11.185 s, p90 22.936 s, 94.43% within 30 s. 1 ms resolution. No live seat-lock discovery.
+- **agy** · 34,549 identified steps out of 37,288 valid. Median 12.0 s, p90 37.0 s, 85.84% within 30 s. 1 s dispatch. Turns are lower bounds. 9,837 unbounded responses.
+
+For urgent interaction, executor loops, manager dispatch and long synthesis respectively, the leading observed medians were R1 claude-opus-5-5 medium (2.987 s), R2 claude-sonnet-5-5 high (4.814 s), R3 claude-opus-5-5 max (3.221 s), R4 gemini-4-hydrogen medium (12.0 s). R4 Hydrogen medium is a manager example only. Apply seat locks before using historical results. Gemini CLI turn clocks include replay artifacts.
+
+Benchmark report `/mnt/d/workflow-case-studies/cross-brand-speed-benchmark/report-2026-12-15-cross-brand-model-effort-speed-benchmark.md`. Tables and checksums `/mnt/d/workflow-case-studies/cross-brand-speed-benchmark/data/SHA256SUMS`.
 
 ## Adding Future Case Studies (`e1`–`e11`, HPC/Cloud Campaigns)
 
