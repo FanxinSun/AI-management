@@ -229,6 +229,14 @@ keystroke (§1).
     briefing places actionable open user decisions and blockers at the very top (before completed history) and defines
     project-internal flags, version codes, or ledger IDs in plain self-contained domain words on first mention. Never
     silently replace an earlier number, claim, or verdict; state `Previously X -> Now Y (because Z)` explicitly.
+39. **E39 · Swift single-tab browser & web-form execution (`chrome-ai-form`, zero tab churn, `<30s` fill-first; A38,
+    B43; 2026-12-15).** On any web-form or portal task, use `~/.local/bin/chrome-ai-form` (`open`, `inspect`, `fill`)
+    on one persistent `chrome-ai` tab (`9223`/`9224`): never run `Target.createTarget("about:blank")` -> `closeTarget`
+    tab loops, never close a target form tab after inspecting it, never open Chrome tabs just to read public URLs
+    (`curl`/`fetch` instead), and never hand-write multi-script raw-CDP `.mjs` boilerplate or re-upload already-attached
+    file cards. Once a form is open, batch-fill all immediately known fields within `<30s` while preserving any
+    user-filled values (`preserveExisting` default; never overwrite or reload a tab the user is editing), and pass
+    `--submit` only with explicit user `yes` (E28).
 ```
 <!-- END GENERATED -->
 

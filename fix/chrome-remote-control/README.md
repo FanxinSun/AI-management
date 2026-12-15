@@ -24,7 +24,7 @@ bash ~/AI-management/fix/chrome-remote-control/install-chrome-remote-control.sh
 ```
 
 This creates:
-- `~/.local/bin/chrome-ai` & `~/.local/bin/chrome-ai-watch`
+- `~/.local/bin/chrome-ai`, `~/.local/bin/chrome-ai-watch`, & `~/.local/bin/chrome-ai-form`
 - `C:\Users\<WinUser>\Desktop\Chrome (AI Control).lnk` (port `9223`) and `Chrome (AI Control 2).lnk` (port `9224`)
 - Start Menu shortcuts for both slots under `Programs\`
 
@@ -67,4 +67,40 @@ Instead of hand-chaining LLM `schedule` turns or writing ad-hoc `.mjs` scripts, 
 
 Supported flags: `--slot N`, `--all` (with `--once`), `--port N`, `--target-id ID`, `--url-match SUBSTR`, `--interval SEC` (default `30`, min `5`), `--max-seconds SEC` (exit `124`), `--once`, `--status-file PATH`, `--keep-awake` / `--no-keep-awake`, `--until-file PATH`, `--until-upload-done`, `--until-text REGEX`, `--until-idle`, `--fail-on-disconnect` (exit `3`), and `--selftest`.
 
-- **Windows Node 24 `UV_HANDLE_CLOSING` (`exit 9`) pitfall:** Calling `ws.close()` on Node 24's built-in `WebSocket` immediately before `process.exit()` triggers `Assertion failed: !(handle->flags & UV_HANDLE_CLOSING), file src\win\async.c` (`exit 9`). `chrome_ai_watch.mjs` awaits the WebSocket `close` event cleanly (`300ms` bounded) and sets `process.exitCode` rather than forcing `process.exit()`.
+- **Windows Node 24 `UV_HANDLE_CLOSING` (`exit 9`) pitfall:** Calling `ws.close()` on Node 24's built-in `WebSocket` immediately before `process.exit()` triggers `Assertion failed: !(handle->flags & UV_HANDLE_CLOSING), file src\win\async.c` (`exit 9`). `chrome_ai_watch.mjs` and `chrome_ai_form.mjs` await the WebSocket `close` event cleanly (`300ms` bounded) and set `process.exitCode` rather than forcing `process.exit()`.
+
+## Swift Single-Tab Web-Form Inspector & Filler (`chrome-ai-form`, Mandatory under `E39` / `P36`)
+
+### I. Mandatory for agy on every browser task
+
+[The agy browser rule](../../agy/rules/browser/AGY_BROWSER.md) applies to direct requests, executors and planners. Keep one writer per tab. Fetch static public documents directly when possible. Avoid custom CDP scripts, blank-tab loops, and reopening or reloading a draft.
+
+Use the correct dedicated account. Open an exact URL once, or inspect a unique existing tab without stealing focus. Both return the tab ID, current page key, field list and current values. Keep snapshots private.
+
+```bash
+chrome-ai-form open "https://example.org/forms/123" --slot 1
+# For an existing tab, use inspect instead of open.
+chrome-ai-form inspect --slot 1 --url-match "example.org/forms/123" --no-focus
+```
+
+Check the account, URL, step and labels. Supply the returned `targetId` and `pageKey` to the next command. The key fingerprints the URL, headings, controls and buttons. It excludes answers, so always verify the values separately. For a fill request, batch known, authorized answers within 30 seconds of opening the form. Leave unresolved answers blank.
+
+```bash
+chrome-ai-form fill --slot 1 --target-id "$targetId" --page-key "$pageKey" \
+  --set "City=Example" --select "Environment=Linux" --radio "External data=No"
+```
+
+* Use exact labels or unique selectors. A private `--spec` can carry fields for a single step, e.g. `{"fields":[{"selector":"#city","match":"City","value":"Example"}]}`. A spec alone cannot authorize submission or turn off preservation.
+* The helper checks changes after settling. `REVIEW_REQUIRED` (exit 4) indicates a differing preserved answer or page alert. Review even when zero fields changed. After an error, inspect the same tab before resuming. Earlier changes may already be present.
+* Use `--click-next` separately from submission. Check the new step and key after navigation or a conditional change. Keep existing answers and attachments. Use `--overwrite` only for a specifically authorized replacement in isolation.
+* E28 and P23 apply before sending text, attaching files or submitting. An attachment can upload immediately. Only use `--submit` with explicit approval and a reviewed tab and page key. Require a new site confirmation. A missing button, timeout or unknown response is inconclusive. Check the site receipt before considering another attempt.
+
+### II. Optional for complex agy tasks
+
+[Playbook 06, §5](../../workflow/playbooks/06-multi-agent-and-session-hygiene.md#5-part-ii-for-agy-on-complex-browser-tasks) covers long sessions, slow services, multiple pages and coordinated recovery. Choose only useful tactics. Ordinary forms need no extra session or handoff.
+
+### Installation and checks
+
+The existing executor rules installer places the agy block before the native instruction cutoff. Its `--agy-browser` option updates only agy's browser instructions. Install the Chrome helper with the installer above. The helper is shared by agents on this machine.
+
+The offline tests in [chrome_ai_form.test.mjs](chrome_ai_form.test.mjs) run the actual inspection, edit and navigation expressions against a synthetic DOM. They cover tab and field ambiguity, stale pages, concurrent input, exact options, read-back, and missing or stale submission confirmation. Site-specific behavior and service latency still require separate verification.

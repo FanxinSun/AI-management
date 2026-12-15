@@ -248,8 +248,17 @@ case "$MODE" in
         exit 0
         ;;
     open)
-        launch_chrome "$PORT" "$WIN_DATA_DIR" "$OPEN_URL"
-        json="$(wait_for_ready "$PORT")"
+        if json="$(fetch_version_json "$PORT")" && [[ -n "$json" ]]; then
+            SCRIPT_SELF_DIR="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
+            if [[ -x "${SCRIPT_SELF_DIR}/chrome-ai-form" ]]; then
+                "${SCRIPT_SELF_DIR}/chrome-ai-form" open "$OPEN_URL" --slot "$SLOT" >/dev/null
+            else
+                launch_chrome "$PORT" "$WIN_DATA_DIR" "$OPEN_URL"
+            fi
+        else
+            launch_chrome "$PORT" "$WIN_DATA_DIR" "$OPEN_URL"
+            json="$(wait_for_ready "$PORT")"
+        fi
         printf '%s' "$json" | extract_ws
         ;;
     ensure|ws|json)

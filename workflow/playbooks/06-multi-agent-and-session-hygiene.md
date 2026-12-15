@@ -34,3 +34,15 @@ Before declaring any step, handover, or milestone `DONE` / sealed:
 
 - At major scientific, statistical, or release checkpoints — or whenever a single thread stagnates across two tuning rounds (`P14`) — commission a read-only **cross-brand** audit session (on an `audit`-tier model per `E31`/`P26`, writing to its own watermarked audit ledger).
 - **Approval-blind evaluation:** Brief the auditor on the raw files, primary specification, and claims to test — **without** priming it that "the builder/user already approved this." Prior conversational agreement in the builder thread carries zero weight against independent primary-source re-derivation (`P5`).
+
+## 5. Part II for agy on complex browser tasks
+
+[Part I](../../agy/rules/browser/AGY_BROWSER.md) applies to every Chrome task. For routine pages, inspect once, perform the authorized action and verify the result. For complex work, choose only the tactics that save time or reduce errors. Reading this section under E17 does not require using any tactic.
+
+| When it helps | Option |
+|---|---|
+| A large conversation or slow model turns delay an urgent form | A manager can use an available, authorized [browser executor](../../agy/rules/model-tier-setup/The_Agy_Model_Tier_Rule.md) with a short brief. Include the deadline, account, tab, current step, known answers, missing evidence and approval boundaries. |
+| Answers depend on archives, code or several files | Prepare a field map and verified attachment paths in advance. Run independent checks in parallel with filling known fields. Keep other workers away from the live tab. |
+| The form branches or spans pages | Work in page-sized batches. Save a minimal private checkpoint of the step, verified fields and pending items. Refresh the page key after navigation or a change to the available questions. |
+| The interface or model stalls near a deadline | Compare time waiting for the next tool call with time inside the tool. At the 30-second mark, consider switching to an already authorized, available operator such as Codex. Transfer control only after the previous writer stops and outstanding actions are accounted for. A timeout grants no authority. |
+| A response was lost | Reconcile the live draft, attachment cards and site history against the checkpoint. Resume verified missing work only. If the outcome is uncertain, keep it pending. |

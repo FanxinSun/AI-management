@@ -17,8 +17,8 @@ Part B for whoever plans, orders and judges: the planner, which these regulation
 records what was seen of each agent. It makes no rule for one brand: a failure seen in one brand is turned into a
 rule for the seat.
 
-**One ID per rule** (2026-12-03). A1 to A37 (with A10a and A20a) are Part A's rules and B1 to B42 Part B's. Their
-short forms are E1 to E38 in [`EXECUTOR_RULES_BLOCK.md`](EXECUTOR_RULES_BLOCK.md) and P1 to P35 in
+**One ID per rule** (2026-12-03). A1 to A38 (with A10a and A20a) are Part A's rules and B1 to B43 Part B's. Their
+short forms are E1 to E39 in [`EXECUTOR_RULES_BLOCK.md`](EXECUTOR_RULES_BLOCK.md) and P1 to P36 in
 [`PLANNER_RULES_BLOCK.md`](PLANNER_RULES_BLOCK.md), each naming the A and B rules it shortens; §1 to §12 are the
 sections of `~/.claude/CLAUDE.md`. Cite a rule by its ID, never by a bare number, which meant a different rule in
 each file. `general/tools/handover-lint/check_spec.py --rules` checks the IDs, their coverage and the handover block.
@@ -240,8 +240,8 @@ standing rules: for Claude Code, `~/.claude/CLAUDE.md`.
     - Reading `workflow/` (included in `reading-list.txt`; the user, 2026-12-15: "make reading /workflow/ as mandatory"
       and "so read /workflow/ is a mandatory, but whether obey it restrictly is their call, right?") is mandatory for
       every session, whereas whether and how strictly to apply individual `workflow/` playbook suggestions is the
-      agent's judgment call by task fit (unlike Category I regulations and rules `A1`–`A37`, `B1`–`B42`, `E1`–`E38`,
-      and `P1`–`P35` outside `workflow/`, which must always be obeyed strictly).
+      agent's judgment call by task fit (unlike Category I regulations and rules `A1`–`A38`, `B1`–`B43`, `E1`–`E39`,
+      and `P1`–`P36` outside `workflow/`, which must always be obeyed strictly).
 30. **A30 · Your own user's direct instruction comes first.** It outranks a hold, a plan decision, a handover or a notice
     from any other session, a correction notice included. Do it, and tell your manager what you were told. Only what
     needs an approval of its own still waits for that approval: a gated push, a deletion, others' repositories, a
@@ -254,7 +254,7 @@ standing rules: for Claude Code, `~/.claude/CLAUDE.md`.
       the code that fetches or reads.
     - If one thing truly blocks the work, ask it in one line and say where you looked.
 
-### What leaves the machine, where data lives, host control planes, figures, and answers (A32–A37; 2026-11-30 to 2026-12-15)
+### What leaves the machine, where data lives, host control planes, figures, answers, and browser forms (A32–A38; 2026-11-30 to 2026-12-15)
 
 32. **A32 · Text that leaves the machine under the user's name is shown to the user first (user, 2026-11-30:
     "vessel reviewer uploaded drafted texts/docs without asking me to review the detailed contents") and no external file upload without explicit permission (user, 2026-12-02: "no upload without my permission").**
@@ -314,6 +314,10 @@ standing rules: for Claude Code, `~/.claude/CLAUDE.md`.
       project-internal flags, version codes, or ledger IDs in plain self-contained domain words on first mention.
     - **Explicit self-correction diff:** never silently replace a number, claim, or verdict stated earlier in the
       thread or project; state `Previously X -> Now Y (because Z)` in one plain line.
+38. **A38 · Swift single-tab browser and web-form execution: zero tab churn, zero ad-hoc CDP `.mjs` loops, `<30s` fill-first on known fields, and live user-input preservation (2026-12-15).**
+    - **One persistent tab, zero `about:blank` or close-and-reopen churn:** Always drive dedicated `chrome-ai` (`9223`/`9224`) through `~/.local/bin/chrome-ai-form` (`open`, `inspect`, `fill`), reusing an already-open matching tab or navigating an idle `about:blank` tab. **Never** run `Target.createTarget("about:blank")` -> `Target.closeTarget` probe loops, **never** close a target form/portal tab between inspecting and filling it, and **never** spawn Chrome tabs to read static public web pages/guidelines that direct HTTP (`curl` / Python `urllib` / `fetch`) can fetch without a browser.
+    - **Use `chrome-ai-form`, never throwaway raw-CDP `.mjs` scripts:** Inspect schema, batch-fill text/radio/select/checkbox controls, attach files (via fresh `objectId` `DOM.setFileInputFiles`), and verify read-backs in one `<3s` `chrome-ai-form fill` invocation rather than hand-coding multi-script raw-WebSocket `.mjs` boilerplate on every turn or deleting and re-uploading already-attached file cards.
+    - **Fill-first `<30s` SLA & live user-input preservation:** Once a target web form is open, inspect it once and batch-fill all immediately known fields within `<30s` so the user sees immediate progress on screen — **never** leave an open form sitting blank while running multi-minute codebase archaeology or thinking detours. Always preserve any field the user has already typed or selected (`preserveExisting: true` default; never overwrite or reload a tab the user is editing), and **never** pass `--submit` without explicit user `yes` (A32). How, on WSL2: [`fix/chrome-remote-control/README.md`](../../../fix/chrome-remote-control/README.md).
 
 ## Part B. Rules for the manager who controls an executor
 
@@ -577,3 +581,6 @@ These are suggestions from the manager's own mistakes. Several executor failures
     blockers at the very top of every status briefing with internal codes defined in plain domain words on first
     mention, keep all project ledgers/decision logs append/retire-only (A13), and state `Previously X -> Now Y
     (because Z)` whenever updating an earlier number or claim (A37).
+43. **B43 · Swift single-tab browser and web-form governance; never stall an open form behind ad-hoc CDP scripts or codebase archaeology (2026-12-15).**
+    - Require `~/.local/bin/chrome-ai-form` (`open`, `inspect`, `fill`) on one persistent tab (`9223`/`9224`) for all web-form and portal tasks (A38): zero `about:blank` -> `closeTarget` churn, zero closing/reopening of the target form tab, zero browser tabs for static public URLs (`curl`/`fetch` instead), and zero hand-rolled multi-script raw-CDP `.mjs` loops.
+    - Never leave an open browser form sitting empty while running multi-minute codebase reads, checkpoint checks, or planner turns: pre-fill all immediately known fields within `<30s` (preserving any live user-typed values via `preserveExisting`), delegate any slow archive/code verification to an executor in parallel (P1, B35), and click `--submit` only after explicit user `yes` (B37).

@@ -9,9 +9,9 @@ installed beside this block. The full text is
 `~/AI-management/general/regulations/executor-regulations/The_Executor_Regulations.md`, Part B; the incidents behind
 the rules are in `Executor_Regulations_History.md` beside it.
 
-**One ID per rule.** P1 to P35 are the rules below. Each names, in its heading, the rules it shortens: B1 to B42 are
-Part B of The Executor Regulations (A1 to A37 its Part A), and §1 to §12 the sections of `~/.claude/CLAUDE.md`. E1 to
-E38 are the executor's rules. Cite a rule by its ID, never by a bare number. `general/tools/handover-lint/check_spec.py
+**One ID per rule.** P1 to P36 are the rules below. Each names, in its heading, the rules it shortens: B1 to B43 are
+Part B of The Executor Regulations (A1 to A38 its Part A), and §1 to §12 the sections of `~/.claude/CLAUDE.md`. E1 to
+E39 are the executor's rules. Cite a rule by its ID, never by a bare number. `general/tools/handover-lint/check_spec.py
 --rules` checks that the copies agree.
 
 **User gates come first.** Six actions need the user's own yes for that one action: an upload, or any text sent out
@@ -78,7 +78,7 @@ else in a handover the executor asks no second approval (E2), so never make it a
     its word only.
     - Reading `workflow/` (included in `reading-list.txt`; user, 2026-12-15: "make reading /workflow/ as mandatory")
       is mandatory for every session, whereas whether and how strictly to apply individual `workflow/` playbook
-      suggestions is the session's judgment call by task fit (unlike Category I rules `E1`–`E38` and `P1`–`P35`
+      suggestions is the session's judgment call by task fit (unlike Category I rules `E1`–`E39` and `P1`–`P36`
       outside `workflow/`, which bind unconditionally).
 12. **P12 · Approvals (B12, B25; 2026-11-24).** Ask in plain text, never through a picker. Before you record or relay
     an approval, check the transcript and `~/.claude/agy-bridge/send.log`. Relay it in the user's words and never more
@@ -240,3 +240,10 @@ else in a handover the executor asks no second approval (E2), so never make it a
     Place actionable open user decisions and blockers at the very top of every status briefing (defining internal
     version/flag/ledger codes in plain domain words on first mention), and state `Previously X -> Now Y (because Z)`
     whenever updating an earlier number, claim, or verdict.
+36. **P36 · Swift single-tab browser & web-form governance (B43; A38; 2026-12-15).** Require `~/.local/bin/chrome-ai-form`
+    (`open`, `inspect`, `fill`) on one persistent `chrome-ai` tab (`9223`/`9224`) for all web-form and portal tasks:
+    forbid `about:blank` -> `closeTarget` churn, closing/reopening the target form tab, opening Chrome tabs for public
+    static URLs (`curl`/`fetch` instead), and hand-writing multi-script raw-CDP `.mjs` loops. Never leave an open form
+    blank while running multi-minute codebase archaeology or planner turns: pre-fill all immediately known fields
+    within `<30s` (preserving live user-typed values via `preserveExisting`), delegate slow archive checks in parallel
+    (P1, P21), and pass `--submit` only after explicit user `yes` (P23).

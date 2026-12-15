@@ -226,6 +226,20 @@ How rules A35 and B40 of the Executor Regulations (E36, P33) apply on WSL2 (`202
   3. Confirm `Get-Partition -DriveLetter <X> | Get-Disk` has `BusType -eq 'USB'` (never offline internal `NVMe` system disks!), then run `Write-VolumeCache -DriveLetter <X>` followed by `Set-Disk -Number <N> -IsOffline $true` — cleanly severing `Plan9FileSystem`'s volume handle without Linux `sudo` and without disturbing `/mnt/c`, `/mnt/d`, or running WSL2 sessions.
   4. Invoke `cfgmgr32.dll` `CM_Request_Device_EjectW` on the USB parent device instance (`DEVPKEY_Device_Parent`, `USB\VID_...`) and verify `rc == 0`, `vetoType == 0`, and PnP problem state `CM_PROB_HELD_FOR_EJECT` ("Safe to Remove Hardware"), plus `Get-Disk` / `mount | grep '/mnt/<drive>'`.
 
+## Swift single-tab Chrome web-form execution (`chrome-ai-form`, `E39` / `P36`, 2026-12-15)
+
+Rules A38 and B43 of the Executor Regulations (E39, P36) apply when an agent fills or inspects a browser form or portal on WSL2.
+
+- **Use `~/.local/bin/chrome-ai-form` (`fix/chrome-remote-control/README.md`), never throwaway raw-CDP `.mjs` scripts.**
+  - `chrome-ai-form open "<url>" --slot 1` reuses an already-open matching tab without reloading (or navigates an idle `about:blank` tab) and prints the hydrated field schema + live user-filled values in `~1s`.
+  - `chrome-ai-form inspect --slot 1 --url-match "<substr>" --no-focus` reads live form progress in `~1s` without stealing window focus or closing the tab.
+  - **agy sessions** load [Part I](../../../agy/rules/browser/AGY_BROWSER.md) once per revision and apply it to every page, including in resumed conversations. Check the account and current step, then use the returned identifiers in `chrome-ai-form fill --slot 1 --target-id "$targetId" --page-key "$pageKey" --set "Field=Value" --radio "Q=Opt"`. Keep one writer, preserve existing input, check the read-back and resolve any `REVIEW_REQUIRED` result. Upload and submission each require explicit approval. A timeout leaves the outcome unconfirmed.
+  - [Part II](../../../workflow/playbooks/06-multi-agent-and-session-hygiene.md#5-part-ii-for-agy-on-complex-browser-tasks) offers optional tactics for complex work. A routine page needs no extra operator.
+- **Three strictly forbidden browser behaviors (`E39`, `P36`):**
+  1. Never run `Target.createTarget("about:blank")` -> `Target.closeTarget` probe loops, and never open Chrome tabs just to read public web pages/articles (`curl` / Python `urllib` / `fetch` instead).
+  2. Never close a target form/portal tab after scraping it, and never delete/re-upload already-attached file cards unless replacing an outdated file (`--overwrite`).
+  3. Never leave an open form sitting blank for minutes while running deep codebase archaeology: batch-fill all immediately known fields within `<30s` first, and pass `--submit` only after explicit user `yes` (`E28`).
+
 ## Caveats
 
 - Long text arrives in chunks of about 16 bytes, like fast typing, not as one paste.

@@ -1,0 +1,152 @@
+#!/usr/bin/env bash
+# WSL2 wrapper for chrome_ai_form.mjs (runs on Windows node.exe with </dev/null).
+# Automatically ensures the target Chrome AI Control slot is running on `open`,
+# passes Linux --spec files safely via base64 env (zero \\wsl.localhost UNC issues),
+# converts WSL file upload paths via wslpath -w, and writes --out atomically on WSL or Windows.
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
+NODE_EXE="${CHROME_AI_NODE_EXE:-/mnt/c/Program Files/nodejs/node.exe}"
+CMD_EXE="/mnt/c/WINDOWS/System32/cmd.exe"
+CHROME_AI_BIN="${SCRIPT_DIR}/chrome-ai"
+[[ -x "$CHROME_AI_BIN" ]] || CHROME_AI_BIN="$HOME/.local/bin/chrome-ai"
+
+if [[ ! -x "$NODE_EXE" ]]; then
+  echo "chrome-ai-form: Windows node.exe not found at $NODE_EXE" >&2
+  exit 1
+fi
+
+if [[ -n "${CHROME_AI_WIN_USER:-}" ]]; then
+  WIN_USER="$CHROME_AI_WIN_USER"
+elif [[ -d "/mnt/c/Users/${USER^^}/AppData/Local" ]]; then
+  WIN_USER="${USER^^}"
+elif [[ -d "/mnt/c/Users/${USER}/AppData/Local" ]]; then
+  WIN_USER="${USER}"
+elif [[ -d "/mnt/c/Users/ROG/AppData/Local" ]]; then
+  WIN_USER="ROG"
+elif [[ -x "$CMD_EXE" ]]; then
+  WIN_USER="$( (cd /mnt/c && "$CMD_EXE" /d /c "echo %USERNAME%" </dev/null 2>/dev/null) | tr -d '\r\n' || true)"
+  [[ -z "$WIN_USER" || "$WIN_USER" == "%USERNAME%" ]] && WIN_USER="ROG"
+else
+  WIN_USER="ROG"
+fi
+
+fast_win_path() {
+  local p="$1"
+  if [[ "$p" =~ ^/mnt/([a-zA-Z])/(.*)$ ]]; then
+    local drv="${BASH_REMATCH[1]^^}"
+    local rest="${BASH_REMATCH[2]//\//\\}"
+    printf '%s:\\%s' "$drv" "$rest"
+  else
+    wslpath -w "$p"
+  fi
+}
+
+WIN_STAGE_DIR="/mnt/c/Users/${WIN_USER}/AppData/Local/chrome-remote-control"
+LOCAL_MJS="${WIN_STAGE_DIR}/chrome_ai_form.mjs"
+if [[ ! -f "$LOCAL_MJS" ]]; then
+  mkdir -p "$WIN_STAGE_DIR"
+  cp -f "$SCRIPT_DIR/chrome_ai_form.mjs" "$LOCAL_MJS"
+fi
+MJS_WIN="$(fast_win_path "$LOCAL_MJS")"
+
+SLOT="${CHROME_AI_SLOT:-1}"
+IS_OPEN=0
+OPEN_URL=""
+SPEC_B64=""
+WSL_OUT_FILE=""
+WIN_TMP_OUT=""
+
+args=()
+while (($#)); do
+  case "$1" in
+    open)
+      IS_OPEN=1
+      args+=("open")
+      shift
+      if [[ $# -ge 1 && "$1" != -* ]]; then
+        OPEN_URL="$1"
+        args+=("$1")
+        shift
+      fi
+      ;;
+    --slot)
+      [[ $# -ge 2 ]] || { echo "missing value for --slot" >&2; exit 2; }
+      SLOT="$2"
+      args+=("--slot" "$2")
+      shift 2
+      ;;
+    --slot=*)
+      SLOT="${1#*=}"
+      args+=("$1")
+      shift
+      ;;
+    --spec)
+      [[ $# -ge 2 ]] || { echo "missing value for --spec" >&2; exit 2; }
+      [[ -f "$2" ]] || { echo "chrome-ai-form: --spec file not found: $2" >&2; exit 2; }
+      SPEC_B64="$(base64 -w0 "$2")"
+      shift 2
+      ;;
+    --file)
+      [[ $# -ge 2 ]] || { echo "missing value for --file" >&2; exit 2; }
+      kv="$2"
+      k="${kv%%=*}"
+      v="${kv#*=}"
+      if [[ "$v" == /* && -e "$v" ]]; then
+        if [[ "$v" == /mnt/[a-zA-Z]/* ]]; then
+          v="$(fast_win_path "$v")"
+        else
+          # Copy WSL-internal file (/home/...) into Windows staging dir so Chrome.exe on Windows can read it directly
+          mkdir -p "${WIN_STAGE_DIR}/uploads"
+          staged="${WIN_STAGE_DIR}/uploads/$(basename "$v")"
+          cp -f "$v" "$staged"
+          v="$(fast_win_path "$staged")"
+        fi
+      fi
+      args+=("--file" "${k}=${v}")
+      shift 2
+      ;;
+    --out)
+      [[ $# -ge 2 ]] || { echo "missing value for --out" >&2; exit 2; }
+      WSL_OUT_FILE="$2"
+      if [[ "$WSL_OUT_FILE" == /mnt/[a-zA-Z]/* ]]; then
+        args+=("--out" "$(fast_win_path "$WSL_OUT_FILE")")
+        WSL_OUT_FILE=""
+      else
+        mkdir -p "$WIN_STAGE_DIR"
+        WIN_TMP_OUT="${WIN_STAGE_DIR}/out_$$.json"
+        args+=("--out" "$(fast_win_path "$WIN_TMP_OUT")")
+      fi
+      shift 2
+      ;;
+    *)
+      args+=("$1")
+      shift
+      ;;
+  esac
+done
+
+# On `open <url>`, if the target Chrome slot is not running yet, start it directly at <url> (zero about:blank flash!).
+if (( IS_OPEN )) && [[ -n "$OPEN_URL" ]] && [[ -x "$CHROME_AI_BIN" ]]; then
+  if ! "$CHROME_AI_BIN" --slot "$SLOT" --status >/dev/null 2>&1; then
+    "$CHROME_AI_BIN" --slot "$SLOT" --open "$OPEN_URL" >/dev/null
+  fi
+fi
+
+rc=0
+if [[ -n "$SPEC_B64" ]]; then
+  (cd /mnt/c && WSLENV="${WSLENV:+${WSLENV}:}CHROME_AI_SPEC_B64" CHROME_AI_SPEC_B64="$SPEC_B64" "$NODE_EXE" "$MJS_WIN" "${args[@]}" </dev/null) || rc=$?
+else
+  (cd /mnt/c && "$NODE_EXE" "$MJS_WIN" "${args[@]}" </dev/null) || rc=$?
+fi
+
+if (( rc == 0 || rc == 4 )) && [[ -n "$WSL_OUT_FILE" && -f "$WIN_TMP_OUT" ]]; then
+  mkdir -p "$(dirname "$WSL_OUT_FILE")"
+  cp -f "$WIN_TMP_OUT" "${WSL_OUT_FILE}.partial"
+  mv -f "${WSL_OUT_FILE}.partial" "$WSL_OUT_FILE"
+  rm -f "$WIN_TMP_OUT"
+elif [[ -n "$WIN_TMP_OUT" ]]; then
+  rm -f "$WIN_TMP_OUT" 2>/dev/null || true
+fi
+
+exit "$rc"

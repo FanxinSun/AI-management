@@ -54,7 +54,7 @@ Every session MUST read the entire `~/AI-management` rule set **at least once** 
 35. `workflow/checklists/pre-briefing-and-reply.md`
 36. `workflow/case-studies/README.md`
 
-**Mandatory reading vs. task-fit judgment for `workflow/` (set by the user, 2026-12-15: `"make reading /workflow/ as mandatory"` and `"so read /workflow/ is a mandatory, but whether obey it restrictly is their call, right?"`):** Reading every `workflow/` document (items 26 to 36) whole is **mandatory** for every session (`E17`), and after any playbook update only the changed file(s) need to be re-read. Unlike Category I regulations and rules outside `workflow/` (items 1 to 25; `A1`–`A37`, `B1`–`B42`, `E1`–`E38`, `P1`–`P35`), which bind unconditionally on every task, **whether and how strictly to apply individual `workflow/` playbook suggestions is the agent's judgment call by task fit** (do not over-engineer simple tasks where multi-stage scaffolding adds no value).
+**Mandatory reading vs. task-fit judgment for `workflow/` (set by the user, 2026-12-15: `"make reading /workflow/ as mandatory"` and `"so read /workflow/ is a mandatory, but whether obey it restrictly is their call, right?"`):** Reading every `workflow/` document (items 26 to 36) whole is **mandatory** for every session (`E17`), and after any playbook update only the changed file(s) need to be re-read. Unlike Category I regulations and rules outside `workflow/` (items 1 to 25; `A1`–`A38`, `B1`–`B43`, `E1`–`E39`, `P1`–`P36`), which bind unconditionally on every task, **whether and how strictly to apply individual `workflow/` playbook suggestions is the agent's judgment call by task fit** (do not over-engineer simple tasks where multi-stage scaffolding adds no value).
 
 ### How to acknowledge
 

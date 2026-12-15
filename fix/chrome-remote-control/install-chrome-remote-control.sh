@@ -47,13 +47,17 @@ mkdir -p "$BIN_DIR" "$SHARE_DIR"
 install -m 0755 "$SCRIPT_DIR/chrome-ai" "$SHARE_DIR/chrome-ai"
 install -m 0755 "$SCRIPT_DIR/chrome-ai-watch" "$SHARE_DIR/chrome-ai-watch"
 install -m 0644 "$SCRIPT_DIR/chrome_ai_watch.mjs" "$SHARE_DIR/chrome_ai_watch.mjs"
+install -m 0755 "$SCRIPT_DIR/chrome-ai-form" "$SHARE_DIR/chrome-ai-form"
+install -m 0644 "$SCRIPT_DIR/chrome_ai_form.mjs" "$SHARE_DIR/chrome_ai_form.mjs"
 install -m 0755 "$SCRIPT_DIR/install-chrome-remote-control.sh" "$SHARE_DIR/install-chrome-remote-control.sh"
 ln -sfn "$SHARE_DIR/chrome-ai" "$BIN_DIR/chrome-ai"
 ln -sfn "$SHARE_DIR/chrome-ai-watch" "$BIN_DIR/chrome-ai-watch"
+ln -sfn "$SHARE_DIR/chrome-ai-form" "$BIN_DIR/chrome-ai-form"
 
 WIN_LOCAL_DIR="/mnt/c/Users/${WIN_USER}/AppData/Local/chrome-remote-control"
 mkdir -p "$WIN_LOCAL_DIR"
 install -m 0644 "$SCRIPT_DIR/chrome_ai_watch.mjs" "$WIN_LOCAL_DIR/chrome_ai_watch.mjs"
+install -m 0644 "$SCRIPT_DIR/chrome_ai_form.mjs" "$WIN_LOCAL_DIR/chrome_ai_form.mjs"
 
 if (( ! NO_SHORTCUTS )); then
     WIN_CHROME="C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe"
@@ -86,4 +90,5 @@ fi
 
 "$BIN_DIR/chrome-ai" --selftest
 "$BIN_DIR/chrome-ai-watch" --selftest
-log "installed chrome-ai and chrome-ai-watch: $BIN_DIR/chrome-ai -> $SHARE_DIR/chrome-ai"
+"$BIN_DIR/chrome-ai-form" --selftest
+log "installed chrome-ai, chrome-ai-watch, and chrome-ai-form: $BIN_DIR/chrome-ai -> $SHARE_DIR/chrome-ai"

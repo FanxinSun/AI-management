@@ -5,7 +5,7 @@ description: "Proactive engineering, data-grounding, pipeline-versioning, statis
 
 # Workflow Playbooks & Pre-Delivery Checklists (`~/AI-management/workflow/`)
 
-Reading `~/AI-management/workflow/` whole is **mandatory** for every session (`general/rules/mandatory-repo-read/reading-list.txt` under `E17`), while **whether and how strictly to apply individual playbook tactics is your judgment call by task fit** — unlike Category I regulations and rules outside `workflow/` (`E1`–`E38`, `P1`–`P35`), which bind unconditionally. These playbooks distill `51` empirical multi-agent debate episodes into proactive checks so you avoid recurring dissatisfaction modes (`D1`–`D7`) and execute high-value engineering/scientific practices (`G1`–`G7`) autonomously without over-engineering simple tasks.
+Reading `~/AI-management/workflow/` whole is **mandatory** for every session (`general/rules/mandatory-repo-read/reading-list.txt` under `E17`), while **whether and how strictly to apply individual playbook tactics is your judgment call by task fit** — unlike Category I regulations and rules outside `workflow/` (`E1`–`E39`, `P1`–`P36`), which bind unconditionally. These playbooks distill `51` empirical multi-agent debate episodes into proactive checks so you avoid recurring dissatisfaction modes (`D1`–`D7`) and execute high-value engineering/scientific practices (`G1`–`G7`) autonomously without over-engineering simple tasks.
 
 ## 1. Phase Router — Read Only the File Matching Your Current Task Phase
 
