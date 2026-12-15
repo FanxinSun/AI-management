@@ -24,12 +24,14 @@ A seat is read from a session's name, by whole words, in any letter case.
 
 | Seat | Words in the name | What the seat is | Tier |
 |---|---|---|---|
-| **manager** | Manager, Router, Committee, CEO, CTO, Planner | plans, conducts, controls and judges | the user's choice |
+| **manager** | Manager, Router, Committee, MoC, CEO, CTO, Planner | plans, conducts, controls and judges | the user's choice |
 | manager, hybrid | one of those, and Dirty | also does the jobs on its own topic itself | the user's choice |
 | **audit** | Audit, Auditor | a special executor: checks other sessions' work independently | strictly above the normal executor's |
 | **runner** | Runner | runs well-planned work as it is written, with little thinking of its own | strictly below the normal executor's |
 | **executor** | Executor, Exec, Prep, Tree | the normal executor: the hands-on work | the brand's normal tier |
 
+- **`MoC` (`Member of Committee`) is a manager marker, same level as `Committee`** (the user, 2026-12-15: "for all
+  brands, now MoC (member of Committee) is recognized as manager level session, same level as Committee").
 - A manager's word wins over an executor's word in the same name. A session with none of these words has no seat:
   no lock below applies to it, and every other rule still does.
 - **Only the user seats a manager.** The manager's words count in the title the user gave and nowhere else:

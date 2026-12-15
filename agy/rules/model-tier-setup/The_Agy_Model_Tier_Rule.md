@@ -1,13 +1,13 @@
 # The `agy` Model Tier & Single-Model Executor Setup Rule
 
-**Rule (set by the user, 2026-12-05; the runner's and the audit's tiers amended by the user on 2026-12-06, see the table and the note under it):** every Antigravity CLI (`agy`) executor runs on an explicit **single model** matched to its seat—never on `Orchestrator` (`gemini-pro-orchestrator*`) and never on `Carbon` (`gemini-4-carbon-*`), which is reserved for the Committee / Manager / Planner seat:
+**Rule (set by the user, 2026-12-05; the runner's and the audit's tiers amended by the user on 2026-12-06, see the table and the note under it):** every Antigravity CLI (`agy`) executor runs on an explicit **single model** matched to its seat—never on `Orchestrator` (`gemini-pro-orchestrator*`) and never on `Carbon` (`gemini-4-carbon-*`), which is reserved for the Committee / MoC / Manager / Planner seat:
 
 | Seat | Approved `agy` Model (`--model` / `/model`) | Notes |
 |---|---|---|
 | **Normal executor** (`tree`, `prep`, training, feature engineering, script delivery, browser/cloud execution) | **`gemini-4-hydrogen-high`** (`Gemini 4 Hydrogen (High)`) | Default executor setting. Fast single-model execution with zero dual-pass `Orchestrator` overhead. |
 | **Runner** (well-planned runs and procedural loops; the user, 2026-12-06) | **`gemini-4-hydrogen-medium`** (or `gemini-4-hydrogen-low`) | Strictly below the normal executor's tier: a runner runs the plan as written, with little thinking of its own. Until 2026-12-06 this table put `runner` with the normal executors and called `medium` "acceptable"; the user's rule of 2026-12-06 replaces that. |
 | **Audit / fail-closed verifier / subtle review executor** (including when an `agy` session replaces a quota-exhausted `codex` auditor) | **`gemini-4-neon-high`** (`Gemini 4 Neon (High)`) *(or `gemini-4-neon-medium` for lighter checks)* | Strictly above the normal executor's tier (the user, 2026-12-06). Extra reasoning depth catches subtle schema, boundary, and fail-closed verification edge cases without consuming `Carbon`. |
-| **Committee / Manager / Planner** | **`gemini-4-carbon-high`** (`Gemini 4 Carbon (High)`), **`gemini-4-neon-xhigh`**, or **`Orchestrator`** (as set by the user) | Frontier tier (`Carbon > Neon > Hydrogen`); reserved strictly for planning, architecture, and verdicting. |
+| **Committee / MoC / Manager / Planner** | **`gemini-4-carbon-high`** (`Gemini 4 Carbon (High)`), **`gemini-4-neon-xhigh`**, or **`Orchestrator`** (as set by the user) | Frontier tier (`Carbon > Neon > Hydrogen`); reserved strictly for planning, architecture, and verdicting. |
 
 **Amended 2026-12-06** (the user: "audit is a special executor, with a higher model/effort compared with normal
 executor; runner ... has a lower model/effort compared with normal executor"). The bridge refuses a manager's order

@@ -36,7 +36,7 @@ cat > "$H.partial" <<'EOF'
 # Seat locks of the manager/executor team setup (the user, 2026-12-06). Rule text:
 #   @REPO@/general/rules/team-seat-locks/The_Team_Seat_Lock_Rule.md
 #   pretool : PreToolUse (Bash|ScheduleWakeup|CronCreate|Skill|Monitor|RemoteTrigger). A session seated as a manager
-#             (Manager, Router, Committee, CEO, CTO or Planner in the name its user gave it) puts no timer and no
+#             (Manager, Router, Committee, MoC, CEO, CTO or Planner in the name its user gave it) puts no timer and no
 #             repeated check on itself, and does no running, building or installing; with +Dirty in the name it may
 #             run its on-topic jobs. Subagents and workflow agents are left alone.
 #   stop    : Stop. A session with an unanswered order from a live manager reports before it stops; a manager whose
@@ -74,6 +74,9 @@ silent() { local out; out="$(cat; printf x)"; [ "$out" = x ]; }
 call() { jq -n --arg t "$1" --argjson i "$2" '{tool_name:$t, tool_input:$i}'; }
 
 call CronCreate '{"cron":"*/5 * * * *"}'               | as "e1 Committee" pretool | denied     # a timer on a manager
+call CronCreate '{"cron":"*/5 * * * *"}'               | as "AI management MoC" pretool | denied # MoC is a manager
+call Bash '{"command":"cd b && make -j4"}'              | as "AI management MoC" pretool | denied # MoC labour lock
+call Bash '{"command":"cd b && make -j4"}'              | as "MoC+Dirty" pretool | silent         # MoC+Dirty hybrid
 call ScheduleWakeup '{"delaySeconds":600}'              | as "e2 viz planner" pretool | denied   # Planner is a manager
 call Bash '{"command":"cd b && make -j4"}'              | as "e1 Committee" pretool | denied     # a build
 call Bash '{"command":"while true; do sleep 30; done"}' | as "Router+Dirty" pretool | denied     # a hybrid keeps the timer lock

@@ -81,7 +81,7 @@ cat > "$H" <<'EOF'
 #!/bin/bash
 # Seat locks of the manager/executor team setup (the user, 2026-12-06). Rule text:
 #   @REPO@/general/rules/team-seat-locks/The_Team_Seat_Lock_Rule.md
-#   PreToolUse : a session seated as a manager (Manager, Router, Committee, CEO, CTO or Planner in its thread
+#   PreToolUse : a session seated as a manager (Manager, Router, Committee, MoC, CEO, CTO or Planner in its thread
 #                name) puts no timer and no repeated check on itself (the sleep tool from one minute, sleep loops,
 #                watch, cron), and does no running, building or installing; with +Dirty it may run its on-topic jobs.
 #   Stop       : a session with an unanswered order from a live manager reports before it stops; a manager whose
@@ -115,6 +115,9 @@ denied() { "$PY" -I -B -c 'import json,sys; d=json.load(sys.stdin); sys.exit(0 i
 call() { "$PY" -I -B -c 'import json,sys; print(json.dumps({"hook_event_name":"PreToolUse","tool_name":sys.argv[1],"tool_input":json.loads(sys.argv[2])}))' "$1" "$2"; }
 
 call sleep '{"duration_ms":600000}'                                       | as "e1 Committee" | denied
+call sleep '{"duration_ms":600000}'                                       | as "AI management MoC" | denied
+call exec '"await tools.exec_command({cmd:\"cd b && make -j4\"})"'        | as "AI management MoC" | denied
+[ -z "$(call exec '"await tools.exec_command({cmd:\"cd b && make\"})"'   | as "MoC+Dirty")" ]
 call exec '"await tools.exec_command({cmd:\"cd b && make -j4\"})"'        | as "CTO" | denied
 call shell '{"command":["bash","-lc","while true; do sleep 5; done"]}'   | as "e1 Planner" | denied
 [ -z "$(call exec '"await tools.exec_command({cmd:\"git status\"})"'     | as "e1 Committee")" ]

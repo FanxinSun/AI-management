@@ -68,7 +68,7 @@ keystroke (§1).
     provide the complete, exact, copy-paste ready command line(s) (with `cd <repo>` or absolute paths, and all options)
     at the very end of your final response message.
 15. **E15 · Always report back to the nudger through the bridge (A23; user, 2026-11-23).** Whenever you carry out a
-    handover, task, status check, or stop-and-report after being nudged by a manager session (Committee, Router, etc.)
+    handover, task, status check, or stop-and-report after being nudged by a manager session (Committee, MoC, Router, etc.)
     or another session, you MUST send your completion status or report back through the cross-agent bridge to whoever
     nudged you before concluding.
 16. **E16 · Regular remote pushes for supervisor review (A21; §8; user, 2026-11-23).** For every user-owned project

@@ -31,8 +31,10 @@ def eq(what, got, want):
 # ---- section 1: the seats ----
 for name, seat, hybrid in [
     ("e1 Manager", "manager", False), ("odl Router", "manager", False), ("e1 Committee", "manager", False),
+    ("AI management MoC", "manager", False), ("e1 moc", "manager", False), ("Workflow Member of Committee", "manager", False),
     ("CEO", "manager", False), ("the CTO", "manager", False), ("e2 viz planner", "manager", False),
     ("E1 PLANNER", "manager", False), ("Router+Dirty", "manager", True), ("e1 Committee dirty", "manager", True),
+    ("MoC+Dirty", "manager", True), ("MoC runner", "manager", False), ("mock", None, False),
     ("odl audit", "audit", False), ("e1 Auditor", "audit", False), ("odl-runner", "runner", False),
     ("vessel executor", "executor", False), ("s0 exec", "executor", False), ("odl-prep", "executor", False),
     ("odl tree", "executor", False), ("AI-management", None, False), ("viz", None, False),
@@ -41,6 +43,7 @@ for name, seat, hybrid in [
 ]:
     eq("seat of %r" % name, E.seat_of_name(name), (seat, hybrid))
 eq("a registered manager name seats nobody", E.resolve_seat(None, "odl Committee")[0], None)
+eq("a registered MoC name seats nobody", E.resolve_seat(None, "odl MoC")[0], None)
 eq("a derived title is no title", E.resolve_seat("", "odl Committee")[0], None)
 eq("a registered executor name seats", E.resolve_seat(None, "odl-runner")[:2], ("runner", False))
 eq("the user's title wins", E.resolve_seat("odl Committee", "odl-runner")[:2], ("manager", False))

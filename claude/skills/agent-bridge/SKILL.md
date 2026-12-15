@@ -43,7 +43,7 @@ How to pick the target:
 ## Rules that still apply (from ~/.claude/CLAUDE.md, if it defines them)
 
 - If ~/.claude/CLAUDE.md says who may nudge whom (on the WSL machine: section 1), follow
-  it. There, only a user-designated manager (name carries Manager / Router / Committee / CEO / CTO /
+  it. There, only a user-designated manager (name carries Manager / Router / Committee / MoC / CEO / CTO /
   Planner) nudges other sessions to work. When the user has approved the job in the manager's
   session, the nudge must state explicitly what the user approved. That relayed approval
   is the executor's go-ahead.

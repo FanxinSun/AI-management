@@ -10,7 +10,7 @@ scheduled repeated check) on himself; if timer is needed, he should add timer to
 himself. the above applies to all ai brands, including agy/claude/codex". The rules below bind the seat, whatever the
 brand.
 
-A seat is read from the session's name, by whole words: Manager, Router, Committee, CEO, CTO or Planner seats a
+A seat is read from the session's name, by whole words: Manager, Router, Committee, MoC, CEO, CTO or Planner seats a
 manager (with Dirty beside it, a hybrid that does its on-topic jobs); Audit or Auditor an audit; Runner a runner;
 Executor, Exec, Prep or Tree a normal executor. Only the title the user gave seats a manager; an executor seat may
 also come from the bridge-registered name.

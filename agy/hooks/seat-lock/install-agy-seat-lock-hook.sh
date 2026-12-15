@@ -55,7 +55,7 @@ cat > "$C" <<'EOF'
 #!/bin/bash
 # Seat locks of the manager/executor team setup (the user, 2026-12-06). Rule text:
 #   @REPO@/general/rules/team-seat-locks/The_Team_Seat_Lock_Rule.md
-#   pretool : PreToolUse (run_command|schedule). A session seated as a manager (Manager, Router, Committee, CEO, CTO
+#   pretool : PreToolUse (run_command|schedule). A session seated as a manager (Manager, Router, Committee, MoC, CEO, CTO
 #             or Planner in the title its user gave it with /rename) puts no timer and no repeated check on itself,
 #             and does no running, building or installing; with +Dirty in the title it may run its on-topic jobs.
 #   stop    : Stop. A session with an unanswered order from a live manager reports before it stops; a manager whose
@@ -100,6 +100,9 @@ call() { "$PY" -I -B -c 'import json,sys; print(json.dumps({"hookEventName":"Pre
 variant() { sed "s|^ENGINE=.*|ENGINE=\"$T/$1\"|" "$C" > "$T/h-$1.sh"; chmod +x "$T/h-$1.sh"; echo "$T/h-$1.sh"; }
 
 call schedule '{"DurationSeconds":"240","Prompt":"check the executor","TimerCondition":"any"}' | as "odl Committee" pretool | refuses
+call schedule '{"DurationSeconds":"240","Prompt":"check the executor","TimerCondition":"any"}' | as "AI management MoC" pretool | refuses
+call run_command '{"CommandLine":"cd build && make -j8","WaitMsBeforeAsync":500}'             | as "AI management MoC" pretool | refuses
+call run_command '{"CommandLine":"cd build && make -j8"}'                                     | as "MoC+Dirty" pretool | silent
 call run_command '{"CommandLine":"cd build && make -j8","WaitMsBeforeAsync":500}'             | as "odl Committee" pretool | refuses
 call run_command '{"CommandLine":"while true; do sleep 20; done"}'                            | as "e2 viz planner" pretool | refuses
 call schedule '{"DurationSeconds":"240"}'                                                     | as "Committee+Dirty" pretool | refuses

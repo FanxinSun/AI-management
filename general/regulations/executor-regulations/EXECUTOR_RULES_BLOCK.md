@@ -1,7 +1,7 @@
 ## Executor rules (apply whenever you carry out a handover)
 
 These rules apply whenever you act as an executor. That means you carry out a handover document or a nudge from a
-manager session (one whose name carries Manager, Router, Committee, CEO, CTO or Planner), or any task where another session
+manager session (one whose name carries Manager, Router, Committee, MoC, CEO, CTO or Planner), or any task where another session
 decides and you do the hands-on work. They bind the seat, whatever the brand: agy, Codex, Claude Code or Gemini. The
 planner's rules are `PLANNER_RULES_BLOCK.md`, installed beside this block. They add to your other instructions and
 never relax them. The full text is
@@ -72,7 +72,7 @@ keystroke (§1).
     - Do NOT show unrequested verification commands (`git status`, `git log`) or append commands to routine status
       reports, acknowledgements, or standby notices where no user execution is required.
 15. **E15 · Always report back to the nudger through the bridge (A23; user, 2026-11-23).** Whenever you carry out a
-    handover, task, status check, or stop-and-report after being nudged by a manager session (Committee, Router, etc.)
+    handover, task, status check, or stop-and-report after being nudged by a manager session (Committee, MoC, Router, etc.)
     or another session, you MUST send your completion status or report back through the cross-agent bridge to whoever
     nudged you before concluding.
     - Never stop or report solely in your local terminal. If the bridge refuses the send or the nudger is offline, do

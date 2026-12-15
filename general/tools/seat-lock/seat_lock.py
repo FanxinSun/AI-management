@@ -6,7 +6,7 @@ Rule text: general/rules/team-seat-locks/The_Team_Seat_Lock_Rule.md
 A seat is read from a session's user-given title and, for the executor seats only, from its bridge-registered
 name; by whole words, in any letter case:
 
-  manager   Manager, Router, Committee, CEO, CTO, Planner   ("Dirty" beside one: a hybrid, it does its on-topic jobs)
+  manager   Manager, Router, Committee, MoC, CEO, CTO, Planner   ("Dirty" beside one: a hybrid, it does its on-topic jobs)
   audit     Audit, Auditor                                   a special executor, above the normal executor's tier
   runner    Runner                                           runs planned work, below the normal executor's tier
   executor  Executor, Exec, Prep, Tree                       the normal executor
@@ -70,7 +70,7 @@ OFF = os.environ.get("AI_MGMT_SEAT_LOCK_OFF") == "1"
 # 1. Seats
 # ---------------------------------------------------------------------------------------------------------------
 
-MANAGER_MARKERS = ("manager", "router", "committee", "ceo", "cto", "planner")
+MANAGER_MARKERS = ("manager", "router", "committee", "moc", "ceo", "cto", "planner")
 HYBRID_MARKER = "dirty"
 EXECUTOR_MARKERS = {
     "audit": "audit", "auditor": "audit",
@@ -1953,7 +1953,10 @@ def selftest():
 
     # seats
     for name, want in [
-        ("e1 Committee", ("manager", False)), ("Router+Dirty", ("manager", True)), ("odl-manager", ("manager", False)),
+        ("e1 Committee", ("manager", False)), ("AI management MoC", ("manager", False)),
+        ("e1 moc", ("manager", False)), ("MoC+Dirty", ("manager", True)),
+        ("Workflow Member of Committee", ("manager", False)), ("mock test", (None, False)),
+        ("Router+Dirty", ("manager", True)), ("odl-manager", ("manager", False)),
         ("e2 viz planner", ("manager", False)), ("CEO", ("manager", False)), ("cto office", ("manager", False)),
         ("Committee+dirty e1", ("manager", True)), ("e1 audit", ("audit", False)), ("Auditor-2", ("audit", False)),
         ("odl-runner", ("runner", False)), ("vessel executor", ("executor", False)), ("vessel-exec-4", ("executor", False)),
@@ -1966,6 +1969,7 @@ def selftest():
     eq("resolve: title wins", resolve_seat("e1 Committee", "e1-exec"), ("manager", False, "title"))
     eq("resolve: registered executor", resolve_seat("", "odl-runner"), ("runner", False, "registered name"))
     eq("resolve: a registered manager name is no designation", resolve_seat("", "odl-manager"), (None, False, ""))
+    eq("resolve: a registered moc name is no designation", resolve_seat("", "odl-moc"), (None, False, ""))
     eq("resolve: derived title without marker", resolve_seat("fix the bug", ""), (None, False, ""))
 
     # commands

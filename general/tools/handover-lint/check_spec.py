@@ -113,7 +113,7 @@ HARDCODED_PY_SITE_RE = re.compile(r"\.local/lib/python3\.\d+/site-packages")
 # A hold that keeps a session from its work until another session acts (2026-11-27, P18): it must name
 # the user's direct instruction as what lifts it. Text in backticks or quotation marks, and quoted (">") lines, are
 # quotations, not holds.
-HOLD_UNTIL_RE = re.compile(r"\b(?:until|till|before|waits?\s+for|awaiting)\b[^.;]*\b(?:handover|hand-over|committee|manager|planner|router|nudge)", re.IGNORECASE)
+HOLD_UNTIL_RE = re.compile(r"\b(?:until|till|before|waits?\s+for|awaiting)\b[^.;]*\b(?:handover|hand-over|committee|moc|manager|planner|router|nudge)", re.IGNORECASE)
 HOLD_BAN_RE = re.compile(
     r"\b(?:change|edit|touch|modify|write|build|start|run)\s+(?:no|nothing)\b"
     r"|\bno\s+(?:file|files|change|changes|edit|edits|code)\b"
