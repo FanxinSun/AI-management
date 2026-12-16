@@ -29,6 +29,7 @@ agy/rules/model-tier-setup/The_Agy_Model_Tier_Rule.md
 general/rules/team-seat-locks/The_Team_Seat_Lock_Rule.md
 general/rules/user-words/The_Users_Words_Rule.md
 general/rules/act-on-it/The_Act_On_It_Rule.md
+general/rules/reviewer-vote-independence/The_Reviewer_Vote_Independence_Rule.md
 linux general/guides/agent-control-wsl/How_to_Control_Agent_Sessions_WSL.md
 darwin general/guides/agent-control-macos/How_to_Control_Agent_Sessions_macOS.md
 workflow/README.md

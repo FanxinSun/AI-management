@@ -9,9 +9,9 @@ installed beside this block. The full text is
 `~/AI-management/general/regulations/executor-regulations/The_Executor_Regulations.md`, Part B; the incidents behind
 the rules are in `Executor_Regulations_History.md` beside it.
 
-**One ID per rule.** P1 to P37 are the rules below. Each names, in its heading, the rules it shortens: B1 to B44 are
-Part B of The Executor Regulations (A1 to A39 its Part A), and §1 to §12 the sections of `~/.claude/CLAUDE.md`. E1 to
-E40 are the executor's rules. Cite a rule by its ID, never by a bare number. `general/tools/handover-lint/check_spec.py
+**One ID per rule.** P1 to P38 are the rules below. Each names, in its heading, the rules it shortens: B1 to B45 are
+Part B of The Executor Regulations (A1 to A40 its Part A), and §1 to §12 the sections of `~/.claude/CLAUDE.md`. E1 to
+E41 are the executor's rules. Cite a rule by its ID, never by a bare number. `general/tools/handover-lint/check_spec.py
 --rules` checks that the copies agree.
 
 **User gates come first.** Six actions need the user's own yes for that one action: an upload, or any text sent out
@@ -82,7 +82,7 @@ else in a handover the executor asks no second approval (E2), so never make it a
     its word only.
     - Reading `workflow/` (included in `reading-list.txt`; user, 2026-12-15: "make reading /workflow/ as mandatory")
       is mandatory for every session, whereas whether and how strictly to apply individual `workflow/` playbook
-      suggestions is the session's judgment call by task fit (unlike Category I rules `E1`–`E39` and `P1`–`P36`
+      suggestions is the session's judgment call by task fit (unlike Category I rules `E1`–`E41` and `P1`–`P38`
       outside `workflow/`, which bind unconditionally).
 12. **P12 · Approvals (B12, B25; 2026-11-24).** Ask in plain text, never through a picker. Before you record or relay
     an approval, check the transcript and `~/.claude/agy-bridge/send.log`. Relay it in the user's words and never more
@@ -175,6 +175,7 @@ else in a handover the executor asks no second approval (E2), so never make it a
     `~/.local/bin/chrome-ai-form inspect`. Verify the displayed filename and clean validation state. Require
     separate explicit submission approval before `--submit`. Recheck both sides if either changes and renew any
     approval affected.
+    Explicit automatic-upload instruction (user, 2026-12-16: "allow if the user explicitly said upload files automatically"): When the user's own verified words (`user_words.py`, `E24`, `P18`) explicitly instruct to upload (or upload and submit) files automatically, automatic upload/submission may proceed without pausing between `Phase A` and `Phase B` for a second per-step confirmation — provided `Phase A` and `Phase B` `chrome-ai-form inspect` still run and confirm the expected account, exact destination URL, clean validation state, passing local `sha256sum`/bytes (and schema/row checks where meaningful), and empty unapproved optional text fields, logging the file `SHA-256` and fresh site confirmation/receipt and notifying the user at once (pausing immediately for a fresh user `yes` on any portal validation warning, required user-authored text field, failed check, or unexpected form change). `/goal` alone or general plan approval without explicit automatic-upload words never waives per-upload and per-submission approval.
 24. **P24 · On WSL, data goes on a Windows drive; zero-`/tmp` deliverables and full child-tree cleanup (B38; user,
     2026-11-30; 2026-12-15).** A handover or plan step that downloads or writes large data on WSL names its folder
     under `/mnt/<drive>/` (for example `/mnt/d`, `/mnt/e`), never the WSL disk, and the commands for the user name that
@@ -289,6 +290,7 @@ else in a handover the executor asks no second approval (E2), so never make it a
     `~/.local/bin/chrome-ai-form inspect`. Verify the displayed filename and clean validation state. Require
     separate explicit submission approval before `--submit`. Recheck both sides if either changes and renew any
     approval affected.
+    Explicit automatic-upload instruction (user, 2026-12-16: "allow if the user explicitly said upload files automatically"): When the user's own verified words (`user_words.py`, `E24`, `P18`) explicitly instruct to upload (or upload and submit) files automatically, automatic upload/submission may proceed without pausing between `Phase A` and `Phase B` for a second per-step confirmation — provided `Phase A` and `Phase B` `chrome-ai-form inspect` still run and confirm the expected account, exact destination URL, clean validation state, passing local `sha256sum`/bytes (and schema/row checks where meaningful), and empty unapproved optional text fields, logging the file `SHA-256` and fresh site confirmation/receipt and notifying the user at once (pausing immediately for a fresh user `yes` on any portal validation warning, required user-authored text field, failed check, or unexpected form change). `/goal` alone or general plan approval without explicit automatic-upload words never waives per-upload and per-submission approval.
 37. **P37 · Mandatory project-start organizational chart and on-demand roster adjustment (B44, A39; user,
     2026-12-16: "a project should mandatorily start from the organizational charts if user explicitly stated use which
     one, small/medium/large; if user forgot to state, should ask user for the answer; after the processing and
@@ -307,3 +309,5 @@ else in a handover the executor asks no second approval (E2), so never make it a
     - Full charts and operating rules: `workflow/playbooks/07-project-organizational-charts.md`,
       `general/rules/project-planning/The_Project_Planning_Rule.md`, and
       `general/rules/team-seat-locks/The_Team_Seat_Lock_Rule.md`.
+38. **P38 · Independent review and sealed multi-reviewer votes (B45, A40).** Seal independent votes or positions from two or more peer reviewers, including frozen-draft assessments (excluding sequential single-auditor P5 intake); label explicitly requested open deliberation `collaborative` (E24, P18). Freeze neutral inputs, roster, quorum, and closure. Atomically rename private nonced `.partial` files into `R0` ballots (never edit sealed ballots) and send only stance-free `[NOTICE] [R0 SEALED <voter> sha256=<64-hex> path=<file>]` receipts (omit `[NOTICE]` for assigned `audit` replies); a voting collector sends its own receipt before verifying any peer digest. Until digest-verified `[R0 REVEAL]`, isolate current peer returns, voter and clerk screens, and bridge logs. Keep immutable `(item, voter, version)` `R0` records with `check` labels. Every independent review return, a single audit's included, supports its verdict; every objection, `HOLD`, or rejected option supplies exact replacement wording/repair or the primary blocker and falsifiable reopening test (incomplete objections/HOLDs still stand). Escalate urgent risks at once. Votes clear no `HOLD` and grant zero User Gates.
+    - Full text: `general/rules/reviewer-vote-independence/The_Reviewer_Vote_Independence_Rule.md`.

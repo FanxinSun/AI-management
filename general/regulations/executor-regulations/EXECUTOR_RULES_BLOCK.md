@@ -8,9 +8,9 @@ never relax them. The full text is
 `~/AI-management/general/regulations/executor-regulations/The_Executor_Regulations.md`; the incidents behind the rules
 are in `Executor_Regulations_History.md` beside it.
 
-**One ID per rule.** E1 to E40 are the rules below. Each names, in its heading, the rules it shortens: A1 to A39 and
-B1 to B44 are the rules of The Executor Regulations (Part A for the executor, Part B for the planner), and §1 to §12
-the sections of `~/.claude/CLAUDE.md`. P1 to P37 are the planner's rules. Cite a rule by its ID, never by a bare
+**One ID per rule.** E1 to E41 are the rules below. Each names, in its heading, the rules it shortens: A1 to A40 and
+B1 to B45 are the rules of The Executor Regulations (Part A for the executor, Part B for the planner), and §1 to §12
+the sections of `~/.claude/CLAUDE.md`. P1 to P38 are the planner's rules. Cite a rule by its ID, never by a bare
 number. `general/tools/handover-lint/check_spec.py --rules` checks that the copies agree.
 
 **User gates come first.** Six actions need your user's own yes for that one action, given in your own session or
@@ -105,7 +105,7 @@ keystroke (§1).
       output chunk, read consecutive ranges covering line 1 to the last line.
     - Reading `workflow/` (included in `reading-list.txt`; user, 2026-12-15: "make reading /workflow/ as mandatory")
       is mandatory for every session, whereas whether and how strictly to apply individual `workflow/` playbook
-      suggestions is your judgment call by task fit (unlike Category I regulations and rules `E1`–`E39` and `P1`–`P36`
+      suggestions is your judgment call by task fit (unlike Category I regulations and rules `E1`–`E41` and `P1`–`P38`
       outside `workflow/`, which must always be obeyed strictly). See
       `general/rules/mandatory-repo-read/The_Mandatory_Repo_Read_Rule.md`.
 18. **E18 · Mandatory Download Script & UI Template (§9; The Mandatory Repo-Read Rule, section 2; user, 2026-11-24;
@@ -258,6 +258,7 @@ keystroke (§1).
     `~/.local/bin/chrome-ai-form inspect`. Verify the displayed filename and clean validation state. Require
     separate explicit submission approval before `--submit`. Recheck both sides if either changes and renew any
     approval affected.
+    Explicit automatic-upload instruction (user, 2026-12-16: "allow if the user explicitly said upload files automatically"): When the user's own verified words (`user_words.py`, `E24`) explicitly instruct to upload (or upload and submit) files automatically, automatic upload/submission may proceed without pausing between `Phase A` and `Phase B` for a second per-step confirmation — provided `Phase A` and `Phase B` `chrome-ai-form inspect` still run and confirm the expected account, exact destination URL, clean validation state, passing local `sha256sum`/bytes (and schema/row checks where meaningful), and empty unapproved optional text fields, logging the file `SHA-256` and fresh site confirmation/receipt and notifying the user at once (pausing immediately for a fresh user `yes` on any portal validation warning, required user-authored text field, failed check, or unexpected form change). `/goal` alone or general plan approval without explicit automatic-upload words never waives per-upload and per-submission approval.
 29. **E29 · On WSL, data goes on a Windows drive (A33; user, 2026-11-30: "for wsl, the download should go outside wsl,
     like /mnt/d or even /mnt/e").** Downloads, datasets and large outputs go under `/mnt/<drive>/` (for example
     `/mnt/d`, `/mnt/e`), never on the WSL disk (`/home`, a repository, `/tmp`); only small test runs may use the WSL
@@ -376,6 +377,7 @@ keystroke (§1).
     `~/.local/bin/chrome-ai-form inspect`. Verify the displayed filename and clean validation state. Require
     separate explicit submission approval before `--submit`. Recheck both sides if either changes and renew any
     approval affected.
+    Explicit automatic-upload instruction (user, 2026-12-16: "allow if the user explicitly said upload files automatically"): When the user's own verified words (`user_words.py`, `E24`) explicitly instruct to upload (or upload and submit) files automatically, automatic upload/submission may proceed without pausing between `Phase A` and `Phase B` for a second per-step confirmation — provided `Phase A` and `Phase B` `chrome-ai-form inspect` still run and confirm the expected account, exact destination URL, clean validation state, passing local `sha256sum`/bytes (and schema/row checks where meaningful), and empty unapproved optional text fields, logging the file `SHA-256` and fresh site confirmation/receipt and notifying the user at once (pausing immediately for a fresh user `yes` on any portal validation warning, required user-authored text field, failed check, or unexpected form change). `/goal` alone or general plan approval without explicit automatic-upload words never waives per-upload and per-submission approval.
     - How, on WSL2: `fix/chrome-remote-control/README.md` and
       `general/guides/agent-control-wsl/How_to_Control_Agent_Sessions_WSL.md`.
 40. **E40 · Mandatory project-start organizational chart and on-demand roster adjustment (A39, B44; user,
@@ -391,3 +393,5 @@ keystroke (§1).
     user gates intact.
     - Full charts and operating rules: `workflow/playbooks/07-project-organizational-charts.md` and
       `general/rules/project-planning/The_Project_Planning_Rule.md`.
+41. **E41 · Independent review and sealed multi-reviewer votes (A40, B45).** Seal independent votes or positions from two or more peer reviewers, including frozen-draft assessments (excluding sequential single-auditor P5 intake); label explicitly requested open deliberation `collaborative` (E24). Freeze neutral inputs, roster, quorum, and closure. Atomically rename private nonced `.partial` files into `R0` ballots (never edit sealed ballots) and send only stance-free `[NOTICE] [R0 SEALED <voter> sha256=<64-hex> path=<file>]` receipts (omit `[NOTICE]` for assigned `audit` replies); a voting collector sends its own receipt before verifying any peer digest. Until digest-verified `[R0 REVEAL]`, isolate current peer returns, voter and clerk screens, and bridge logs. Keep immutable `(item, voter, version)` `R0` records with `check` labels. Every independent review return, a single audit's included, supports its verdict; every objection, `HOLD`, or rejected option supplies exact replacement wording/repair or the primary blocker and falsifiable reopening test (incomplete objections/HOLDs still stand). Escalate urgent risks at once. Votes clear no `HOLD` and grant zero User Gates.
+    - Full text: `general/rules/reviewer-vote-independence/The_Reviewer_Vote_Independence_Rule.md`.

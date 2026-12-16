@@ -134,6 +134,7 @@ once, or says why it has none. Two reminders hold this, each given once, on orde
   `quota/hardware saturated`. Reasons are recorded. A new completion allows a new reminder.
 - A worker claiming a future check or waiting on a job needs an active future wakeup for that job.
   An expired timer, finished synchronous sleep or exited background process does not qualify.
+- **Sealed-vote receipts (`E41`, `P38`):** Under [`The_Reviewer_Vote_Independence_Rule.md`](../reviewer-vote-independence/The_Reviewer_Vote_Independence_Rule.md), an assigned non-manager `audit` worker answering its manager's sealed-ballot order sends bare `[R0 SEALED <voter> sha256=<64-hex> path=<file>]` without `[NOTICE]` so `seat_lock.py` records its owed `"reply"`, whereas peer or manager voters send `[NOTICE] [R0 SEALED ...]` (never converting a worker assignment into `[NOTICE]` to evade worker tier gates).
 
 ## 4. Lock 3: no timer on the manager
 
