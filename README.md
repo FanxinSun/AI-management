@@ -84,6 +84,8 @@ See the [team seat rule](general/rules/team-seat-locks/The_Team_Seat_Lock_Rule.m
   Mandatory parallel threaded download interface: [`fetch_dst.py`](general/templates/download-ui/fetch_dst.py) and [`download_wrapper.sh`](general/templates/download-ui/download_wrapper.sh) with in-place dashboard redraw, `<100`-col narrow layout, `status` mode, HTTP Range resume (and byte ranges on parallel connections), verification, `caffeinate`-safe single-instance guard, and exit codes `0`/`1`/`2`/`3`. Since 2026-11-27 it is built from e7's downloader, with the dashboard the user merged row by row from e6's and e7's (guide §7).
 * **[Chunked Pipeline Template](general/templates/chunked-pipeline/README.md)**  
   The AI-free all-in-one split script (2026-11-27), built from e7's: [`all_in_one.sh`](general/templates/chunked-pipeline/all_in_one.sh), [`pipe.py`](general/templates/chunked-pipeline/pipe.py), [`download_one.sh`](general/templates/chunked-pipeline/download_one.sh), [`run_logged.py`](general/templates/chunked-pipeline/run_logged.py) and [`verify_download.py`](general/templates/chunked-pipeline/verify_download.py). File by file it runs the download, the logged jobs, the keep until the manager accepts the file, and the logged deletion, with one bridge line per file; at the end of a split come the report and the nudge. It first matched e7's own driver exactly; its format is now the one the user merged row by row from e6's and e7's (guide §7).
+* **[Independent Review & Sealed Vote Templates](general/templates/independent-review-vote/README.md)** —
+  Canonical templates backing [`The_Reviewer_Vote_Independence_Rule.md`](general/rules/reviewer-vote-independence/The_Reviewer_Vote_Independence_Rule.md) (`E41`/`P38`): [`sealed_r0_ballot_template.md`](general/templates/independent-review-vote/sealed_r0_ballot_template.md), [`r1_diff_synthesis_template.md`](general/templates/independent-review-vote/r1_diff_synthesis_template.md), and [`user_prompt_templates.md`](general/templates/independent-review-vote/user_prompt_templates.md), copied automatically by the receiving `MoC`/collector whenever the user asks in plain words for an independent review or multi-reviewer vote.
 
 ### Tools (`general/tools/`)
 * **[Agent Bridge (`send_to_tty.sh`)](general/tools/agent-bridge/send_to_tty.sh)**  
@@ -116,6 +118,8 @@ See the [team seat rule](general/rules/team-seat-locks/The_Team_Seat_Lock_Rule.m
   Drive Poe.com models (Claude-Fable-5.1, Claude 3.5/4.5, Gemini 3.8/4 Flash, Grok, GPT) from the terminal via points-billed execution on the user's Poe account, zero-interruption background Windows Chrome cookie sync (`sync_poe_cookies_wsl.sh`), and cross-brand `poe-cli` skill.
 * **[macOS iMessage & chat.db Automation Guide](general/guides/macos-messages-automation/MACOS_MESSAGES_AUTOMATION_GUIDE.md)**  
   Reading `chat.db`, multi-image consecutive message split handling, avoiding `imagent` TCC sandbox denials, bypassing broken Sequoia AppleScript `send file`, native pasteboard compose, and rigorous delivery verification.
+* **[Independent Review & Sealed Multi-Reviewer Vote User Guide](general/guides/independent-review-vote/USER_GUIDE_INDEPENDENT_REVIEW_AND_VOTE.md)** —
+  Concise user guide for `E41`/`P38` (`CS-006`): type plain everyday words in an existing `MoC` tab (`Div-A/B MoC`, `MoC-T/S`, or `MoC-1`) and let the receiving `MoC` auto-draft the pinned `R0` ballot from `general/templates/independent-review-vote/sealed_r0_ballot_template.md`, plus `4` copy-paste plain-word prompts and `5` habits that keep reviews truly blind and constructive.
 
 ---
 
@@ -249,7 +253,8 @@ If Buy Me a Coffee is not convenient, [Alipay](assets/alipay.jpg) is also availa
 │   │   └── user-words/                # The_Users_Words_Rule.md, user_words.py, changed_paths.py, CLAUDE_md_section14.md
 │   ├── templates/
 │   │   ├── chunked-pipeline/          # README.md, all_in_one.sh, pipe.py, download_one.sh, run_logged.py, verify_download.py
-│   │   └── download-ui/               # README.md, fetch_dst.py, download_wrapper.sh
+│   │   ├── download-ui/               # README.md, fetch_dst.py, download_wrapper.sh
+│   │   └── independent-review-vote/   # README.md, sealed_r0_ballot_template.md, r1_diff_synthesis_template.md, user_prompt_templates.md
 │   ├── tools/
 │   │   ├── agent-bridge/              # send_to_tty.sh, conin_inject.ps1, install-agent-bridge-tool.sh
 │   │   ├── colab-drive-fetch/         # colab_drive_fetch.py, vm_worker.py, SKILL.md, README.md, installer, tests
@@ -262,6 +267,7 @@ If Buy Me a Coffee is not convenient, [Alipay](assets/alipay.jpg) is also availa
 │       ├── chunked-pipeline-workflow/ # CHUNKED_PIPELINE_GUIDE.md
 │       ├── colab-local-control/       # COLAB_LOCAL_CONTROL.md, SKILL.md, colab-acct, install-colab-cli-skill.sh
 │       ├── gcp-hpc-cpu-onboarding/    # GCP_HPC_CPU_ONBOARDING_GUIDE.md, SKILL.md, install-gcp-cpu-skill.sh
+│       ├── independent-review-vote/   # USER_GUIDE_INDEPENDENT_REVIEW_AND_VOTE.md
 │       ├── macos-messages-automation/ # MACOS_MESSAGES_AUTOMATION_GUIDE.md
 │       ├── muse-cli-wsl/              # MUSE_CLI_WSL_GUIDE.md, sync_muse_cookies_wsl.sh
 │       ├── planner-executor-conduct/  # PLANNER_EXECUTOR_OPERATION_GUIDE.md
