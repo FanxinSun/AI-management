@@ -151,20 +151,136 @@ elif [ "$#" -ne 0 ]; then
   echo "usage: $0 [--codex-policy|--agy-browser]" >&2
   exit 2
 fi
-for rules in "$AGY_RULES" "${AGY_CONFIG_HOME:-$HOME/.gemini/config}/rules/AGENTS.md"; do
-  upsert "$rules" "$REPO/agy/rules/browser/AGY_BROWSER.md" \
-    '<!-- BEGIN agy-browser (AI-management/agy/rules/browser) -->' '<!-- END agy-browser -->' first
-  [ "${1:-}" != "--agy-browser" ] || continue
-  upsert "$rules" "$BLOCK" "$BEGIN" "$END"
-  upsert "$rules" "$PLANNER_BLOCK" "$PLANNER_BEGIN" "$PLANNER_END"
-done
-[ "${1:-}" != "--agy-browser" ] || exit 0
+# strip_exact_section TARGET SECTION_FILE BEGIN END: remove BEGIN..END from TARGET only if its exact text matches SECTION_FILE.
+strip_exact_section() {
+  local target="$1" section_file="$2" begin="$3" end="$4" tmp name
+  [ -f "$target" ] || return 0
+  name="${begin#<!-- BEGIN }"; name="${name%% *}"
+  tmp="$(mktemp)"
+  python3 -I - "$target" "$section_file" "$begin" "$end" > "$tmp" <<'PY'
+import pathlib, sys
+target, section_file, begin, end = sys.argv[1:5]
+text = pathlib.Path(target).read_text()
+if begin not in text:
+    sys.stdout.write(text)
+    sys.exit(0)
+head, rest = text.split(begin, 1)
+if end not in rest:
+    sys.exit(f"refused: {target} has the begin marker {begin} but no end marker")
+body, tail = rest.split(end, 1)
+actual_section = f"{begin}{body}{end}"
+expected_section = f"{begin}\n{pathlib.Path(section_file).read_text().rstrip()}\n{end}"
+if actual_section.strip() != expected_section.strip():
+    # Unique or customized block with no exact active equivalent: preserve intact.
+    sys.stdout.write(text)
+    sys.exit(0)
+h = head.rstrip()
+t = tail.lstrip("\n")
+if h and t:
+    out = h + "\n\n" + t
+elif h:
+    out = h + "\n"
+else:
+    out = t
+sys.stdout.write(out)
+PY
+  if cmp -s "$tmp" "$target"; then
+    rm -f "$tmp"; echo "unchanged: $target ($name)"; return
+  fi
+  [ -s "$target" ] && backup_once "$target"
+  cat "$tmp" > "$target"
+  rm -f "$tmp"
+  echo "deduplicated $target (removed exact duplicate $name)"
+}
+
+BROWSER_BEGIN='<!-- BEGIN agy-browser (AI-management/agy/rules/browser) -->'
+BROWSER_END='<!-- END agy-browser -->'
+AGY_EXTRA_RULES="${AGY_CONFIG_HOME:-$HOME/.gemini/config}/rules/AGENTS.md"
+AGY_SHARES_GEMINI=0
+if [ "$GEMINI_RULES" = "$HOME/.gemini/GEMINI.md" ] && [ "$AGY_RULES" = "$HOME/.gemini/config/AGENTS.md" ]; then
+  AGY_SHARES_GEMINI=1
+fi
+
+upsert "$AGY_RULES" "$REPO/agy/rules/browser/AGY_BROWSER.md" "$BROWSER_BEGIN" "$BROWSER_END" first
+
+if [ "${1:-}" = "--agy-browser" ]; then
+  # Browser-only mode: touch ONLY an exact-duplicate agy-browser section in the extra file, preserving all other blocks/text.
+  if [ -s "$AGY_EXTRA_RULES" ]; then
+    strip_exact_section "$AGY_EXTRA_RULES" "$REPO/agy/rules/browser/AGY_BROWSER.md" "$BROWSER_BEGIN" "$BROWSER_END"
+  fi
+  exit 0
+fi
+
+upsert "$GEMINI_RULES" "$BLOCK" "$BEGIN" "$END"
+upsert "$GEMINI_RULES" "$PLANNER_BLOCK" "$PLANNER_BEGIN" "$PLANNER_END"
+if [ "$AGY_SHARES_GEMINI" = 1 ]; then
+  # agy loads ~/.gemini/GEMINI.md as <RULE[user_global]> #1 alongside ~/.gemini/config/AGENTS.md as <RULE[user_global]> #2,
+  # and follow_through.py supplies GEMINI.md's >24 KB overflow. Remove exact-duplicate executor/planner blocks from config/AGENTS.md,
+  # while preserving any unique/modified section if it differs from GEMINI.md.
+  strip_exact_section "$AGY_RULES" "$BLOCK" "$BEGIN" "$END"
+  strip_exact_section "$AGY_RULES" "$PLANNER_BLOCK" "$PLANNER_BEGIN" "$PLANNER_END"
+else
+  upsert "$AGY_RULES" "$BLOCK" "$BEGIN" "$END"
+  upsert "$AGY_RULES" "$PLANNER_BLOCK" "$PLANNER_BEGIN" "$PLANNER_END"
+fi
+
+# Deduplicate config/rules/AGENTS.md against active sources (config/AGENTS.md, plus GEMINI.md when shared),
+# removing ONLY marked blocks and unmarked sections whose exact text is already active, preserving any unique block or rule.
+if [ -s "$AGY_EXTRA_RULES" ]; then
+  tmp_extra="$(mktemp)"
+  python3 -I - "$AGY_EXTRA_RULES" "$AGY_RULES" "$GEMINI_RULES" "$AGY_SHARES_GEMINI" > "$tmp_extra" <<'PY'
+import pathlib, re, sys
+extra_p, agy_p, gem_p = [pathlib.Path(x) for x in sys.argv[1:4]]
+shares_gemini = sys.argv[4] == "1"
+active_parts = []
+if agy_p.is_file():
+    active_parts.append(agy_p.read_text())
+if shares_gemini and gem_p.is_file():
+    active_parts.append(gem_p.read_text())
+active_text = "\n\n".join(active_parts)
+
+text = extra_p.read_text()
+block_re = re.compile(r"(<!-- BEGIN ([^\s>]+)[^>]*-->.*?<!-- END \2 -->)", re.S)
+
+kept = []
+pos = 0
+def keep_unmarked(chunk):
+    s = chunk.strip()
+    if not s:
+        return
+    if s in active_text:
+        return
+    # Split on top-level markdown headings (# ...) so duplicate sections (e.g. Bridge Rule) drop while unique sections stay.
+    secs = re.split(r"(?m)(?=^#\s+)", s)
+    for sec in secs:
+        st = sec.strip()
+        if st and st not in active_text:
+            kept.append(st)
+
+for m in block_re.finditer(text):
+    keep_unmarked(text[pos:m.start()])
+    blk = m.group(1).strip()
+    if blk not in active_text:
+        kept.append(blk)
+    pos = m.end()
+keep_unmarked(text[pos:])
+
+sys.stdout.write(("\n\n".join(kept) + "\n") if kept else "")
+PY
+  if ! cmp -s "$tmp_extra" "$AGY_EXTRA_RULES"; then
+    backup_once "$AGY_EXTRA_RULES"
+    cat "$tmp_extra" > "$AGY_EXTRA_RULES"
+    echo "deduplicated $AGY_EXTRA_RULES (kept unique blocks, removed active duplicates)"
+  else
+    echo "unchanged: $AGY_EXTRA_RULES"
+  fi
+  rm -f "$tmp_extra"
+fi
+
 install_skill "$SKILL" Codex executor-rules "$DESCRIPTION" "$BLOCK"
 install_skill "$PLANNER_SKILL" Codex planner-rules "$PLANNER_DESCRIPTION" "$PLANNER_BLOCK"
 install_skill "$CLAUDE_SKILL" "Claude Code" executor-rules "$DESCRIPTION" "$BLOCK"
 install_skill "$CLAUDE_PLANNER_SKILL" "Claude Code" planner-rules "$PLANNER_DESCRIPTION" "$PLANNER_BLOCK"
-upsert "$GEMINI_RULES" "$BLOCK" "$BEGIN" "$END"
-upsert "$GEMINI_RULES" "$PLANNER_BLOCK" "$PLANNER_BEGIN" "$PLANNER_END"
 install_skill "$GEMINI_SKILL" "Gemini CLI" executor-rules "$DESCRIPTION" "$BLOCK"
 install_skill "$GEMINI_PLANNER_SKILL" "Gemini CLI" planner-rules "$PLANNER_DESCRIPTION" "$PLANNER_BLOCK"
 install_skill "$SHARED_SKILL" "Shared agents" executor-rules "$DESCRIPTION" "$BLOCK"

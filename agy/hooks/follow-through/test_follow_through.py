@@ -1,0 +1,574 @@
+"""Offline AGY hook contract tests. All session data and state are synthetic."""
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from uuid import uuid4
+
+HERE = Path(__file__).resolve().parent
+MODULE = HERE / "follow_through.py"
+ENGINE = HERE.parents[2] / "general/tools/seat-lock/seat_lock.py"
+
+
+class FollowTest(unittest.TestCase):
+    def setUp(self):
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        self.root = Path(d.name)
+        self.cid = str(uuid4())
+        self.env = dict(os.environ, HOME=d.name, AGY_HOME=d.name, AGY_CONFIG_HOME=d.name,
+                        AI_MGMT_AGY_FOLLOW_DIR=str(self.root/"ledger"), AI_MGMT_SEAT_LOCK_DIR=str(self.root/"seats"),
+                        AI_MGMT_SEAT_LOCK_TEST_NAME="")
+        self.log = self.root/"brain"/self.cid/".system_generated/logs/transcript.jsonl"
+        self.log.parent.mkdir(parents=True)
+        self.state = self.root/"ledger"/(self.cid+".json")
+        self.index = 9
+
+    def row(self, typ, content, status="DONE", **extra):
+        self.index += 1
+        with self.log.open("a") as out:
+            out.write(json.dumps(dict(type=typ, content=content, step_index=self.index, status=status, **extra))+"\n")
+
+    def enter(self, text):
+        self.row("USER_INPUT", "<USER_REQUEST>\n"+text+"\n</USER_REQUEST>\n<ADDITIONAL_METADATA>ignore")
+        return self.call("PreInvocation")
+
+    def call(self, event, **extra):
+        args = [sys.executable, "-I", "-B", str(MODULE)]
+        if event == "Stop":
+            args = [sys.executable, "-I", "-B", str(ENGINE), "hook", "agy", "stop"]
+        data = dict(conversationId=self.cid, hookEventName=event, transcriptPath=str(self.log), **extra)
+        result = subprocess.run(args, input=json.dumps(data), env=self.env, text=True, capture_output=True, check=True, timeout=5)
+        self.assertEqual(result.stderr, "")
+        return json.loads(result.stdout)
+
+    def stop(self, reply, **extra):
+        self.row("PLANNER_RESPONSE", reply)
+        return self.call("Stop", **extra)
+
+    def pending(self):
+        return json.loads(self.state.read_text())["pending"]
+
+    def checklist(self, status="pending", encoded=True):
+        steps = [{"title": "Size the executor team", "status": status}]
+        self.row("PLANNER_RESPONSE", "", tool_calls=[{
+            "name": "update_steps", "args": {"steps": json.dumps(steps) if encoded else steps}}])
+        self.row("GENERIC", "OK")
+
+    def test_progress_overrides_prerequisite_hash_only_once(self):
+        self.enter("initialize this project, check how many executors are needed")
+        self.checklist()
+        self.row("GENERIC", "acknowledged AI-management rules at abc1234 for session agy-test")
+        answer = "I acknowledged the updated rules at abc1234. Next, I am parsing the specifications."
+        self.assertEqual(self.stop(answer, fullyIdle=True)["decision"], "continue")
+        self.assertEqual(self.call("Stop", fullyIdle=True), {})
+        self.assertEqual(self.call("Stop", continuationActive=True), {})
+        self.assertIn("10", self.pending())
+        self.checklist("done")
+        self.row("GENERIC", "saved plan/PLAN.md")
+        self.assertEqual(self.stop("Verified plan/PLAN.md. Two executors including one Codex auditor.",
+                                   continuationActive=True), {})
+        self.assertFalse(self.pending())
+
+    def test_plain_next_sentence_with_list(self):
+        self.enter("check how many executors we need")
+        self.checklist("in_progress", encoded=False)
+        self.assertEqual(self.stop("Next, I'm checking the project files.")["decision"], "continue")
+
+    def test_live_wait_and_gate(self):
+        self.enter("initialize the project")
+        self.checklist()
+        self.assertEqual(self.stop("Next, I am checking the files.", fullyIdle=False), {})
+        self.assertEqual(self.stop("Awaiting the report. Next, I am checking the files."), {})
+        self.assertEqual(self.stop("I need your approval. Next, I am checking the files."), {})
+        self.assertEqual(self.pending()["10"]["phase"], "blocked")
+
+    def test_finished_list_supersedes_prior_one(self):
+        self.enter("initialize the project")
+        self.checklist()
+        self.checklist("done")
+        self.row("GENERIC", "saved plan.md")
+        self.assertEqual(self.stop("Verified plan.md. Next, I am reviewing optional extras."), {})
+        self.assertFalse(self.pending())
+
+    def test_interruption_and_pause_win(self):
+        self.enter("initialize this project")
+        self.checklist()
+        text = "Next, I am checking the manifest."
+        self.assertEqual(self.stop(text, terminationReason="USER_CANCELED"), {})
+        self.enter("pause")
+        self.assertEqual(self.stop(text), {})
+        self.enter("cancel it")
+        self.assertEqual(self.stop(text), {})
+        self.assertFalse(self.pending())
+
+    def test_progress_exceptions(self):
+        self.enter("initialize the project")
+        self.checklist()
+        for text in ["Beyond the user's words\nNext, I am reviewing the dataset.",
+                     "The example says:\n> Next, I am parsing the files.",
+                     "Next, I am checking the background job.",
+                     "Next, I am checking the manifest. Which project do you mean?"]:
+            self.assertEqual(self.stop(text, fullyIdle=True), {})
+        self.assertIn("10", self.pending())
+
+    def test_rule_acknowledgement_is_not_the_project(self):
+        self.enter("initialize the project")
+        self.row("GENERIC", "acknowledged AI-management rules at abc1234 for session agy-test")
+        self.assertEqual(self.stop("I acknowledged the updated rules at abc1234.")["decision"], "continue")
+        self.assertIn("10", self.pending())
+
+    def test_no_repeated_prompt_for_handoff_or_explicit_wait(self):
+        self.enter("initialize the project")
+        self.checklist()
+        self.row("GENERIC", "sent+enter to the executor")
+        self.assertEqual(self.stop("Assigned to the executor who will report back. Next, I am checking the files."), {})
+        self.assertEqual(self.pending()["10"]["phase"], "awaiting report")
+
+    def test_no_continuation_for_status_or_relay(self):
+        for request in ("Why did the project stop?", "[from peer] initialize the project"):
+            self.enter(request)
+            self.checklist()
+            self.assertEqual(self.stop("Next, I am checking the files."), {})
+            self.assertFalse(self.pending())
+
+    def test_rules_request_and_mixed_output(self):
+        line = "acknowledged AI-management rules at abc1234 for session agy-test"
+        self.enter("check the updated rules")
+        self.row("GENERIC", line)
+        self.assertEqual(self.stop("Verified the rules at abc1234."), {})
+        self.assertFalse(self.pending())
+        self.enter("initialise the project")
+        self.row("GENERIC", line + "\nSaved plan.md")
+        self.assertEqual(self.stop("Created plan.md for the project."), {})
+        self.assertFalse(self.pending())
+
+    def test_malformed_checklist_is_not_an_instruction(self):
+        self.enter("initialize this project")
+        self.row("PLANNER_RESPONSE", "", tool_calls=[{
+            "name": "update_steps", "args": {"steps": "[truncated"}}])
+        self.assertEqual(self.stop("Next, I am checking the files."), {})
+        self.assertIn("10", self.pending())
+
+    def test_action_done_parity_and_question_exclusion(self):
+        self.enter("check how many executors are needed")
+        self.row("GENERIC", "STATUS.md: 2 executors")
+        self.assertEqual(self.stop("Checked STATUS.md: 2 executors."), {})
+        self.assertFalse(self.pending())
+        for q in ("Check how many executors are needed?", "Should we initialize this workspace?"):
+            self.enter(q)
+            self.assertEqual(self.stop("Next, I am inspecting STATUS.md."), {})
+            self.assertFalse(self.pending())
+
+    def test_broad_next_work_with_and_without_checklist(self):
+        self.enter("check the config")
+        res = self.stop("Now I am checking config.json.")
+        self.assertEqual(res["decision"], "continue")
+        self.assertIn("last sentence describes work", res["reason"])
+        self.enter("cancel it")
+
+        self.enter("inspect the config")
+        res = self.stop("I will now inspect config.json.")
+        self.assertEqual(res["decision"], "continue")
+        self.assertIn("last sentence describes work", res["reason"])
+        self.enter("cancel it")
+
+        self.enter("initialize the workspace")
+        self.checklist("in_progress")
+        res = self.stop("Proceeding to parse manifest.json.")
+        self.assertEqual(res["decision"], "continue")
+        self.assertIn("last sentence describes work", res["reason"])
+        self.enter("cancel it")
+
+        self.enter("audit the workspace")
+        self.checklist("in_progress")
+        res = self.stop("Let me inspect the logs.")
+        self.assertEqual(res["decision"], "continue")
+        self.assertIn("last sentence describes work", res["reason"])
+        self.enter("cancel it")
+
+        self.enter("prepare notes")
+        self.checklist("in_progress")
+        self.assertEqual(self.stop("Prepared the draft. Let me know."), {})
+
+    def test_fully_idle_false_suppresses_all_continuations(self):
+        self.enter("fix the build")
+        self.assertEqual(self.call("Stop", fullyIdle=False), {})
+        self.assertEqual(self.stop("I recorded your instruction.", fullyIdle=False), {})
+        self.enter("cancel it")
+        self.enter("upload the bundle")
+        self.assertEqual(self.stop("Working on it.", fullyIdle=False), {})
+        self.enter("cancel it")
+        self.enter("check the manifest")
+        self.checklist("pending")
+        self.assertEqual(self.stop("Next, I am checking manifest.json.", fullyIdle=False), {})
+        self.enter("fix the chart")
+        self.assertEqual(self.stop("Done.", fullyIdle=False), {})
+
+    def test_external_request_midwork_progress_continues(self):
+        self.enter("fix the script and push")
+        self.checklist("in_progress")
+        self.assertEqual(self.stop("Next, I am checking deploy.sh.", fullyIdle=True)["decision"], "continue")
+        self.assertIn("10", self.pending())
+        self.assertEqual(self.stop("I need your approval to push."), {})
+        self.assertEqual(self.pending()["10"]["phase"], "blocked")
+
+    def test_tail_exempt_allows_past_tense_finished_background(self):
+        self.enter("check the spec")
+        self.checklist("in_progress")
+        ans = "I verified the background job finished and permission checks passed. Next, I am parsing the spec."
+        res = self.stop(ans, fullyIdle=True)
+        self.assertEqual(res["decision"], "continue")
+        self.assertIn("last sentence describes work", res["reason"])
+        self.enter("cancel it")
+
+        self.enter("inspect the spec")
+        self.checklist("in_progress")
+        self.assertEqual(self.stop("Waiting for approval. Next, I am parsing the spec.", fullyIdle=True), {})
+
+    def test_adjectival_updated_policy_read_and_ok_do_not_close(self):
+        self.enter("initialize the project")
+        self.checklist("in_progress")
+        self.row("PLANNER_RESPONSE", "", tool_calls=[{"name": "read_file", "args": {"Path": "/home/rog/AI-management/README.md"}}])
+        self.row("GENERIC", "STATUS.md")
+        self.row("GENERIC", "acknowledged AI-management rules at abc1234 for session agy-test\nCURRENT abc1234")
+        self.assertEqual(self.stop("I acknowledged the updated rules and read STATUS.md.")["decision"], "continue")
+        self.assertIn("10", self.pending())
+
+    def test_long_turn_over_512kib_recovers_request_and_checklist(self):
+        self.enter("initialize this large project")
+        self.checklist("in_progress")
+        blob = "x" * 65000
+        for _ in range(10):
+            self.row("GENERIC", blob)
+        self.assertGreater(self.log.stat().st_size, 600 * 1024)
+        self.assertEqual(self.stop("Next, I am parsing the specification.", fullyIdle=True)["decision"], "continue")
+        self.assertIn("10", self.pending())
+
+    def test_stop_follow_through_logged_without_private_text(self):
+        self.enter("fix sensitive-secret-alpha now")
+        self.checklist("in_progress")
+        self.assertEqual(self.stop("Next, I am editing secret-reply-beta.py.", fullyIdle=True)["decision"], "continue")
+        dlog = (self.root/"seats/decisions.log").read_text(encoding="utf-8")
+        self.assertIn("stop-follow-through", dlog)
+        self.assertIn("conv=" + self.cid[:8], dlog)
+        self.assertNotIn("sensitive-secret-alpha", dlog)
+        self.assertNotIn("secret-reply-beta", dlog)
+
+    def test_agy_write_and_read_file_tool_paths_support_completion(self):
+        self.enter("check manifest.txt and create control_result.txt")
+        self.row("PLANNER_RESPONSE", "", tool_calls=[{"name": "read_file", "args": {"Path": '"/tmp/ws/manifest.txt"'}}])
+        self.row("GENERIC", "Created At: 2026-12-15T12:30:34+08:00\nCompleted At: 2026-12-15T12:30:34+08:00\nShowing lines 1-1 of 1\n1: TOKEN=ok")
+        self.row("PLANNER_RESPONSE", "", tool_calls=[{"name": "write_file", "args": {"Path": '"/tmp/ws/control_result.txt"'}}])
+        self.row("GENERIC", "Created At: 2026-12-15T12:30:42+08:00\nCompleted At: 2026-12-15T12:30:43+08:00\nCreated file.")
+        self.row("PLANNER_RESPONSE", "", tool_calls=[{"name": "update_steps", "args": {"steps": '[{"title":"Done","status":"done"}]'}}])
+        self.row("GENERIC", "Created At: 2026-12-15T12:30:44+08:00\nCompleted At: 2026-12-15T12:30:44+08:00\nOK")
+        self.assertEqual(self.stop("Checked manifest.txt and created control_result.txt."), {})
+        self.assertEqual(self.pending(), {})
+
+        self.enter("create err_result.txt")
+        self.row("PLANNER_RESPONSE", "", tool_calls=[{"name": "write_file", "args": {"Path": '"/tmp/ws/err_result.txt"'}}])
+        self.row("GENERIC", "Error writing file.", status="ERROR")
+        self.assertEqual(self.stop("Created err_result.txt.")["decision"], "continue")
+        self.assertIn("18", self.pending())
+        self.enter("cancel it")
+
+        self.enter("upload bundle.zip")
+        self.row("PLANNER_RESPONSE", "", tool_calls=[{"name": "write_file", "args": {"Path": '"/tmp/ws/bundle.zip"'}}])
+        self.row("GENERIC", "Created file.")
+        self.assertEqual(self.stop("Uploaded bundle.zip.")["decision"], "continue")
+        self.assertTrue(self.pending())
+
+    def test_policy_read_file_json_quoted_path_excluded(self):
+        self.enter("initialize the project")
+        self.row("PLANNER_RESPONSE", "", tool_calls=[{"name": "read_file", "args": {"Path": '"/home/rog/AI-management/README.md"'}}])
+        self.row("GENERIC", "Created At: 2026-12-15T12:30:00+08:00\nCompleted At: 2026-12-15T12:30:00+08:00\nShowing README.md")
+        self.assertEqual(self.stop("Verified README.md.")["decision"], "continue")
+        self.assertIn("10", self.pending())
+
+    def test_ack_is_not_execution_and_reminder_is_bounded(self):
+        self.enter("You fix it")
+        self.assertEqual(self.stop("I recorded your instruction.")["decision"], "continue")
+        self.assertEqual(self.call("Stop"), {})
+        self.assertEqual(self.stop("I handed this to the runner.", continuationActive=True), {})
+        self.assertIn("10", self.pending())
+        self.row("GENERIC", "12 tests passed")
+        self.assertEqual(self.stop("Fixed. 12 tests passed.", continuationActive=True), {})
+        self.assertEqual(self.pending(), {})
+
+    def test_delegation_needs_follow_up(self):
+        self.enter("yes to upload")
+        self.assertEqual(self.stop("I handed this to the runner.")["decision"], "continue")
+        self.assertEqual(self.pending()["10"]["phase"], "delegated")
+        self.enter("still not uploaded!")
+        self.row("GENERIC", "sent+enter to /dev/pts/27")
+        self.assertEqual(self.stop("Assigned to the runner who will report back."), {})
+        self.assertEqual(self.pending()["10"]["phase"], "awaiting report")
+        self.enter("[from runner] complete")
+        self.row("GENERIC", '{"submission_id": "1gFm6TAd"}')
+        self.assertEqual(self.stop("Request 10 uploaded, ID 1gFm6TAd."), {})
+        self.assertEqual(self.pending(), {})
+
+    def test_unsupported_success_or_input_hash(self):
+        self.enter("yes to upload")
+        self.row("GENERIC", "verified abcdef012345 input.csv")
+        self.assertEqual(self.stop("Uploaded input.csv. Receipt verified.")["decision"], "continue")
+        self.assertTrue(self.pending())
+
+    def test_interrupted_before_stop_does_not_lose_request(self):
+        self.enter("when ready it's your call to upload on your own")
+        self.row("GENERIC", "file ready")
+        self.assertIn("10 (open)", json.dumps(self.call("SessionStart")))
+        context = self.enter("[from agy-auto-resume] quota reset")
+        self.assertIn("prior attempt", json.dumps(context))
+        self.assertEqual(self.stop("Blocked by expired deadline."), {})
+        self.assertEqual(self.pending()["10"]["phase"], "blocked")
+        self.enter("resume")
+        self.assertEqual(self.stop("Done.")["decision"], "continue")
+        self.enter("cancel it")
+        self.assertEqual(self.pending(), {})
+
+    def test_pause_bridge_and_unrelated_question(self):
+        self.enter("submit now")
+        self.enter("wait")
+        self.enter("[from runner] yes to upload")
+        self.assertEqual(self.stop("I recorded your instruction."), {})
+        self.assertEqual(self.pending()["10"]["phase"], "paused")
+        self.enter("Why did it take so long?")
+        self.assertEqual(self.stop("Done."), {})
+        self.assertEqual(self.pending()["10"]["phase"], "paused")
+
+    def test_no_bridge_as_user_no_replay(self):
+        for text in ["[from planner] you fix it", "Can you explain that?", "/usage", "thanks"]:
+            self.enter(text)
+            self.assertEqual(self.stop("I recorded your instruction."), {})
+        self.assertEqual(self.pending(), {})
+
+    def test_multiple_tasks_and_unrelated_report(self):
+        self.enter("fix the chart")
+        self.enter("run tests")
+        self.enter("[from unrelated] tests passed")
+        self.row("GENERIC", "12 tests passed")
+        self.assertEqual(self.stop("12 tests passed."), {})
+        self.assertEqual(len(self.pending()), 2)
+        self.assertEqual(self.stop("Request 11 verified. 12 tests passed."), {})
+        self.assertEqual(set(self.pending()), {"10"})
+
+    def test_cancelled_turn_and_no_text_stored(self):
+        self.enter("fix the sensitive-project-123 job")
+        self.row("SYSTEM_MESSAGE", "reminder")
+        self.assertEqual(self.stop("Noted.", terminationReason="USER_CANCELED"), {})
+        self.assertNotIn("sensitive", self.state.read_text())
+        self.assertEqual(self.state.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(self.call("PreInvocation"), {})
+
+    def test_rules_overflow_unicode_once_and_on_change(self):
+        rules = self.root/"rules/AGENTS.md"
+        rules.parent.mkdir()
+        text = "甲" * 8500 + "\n" + "P32 — end\n"*2300
+        rules.write_text(text)
+        def chunks():
+            return [s["systemMessage"]["systemMessage"] for s in self.call("PreInvocation")["injectSteps"]]
+        parts = chunks()
+        self.assertTrue(all(len(s.encode()) < 12500 for s in parts))
+        self.assertEqual("".join(s.split("\n", 1)[1] for s in parts), text)
+        self.assertEqual(self.call("PreInvocation"), {})
+        rules.write_text(text+"new")
+        self.assertTrue(chunks()[-1].endswith("new"))
+
+    def test_waiting_for_approval_then_one_authorized_request(self):
+        self.enter("submit the approved candidate")
+        self.assertEqual(self.stop("I need your approval to submit."), {})
+        self.enter("yes to upload")
+        self.assertEqual(list(self.pending()), ["10"])
+        self.row("GENERIC", "sent+enter to /dev/pts/27")
+        self.assertEqual(self.stop("The runner is working on it.")["decision"], "continue")
+        self.assertTrue(self.pending())
+
+    def test_input_is_not_a_verified_receipt(self):
+        self.enter("submit the approved candidate")
+        self.row("GENERIC", 'previous submission ID abc1234')
+        self.assertEqual(self.stop("I verified the prior submission abc1234.")["decision"], "continue")
+        self.assertTrue(self.pending())
+
+    def test_question_and_explicit_pause(self):
+        for question in ["Do you know?", "Can you tell me why?", "Is it on your own?"]:
+            self.enter(question)
+            self.assertEqual(self.stop("Yes."), {})
+        self.assertFalse(self.pending())
+
+    def test_cancel_after_side_question_and_empty_response(self):
+        self.enter("run the test")
+        self.assertEqual(self.call("Stop")["decision"], "continue")
+        self.enter("Why does this take a while?")
+        self.enter("cancel it")
+        self.assertFalse(self.pending())
+
+    def test_explicit_stop_with_ambiguous_pending_work(self):
+        self.enter("run tests")
+        self.enter("fix the chart")
+        self.enter("Why?")
+        self.enter("stop")
+        self.assertEqual([v["phase"] for v in self.pending().values()], ["paused", "paused"])
+        self.enter("[from agy-auto-resume] resume")
+        self.assertEqual(self.stop("Done."), {})
+
+    def test_session_start_does_not_revive_old_task(self):
+        self.row("USER_INPUT", "fix it")
+        self.row("PLANNER_RESPONSE", "Done.")
+        self.call("SessionStart")
+        self.call("PreInvocation")
+        self.assertEqual(self.pending(), {})
+
+
+
+    def test_quoted_and_backticked_request_ids_with_controls(self):
+        self.enter("submit now")
+        self.enter("wait")
+        self.assertEqual(self.pending()["10"]["phase"], "paused")
+        self.enter("run verification suite")
+        self.assertEqual(self.pending()["12"]["phase"], "open")
+
+        self.enter("[from verifier] suite finished")
+        self.row("GENERIC", "12 tests passed")
+        for bad_ans in [
+            "Completed request `99`: 12 tests passed.",
+            "Completed request `120`: 12 tests passed.",
+            "Completed request `12.1`: 12 tests passed.",
+            "Completed request `10`: 12 tests passed.",
+            "Completed request `10` and request `12`: 12 tests passed.",
+        ]:
+            self.assertEqual(self.stop(bad_ans), {})
+            self.assertIn("12", self.pending())
+            self.assertEqual(self.pending()["10"]["phase"], "paused")
+
+        self.enter("[from verifier] note only")
+        self.assertEqual(self.stop("Completed request `12`: verified.")["decision"], "continue")
+        self.assertIn("12", self.pending())
+
+        self.enter("[from verifier] suite rerun")
+        self.row("GENERIC", "12 tests passed")
+        self.assertEqual(self.stop("Verified outcome for request `12`: 12 tests passed."), {})
+        self.assertEqual(set(self.pending()), {"10"})
+        self.assertEqual(self.pending()["10"]["phase"], "paused")
+
+        self.enter("check chart")
+        k_new = [k for k in self.pending() if k != "10"][0]
+        self.enter("[from verifier] chart ok")
+        self.row("GENERIC", "chart.png exit 0")
+        self.assertEqual(self.stop(f'Verified chart.png for request "{k_new}".'), {})
+        self.assertEqual(set(self.pending()), {"10"})
+
+    def test_unchanged_pending_notice_suppressed_and_restored_on_change_or_checkpoint(self):
+        first = self.enter("fix the build")
+        self.assertIn("10 (open)", json.dumps(first))
+        second = self.enter("Why did it fail earlier?")
+        self.assertEqual(second, {})
+        self.assertIn("10 (open)", json.dumps(self.call("SessionStart")))
+        retry_out = self.enter("any update")
+        self.assertIn("10 (open)", json.dumps(retry_out))
+        self.assertEqual(self.stop("Blocked by missing approval."), {})
+        self.assertEqual(self.pending()["10"]["phase"], "blocked")
+        after_block = self.enter("What is blocked?")
+        self.assertIn("10 (blocked)", json.dumps(after_block))
+        self.assertEqual(self.enter("Another side question?"), {})
+        self.row("CHECKPOINT", "compacted summary")
+        after_cp = self.enter("One more question?")
+        self.assertIn("10 (blocked)", json.dumps(after_cp))
+        self.assertEqual(self.enter("Follow-up question?"), {})
+
+    def test_rules_deduplication_and_checkpoint_restoration(self):
+        gem = self.root / ".gemini/GEMINI.md"
+        gem.parent.mkdir(parents=True, exist_ok=True)
+        big = "E1 — start\n" * 2400 + "P36 — end\n" * 1200
+        gem.write_text(big)
+        (self.root / "rules").mkdir(exist_ok=True)
+        (self.root / "rules/AGENTS.md").write_text(big)
+        (self.root / "AGENTS.md").write_text("AGY_BROWSER short rule\n")
+        first = [s["systemMessage"]["systemMessage"] for s in self.call("PreInvocation")["injectSteps"]]
+        self.assertGreater(len(first), 1)
+        joined = "".join(s.split("\n", 1)[1] for s in first)
+        big_b = big.encode()
+        self.assertEqual(len(joined.encode()), len(big_b) - big_b.rfind(b"\n", 0, 24000 - 1024) - 1)
+        self.assertEqual(self.call("PreInvocation"), {})
+        self.row("CHECKPOINT", "compacted")
+        restored = [s["systemMessage"]["systemMessage"] for s in self.call("PreInvocation")["injectSteps"]]
+        self.assertEqual(restored, first)
+        self.assertEqual(self.call("PreInvocation"), {})
+
+    def test_parallel_checklist_update_with_work_tool_call(self):
+        self.enter("inspect manifest.txt and summarize")
+        steps = [{"title": "Inspect manifest", "status": "done"}]
+        self.row("PLANNER_RESPONSE", "", tool_calls=[
+            {"name": "update_steps", "args": {"steps": steps}},
+            {"name": "read_file", "args": {"Path": '"/tmp/ws/manifest.txt"'}},
+        ])
+        self.row("GENERIC", "OK")
+        self.row("GENERIC", "Showing lines 1-1 of 1\n1: READY=1")
+        self.assertEqual(self.stop("Inspected manifest.txt (READY=1)."), {})
+        self.assertEqual(self.pending(), {})
+
+
+
+    def test_installer_default_legacy_and_browser_only_preserve_unique_blocks(self):
+        installer = HERE.parents[2] / "general/regulations/executor-regulations/install-executor-rules.sh"
+        # 1. --agy-browser in isolated legacy HOME must add browser rule without deleting unique executor block
+        bh = self.root / "browser_home"
+        extra_b = bh / ".gemini/config/rules/AGENTS.md"
+        extra_b.parent.mkdir(parents=True)
+        unique_exec = "<!-- BEGIN executor-rules (AI-management/executor-rules) -->\nrequired fixture text\n<!-- END executor-rules -->\n"
+        extra_b.write_text(unique_exec)
+        rb = subprocess.run(["/bin/bash", str(installer), "--agy-browser"],
+                            env={"PATH": "/usr/bin:/bin", "HOME": str(bh), "TMPDIR": str(self.root)},
+                            text=True, capture_output=True, check=True, timeout=15)
+        self.assertEqual(rb.returncode, 0)
+        self.assertIn("BEGIN agy-browser", (bh / ".gemini/config/AGENTS.md").read_text())
+        self.assertIn("required fixture text", extra_b.read_text())
+        self.assertFalse((bh / ".gemini/GEMINI.md").exists())
+
+        # 2. Legacy HOME in default mode: removes exact duplicate standard block, keeps unique marked & unmarked blocks
+        lh = self.root / "legacy_home"
+        extra_l = lh / ".gemini/config/rules/AGENTS.md"
+        extra_l.parent.mkdir(parents=True)
+        std_exec = (HERE.parents[2] / "general/regulations/executor-regulations/EXECUTOR_RULES_BLOCK.md").read_text().rstrip()
+        extra_l.write_text(
+            f"<!-- BEGIN executor-rules (AI-management/executor-rules) -->\n{std_exec}\n<!-- END executor-rules -->\n\n"
+            "<!-- BEGIN custom-local -->\nUNIQUE_CUSTOM_BLOCK\n<!-- END custom-local -->\n\n"
+            "# Local Team Rule\nPreserve this unique local rule.\n"
+        )
+        rl = subprocess.run(["/bin/bash", str(installer)],
+                            env={"PATH": "/usr/bin:/bin", "HOME": str(lh), "TMPDIR": str(self.root)},
+                            text=True, capture_output=True, check=True, timeout=15)
+        self.assertEqual(rl.returncode, 0)
+        rem = extra_l.read_text()
+        self.assertNotIn("BEGIN executor-rules", rem)
+        self.assertIn("UNIQUE_CUSTOM_BLOCK", rem)
+        self.assertIn("Preserve this unique local rule.", rem)
+        self.assertTrue((lh / ".gemini/GEMINI.md").is_file())
+        self.assertTrue((lh / ".gemini/config/rules/AGENTS.md.bak-executor-rules").is_file())
+
+        # 3. Default healthy HOME: full duplicate extra file deduplicates to 0 bytes and second run is idempotent
+        dh = self.root / "default_home"
+        (dh / ".gemini/config/rules").mkdir(parents=True)
+        subprocess.run(["/bin/bash", str(installer)],
+                       env={"PATH": "/usr/bin:/bin", "HOME": str(dh), "TMPDIR": str(self.root)},
+                       text=True, capture_output=True, check=True, timeout=15)
+        # Copy GEMINI.md + config/AGENTS.md into config/rules/AGENTS.md to simulate pre-dedup state, then rerun
+        (dh / ".gemini/config/rules/AGENTS.md").write_text(
+            (dh / ".gemini/config/AGENTS.md").read_text() + "\n" + (dh / ".gemini/GEMINI.md").read_text()
+        )
+        subprocess.run(["/bin/bash", str(installer)],
+                       env={"PATH": "/usr/bin:/bin", "HOME": str(dh), "TMPDIR": str(self.root)},
+                       text=True, capture_output=True, check=True, timeout=15)
+        self.assertEqual((dh / ".gemini/config/rules/AGENTS.md").read_text(), "")
+        r_idem = subprocess.run(["/bin/bash", str(installer)],
+                                env={"PATH": "/usr/bin:/bin", "HOME": str(dh), "TMPDIR": str(self.root)},
+                                text=True, capture_output=True, check=True, timeout=15)
+        self.assertTrue(all(line.startswith("unchanged:") for line in r_idem.stdout.split("\n") if line.strip()))
+
+
+if __name__ == "__main__":
+    unittest.main()

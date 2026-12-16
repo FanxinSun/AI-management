@@ -2059,6 +2059,26 @@ def hook_claude(mode, data, me=None):
     return None
 
 
+def agy_request_stop(data, me=None):
+    # The AGY supplement is independent of the existing locks. Its failures
+    # never suppress their decisions. A continuation may record completion
+    # but must never produce a second continuation.
+    if not data.get("conversationId"):
+        return None
+    import runpy
+    try:
+        path = os.path.join(REPO, "agy", "hooks", "follow-through", "follow_through.py")
+        check = runpy.run_path(path)["handle"]
+        result = check(dict(data, hookEventName="Stop"))
+        if not data.get("continuationActive") and result.get("decision") == "continue":
+            cid_short = str(data.get("conversationId") or "")[:8]
+            meta = ("conv=%s %s" % (cid_short, str(result.get("reason") or "").split(".", 1)[0]))[:160]
+            log_decision("agy", getattr(me, "pid", 0) or 0, getattr(me, "name", "") or "", "stop-follow-through", meta)
+            return result
+    except Exception:
+        return None
+
+
 def hook_agy(mode, data, me=None):
     conv = data.get("conversationId") or ""
     if me is None:
@@ -2079,8 +2099,10 @@ def hook_agy(mode, data, me=None):
             log_decision("agy", me.pid, me.name, "deny " + str(call.get("name")), reason[:160])
             return {"decision": "deny", "reason": reason}
     elif mode == "stop":
-        if data.get("continuationActive") or data.get("terminationReason", "NO_TOOL_CALL") != "NO_TOOL_CALL":
+        if data.get("terminationReason", "NO_TOOL_CALL") != "NO_TOOL_CALL":
             return None
+        if data.get("continuationActive"):
+            return agy_request_stop(data, me)
         tp = data.get("transcriptPath")
         if not tp and getattr(me, "conv", ""):
             cand = os.path.join(AGY_HOME, "brain", me.conv, ".system_generated", "logs", "transcript.jsonl")
@@ -2100,6 +2122,7 @@ def hook_agy(mode, data, me=None):
         if reason:
             log_decision("agy", me.pid, me.name, "stop", reason[:160])
             return {"decision": "continue", "reason": reason}
+        return agy_request_stop(data, me)
     return None
 
 

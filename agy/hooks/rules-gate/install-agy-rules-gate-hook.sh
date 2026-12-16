@@ -38,14 +38,25 @@ head_sha="$(git -C "$REPO" rev-parse HEAD 2>/dev/null || echo unknown)"
 short_sha="$(git -C "$REPO" rev-parse --short HEAD 2>/dev/null || echo "$head_sha")"
 safe_id="$(printf 'agy-%s' "$cid" | tr '/ ' '__' | tr -cd 'A-Za-z0-9._-')"
 
+# Keep the reading gate first. On an acknowledged session the AGY-only
+# supplement restores clipped rules and tracks unresolved direct requests.
+after_reading() {
+  local helper="$REPO/agy/hooks/follow-through/follow_through.py"
+  if [ -f "$helper" ]; then
+    printf '%s' "$input" | python3 -I -B "$helper" || echo '{}'
+  else
+    echo '{}'
+  fi
+}
+
 if [ -f "$ACK_DIR/$safe_id" ] && [ "$(cat "$ACK_DIR/$safe_id" 2>/dev/null)" = "$head_sha" ]; then
-  echo '{}'
+  after_reading
   exit 0
 fi
 
 # Reading is the acknowledgment: record it when this session's own log holds every listed file, whole.
 if "$ACK_SH" --auto "$safe_id" >/dev/null 2>&1; then
-  echo '{}'
+  after_reading
   exit 0
 fi
 
