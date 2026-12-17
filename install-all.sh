@@ -12,6 +12,7 @@ mkdir -p "$CH/skills/agent-bridge"
 run cp claude/skills/agent-bridge/SKILL.md "$CH/skills/agent-bridge/SKILL.md"                   # Claude skill
 run bash general/tools/agent-bridge/install-agent-bridge-tool.sh                                 # Bridge scripts + symlinks
 run codex/skills/agent-bridge/install-agent-bridge.sh                                             # Codex skill
+run python3 -IB codex/skills/install-review-skills.py                                            # Codex skills only. Use --policy separately for AGENTS.md.
 run agy/skills/cross-agent-bridge/install-cross-agent-bridge.sh                                  # agy skill
 run bash general/guides/gcp-hpc-cpu-onboarding/install-gcp-cpu-skill.sh                          # Cross-brand GCP CPU skill
 run bash general/guides/colab-local-control/install-colab-cli-skill.sh                          # Cross-brand Colab CLI skill
