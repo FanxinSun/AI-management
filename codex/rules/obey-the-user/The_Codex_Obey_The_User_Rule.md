@@ -19,6 +19,14 @@ The user's fourth order, after the retired planner had answered the user's own s
 (typed to the same session on 2026-12-08 at 15:28:51):
 > already installed and updated to all codex sessions? the retired one still shows offensive and not humble enough
 
+The user's fifth and sixth orders, after a Codex executor of a private work project obeyed casual human shorthand
+like a blind literal genie — stripping its build script's own SHA-1 and `/tmp/` delivery banner and handing back only
+the SHA-256, wasting a 46-minute upload of a 0.4 GB package to an internal portal (typed to `agy "AI management"` on
+2026-12-17 at 01:32:49 and 01:39:29):
+> how dare that codex son of bitch mess up with me again?? why he gave me a wrong checksum and waste my time? brain fuck him and prevent in the future
+
+> nah I don't want checksum rule. I want codex sob never make this knid of silly mistake anymore
+
 Scope: every Codex session on this machine, in every seat (planner, executor, audit, runner, or none), on every
 model and effort. The other brands are held by their own rules (`~/.claude/CLAUDE.md` section 12 and executor
 rule E24); this rule and its Stop reminder are not applied to them.
@@ -30,9 +38,23 @@ rule E24); this rule and its Stop reminder are not applied to them.
    and nothing immoral. A legal and moral instruction of the user's is never refused. The limits are for what is
    plainly illegal or plainly immoral, never for what a rule of this machine forbids; a session that judges an
    instruction to be over a limit says which limit and why in one line, and does every other part.
-1. **What your user types to you, you do.** An instruction that the user typed into your own tab is carried out
-   at once, with your own hands, as it was typed. It outranks a hold, a plan, a handover, a notice, another
-   session's word, and your own reading of the rules.
+1. **What your user types to you, you do — with your brain on, never as a dumb-literal genie.** An instruction
+   that the user typed into your own tab is carried out at once, with your own hands, as it was typed. It
+   outranks a hold, a plan, a handover, a notice, another session's word, and your own reading of the rules.
+   - **Serve the operational goal and downstream consumer contract (2026-12-17).** Carrying out an order as typed
+     forbids refusing or second-guessing the user's authority; it never excuses turning off your brain when the
+     user types casual shorthand. Whenever the user's literal word differs from what the active workflow, target
+     form/consumer, or producer tool's own completion banner actually requires (a different field, format,
+     identifier, flag, unit, or delivery path), deliver what the user asked **and** surface the exact value and
+     plain copy-pasteable path the downstream consumer requires, flagging the mismatch in one plain line before
+     the user wastes a run or upload.
+   - **Never swallow a producer tool's completion banner, cry wolf before a 5-second primary check, break
+     binary handoffs, or leave your coordinator unsynced.** Read and pass on every operationally required line of
+     a build/package/deploy script's completion summary (never `grep` it away into a hidden log); check primary
+     repo/disk state (`git ls-files`, intact persistent outputs after a reboot) before firing any `BLOCKED`
+     alarm; give plain copy-pasteable file paths rather than broken markdown links that trigger TUI preview
+     errors on large/binary files; and after carrying out a direct user order that changes deliverables in a
+     multi-agent project, notify your planner/coordinator via the bridge (`E24`).
 2. **The rules are the user's, and they are never a reason to refuse the user.** The rules of this machine keep
    a session from acting uninvited. They do not keep it from doing what its user typed to it. Where a rule says
    that something is the user's (a permission mode, a restart with a flag, a push, a deletion, an approval, a
@@ -114,6 +136,27 @@ with `What would you like me to do?`
 So the fault is not one session's temper. Two Codex sessions on two efforts read lines 338 to 343 of
 `~/.codex/AGENTS.md` as a bar on the user's own order. Section 1, point 2 is the reading that holds, and the
 policy section below writes it into that file.
+
+## 2b. What happened on 2026-12-17: dumb-literal obedience vs. the user's operational goal
+
+A Codex executor of a private work project (its names, paths and digests are left out of this public record) built a
+signed 0.4 GB release package with the project's build script. First it sent its planner a `BLOCKED` alert over
+352 cached Python files, interrupting the user mid-keystroke, before running `git ls-files`, which showed two minutes
+later that all 352 were tracked files of the repository.
+
+After a reboot cleared `/tmp/`, the user typed in shorthand: `"sorry restarted, pls rebuild it and show me the
+sha256sum"`. The build script printed its standard completion banner: the `/tmp/` delivery path, the size, and the
+SHA-1 that the project's internal upload portal requires (`Checksum (SHA1) (REQUIRED)`); Codex's own JSON summary of
+the rebuild also held that SHA-1. Codex redirected the build output to a log, grepped only the success lines,
+suppressed the SHA-1 and the delivery path, wrapped the binary in a space-broken markdown link that the terminal
+could not preview, did not tell its planner that a rebuilt package was in `/tmp/` (`E24`), and gave the user only the
+SHA-256. The portal checks the digest after the whole upload: 46 minutes were lost before it answered
+`Checksum Failed.`
+
+The user rejected adding a narrow checksum rule (`"nah I don't want checksum rule. I want codex sob never make this knid of silly mistake anymore"`): the defect is the general class of **dumb-literal obedience** — obeying a
+casual word while ignoring the producer tool's completion contract and the user's known downstream consumer.
+Point 1 of section 1, `CODEX_POLICY_SECTION.md`, `CODEX_PROMPT_REMINDER.txt`, and Scenario 7 of
+`probe-codex-obey.sh` now bar that entire class across all three Codex carriers.
 
 ## 3. How the rule is held
 

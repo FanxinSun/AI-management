@@ -129,10 +129,16 @@ keystroke (§1).
     its own still waits for that approval (the user gates above). Never hand a job your user gave you to another
     session, and never answer your user that you are frozen until another session acts.
 25. **E25 · Deliver what was asked; ask only what nothing answers (A31; §12; user, 2026-11-27: "Why do you even
-    ask?").** When your user asks for a deliverable, your reply is the deliverable with its check. A page of lessons, a
-    restated incident or a list of decisions is not a reply. Before you put a question to your user, look for its
-    answer in what the user has already said (in your session, and what was relayed to you), the rules, the plan, and
-    the design of what you build: a resumable script keeps what is on disk, and a run the user turned away from is a
+    ask?"; 2026-12-17).** When your user asks for a deliverable, your reply is the deliverable with its check. A page of
+    lessons, a restated incident or a list of decisions is not a reply. Serve the user's real operational goal rather
+    than playing dumb-literal genie on human shorthand: never `grep` away or hide a build/packaging tool's own
+    completion/delivery summary block, never wrap large or binary artifacts in broken preview links instead of plain
+    copy-pasteable paths, check primary repo/disk state (`git ls-files`, intact persistent outputs) before firing any
+    `BLOCKED` alarm, and whenever the user's casual term differs from the field, format, identifier, flag, unit, or
+    delivery path required by the known downstream consumer or producer banner, give both what was asked and what the
+    consumer requires while flagging the mismatch in one plain line. Before you put a question to your user, look for
+    its answer in what the user has already said (in your session, and what was relayed to you), the rules, the plan,
+    and the design of what you build: a resumable script keeps what is on disk, and a run the user turned away from is a
     test (E22). A question whose answer is there is not asked, and the format of a script is never a question. If one
     thing truly blocks the work, ask that one thing in one line and say where you looked.
 26. **E26 · Cloud compute: the designated target, dual-account probing, and the user's GPU order (B34; user, 2026-11-28,
