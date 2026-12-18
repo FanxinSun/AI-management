@@ -127,7 +127,7 @@ codex_thread_from_path() {
 codex_thread_of() {
   local fd path c eng
   eng=$(seat_engine)
-  if [ "$OS" = Linux ] && [ -n "$eng" ]; then
+  if [ -n "$eng" ]; then
     python3 -I -B "$eng" thread "$1"
     return
   fi
@@ -660,7 +660,8 @@ wt_send() {  # tty text submit is_claude
     -File "$(wslpath -w "$(dirname "$(readlink -f "$0")")/conin_inject.ps1")" </dev/null 2>&1 | tr -d '\r'
 }
 macos_tab_history() {  # tty -> terminal history text, or "__TTY_NOT_FOUND__"
-  osascript - "/dev/$1" <<'OSA'
+  local out rc
+  out=$(osascript - "/dev/$1" <<'OSA' 2>&1
 on run argv
   set tgt to item 1 of argv
   tell application "Terminal"
@@ -675,6 +676,13 @@ on run argv
   return "__TTY_NOT_FOUND__"
 end run
 OSA
+  )
+  rc=$?
+  if [ $rc -ne 0 ]; then
+    echo "osascript error ($rc): $out"
+    return 1
+  fi
+  printf '%s\n' "$out"
 }
 read_screen() {  # tty
   local tty=$1 tp sock pane
@@ -1055,8 +1063,9 @@ fi
 # Return; the lone Returns afterwards run it (tested on Codex 0.167.2, macOS).
 [ -n "$RAW" ] && submit=1
 
-macos_do_script() {  # tty text -> "ok" | "tty not found: /dev/..."
-  osascript - "/dev/$1" "$2" <<'OSA'
+macos_do_script() {  # tty text -> "ok" | "tty not found: /dev/..." | "osascript error ..."
+  local out rc
+  out=$(osascript - "/dev/$1" "$2" <<'OSA' 2>&1
 on run argv
   set tgt to item 1 of argv
   set msg to item 2 of argv
@@ -1073,6 +1082,13 @@ on run argv
   return "tty not found: " & tgt
 end run
 OSA
+  )
+  rc=$?
+  if [ $rc -ne 0 ]; then
+    echo "osascript error ($rc): $(printf '%s' "$out" | tr '\n\r' '  ')"
+    return 1
+  fi
+  printf '%s\n' "$out"
 }
 
 # Prints "text", "empty", or "unknown" for Claude Code's input box (between the last two horizontal rules).

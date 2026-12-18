@@ -892,7 +892,7 @@ LINUX = os.path.isdir("/proc/self")
 
 def _ps(pid, field):
     try:
-        return subprocess.run(["ps", "-o", field + "=", "-p", str(pid)], capture_output=True, text=True,
+        return subprocess.run(["ps", "-ww", "-o", field + "=", "-p", str(pid)], capture_output=True, text=True,
                               timeout=5).stdout.strip()
     except Exception:
         return ""
@@ -1049,7 +1049,7 @@ def all_agents():
                     out.append((int(d), kind))
     else:
         try:
-            text = subprocess.run(["ps", "-axo", "pid=,comm="], capture_output=True, text=True, timeout=10).stdout
+            text = subprocess.run(["ps", "-ww", "-axo", "pid=,comm="], capture_output=True, text=True, timeout=10).stdout
         except Exception:
             text = ""
         for line in text.split("\n"):
@@ -1060,8 +1060,15 @@ def all_agents():
 
 
 def _fd_targets(pid):
-    if not LINUX:
+    if not pid:
         return []
+    if not LINUX:
+        try:
+            out = subprocess.run(["lsof", "-n", "-P", "-Fn", "-p", str(pid)], capture_output=True, text=True,
+                                 timeout=5).stdout
+        except Exception:
+            return []
+        return [line[1:] for line in out.split("\n") if line.startswith("n") and len(line) > 1]
     out = []
     try:
         for fd in os.listdir("/proc/%d/fd" % pid):
@@ -1219,10 +1226,63 @@ def _writer_threads(pid):
     return threads
 
 
+def _daemon_pids():
+    pids = set()
+    daemon_dir = os.path.join(CODEX_HOME, "app-server-daemon")
+    for fname in ("daemon.pid", "app-server.pid"):
+        info = _read_json(os.path.join(daemon_dir, fname)) or {}
+        pid = info.get("pid")
+        if isinstance(pid, int) and pid > 0 and _daemon(pid):
+            pids.add(pid)
+    if pids:
+        return sorted(pids)
+    if LINUX:
+        try:
+            for d in os.listdir("/proc"):
+                if d.isdigit():
+                    p = int(d)
+                    if kind_of(p) == "codex" and _daemon(p):
+                        pids.add(p)
+        except OSError:
+            pass
+    else:
+        try:
+            text = subprocess.run(["ps", "-ww", "-axo", "pid=,args="], capture_output=True, text=True,
+                                  timeout=5).stdout
+        except Exception:
+            text = ""
+        for line in text.split("\n"):
+            parts = line.strip().split(None, 1)
+            if len(parts) == 2 and parts[0].isdigit() and "app-server" in parts[1]:
+                p = int(parts[0])
+                if _daemon(p):
+                    pids.add(p)
+    return sorted(pids)
+
+
 def _daemon_threads():
-    info = _read_json(os.path.join(CODEX_HOME, "app-server-daemon", "app-server.pid")) or {}
-    pid = info.get("pid")
-    return _writer_threads(pid) if isinstance(pid, int) and _daemon(pid) else set()
+    threads = set()
+    for pid in _daemon_pids():
+        threads.update(_writer_threads(pid))
+    return threads
+
+
+def _user_rows(path):
+    """Yield parsed user-input JSON rows across the full rollout using a fast byte pre-filter."""
+    try:
+        with open(path, "rb") as f:
+            for raw in f:
+                if (b'"user_message"' not in raw and b'"role":"user"' not in raw
+                        and b'"role": "user"' not in raw):
+                    continue
+                try:
+                    row = json.loads(raw.decode("utf-8", "replace"))
+                except ValueError:
+                    continue
+                if isinstance(row, dict):
+                    yield row
+    except OSError:
+        return
 
 
 def _received_threads(pid, threads):
@@ -1233,21 +1293,58 @@ def _received_threads(pid, threads):
     earliest = 0
     if LINUX and start.startswith("t") and start[1:].isdigit():
         earliest = time.time() - time.clock_gettime(time.CLOCK_BOOTTIME) + int(start[1:])/os.sysconf("SC_CLK_TCK") - 1
-    received = [(r[5], _epoch(r[1])) for r in rows if r[3] == pid and r[4] == "order"
+    elif not LINUX and start:
+        try:
+            earliest = time.mktime(time.strptime(start, "%a %b %d %H:%M:%S %Y")) - 1
+        except ValueError:
+            earliest = 0
+    received = [(r[5], _epoch(r[1])) for r in rows if r[3] == pid
+                and r[4] in ("order", "notice", "reply", "progress")
                 and len(r[5]) >= 48 and _epoch(r[1]) >= earliest]
     if not received:
         return set()
+    recent_msgs = received[-8:]
     matches = set()
     for tid in threads:
         for path in rollout_paths(tid)[:1]:
-            for row in _json_rows(_tail_lines(path, 2000000)):
+            for row in _user_rows(path):
                 p = row.get("payload") or {}
                 if isinstance(p, dict) and (p.get("type") == "user_message" or p.get("role") == "user"):
                     text = p.get("message") or "\n".join(c.get("text", "") for c in p.get("content", []) if isinstance(c, dict))
                     if any(text.startswith(msg) and
-                           abs(_epoch(row.get("timestamp"))-ts) < 12 for msg, ts in received[-8:]):
+                           -15 < (_epoch(row.get("timestamp")) - ts) < 120 for msg, ts in recent_msgs):
                         matches.add(tid)
+                        break
     return matches
+
+
+def _is_non_cli_thread(tid):
+    for path in rollout_paths(tid)[:1]:
+        try:
+            with open(path, encoding="utf-8", errors="replace") as f:
+                first = f.readline()
+            row = json.loads(first) if first else {}
+            p = row.get("payload") if isinstance(row, dict) else None
+            if isinstance(p, dict):
+                orig = str(p.get("originator") or "").lower()
+                src = str(p.get("source") or "").lower()
+                if orig:
+                    return ("tui" not in orig) and ("cli" not in orig)
+                if src in ("vscode", "atlas", "chatgpt"):
+                    return True
+        except (OSError, ValueError):
+            pass
+    return False
+
+
+def _direct_codex_threads(pid, live):
+    threads = _writer_threads(pid)
+    if not threads and live:
+        args = proc_cmdline(pid)
+        threads = {a for a in args if a in live} if "resume" in args else set()
+        if not threads:
+            threads = _received_threads(pid, live)
+    return threads
 
 
 def codex_thread(pid):
@@ -1256,10 +1353,24 @@ def codex_thread(pid):
     threads = _writer_threads(pid)
     if not threads:
         live = _daemon_threads()
-        args = proc_cmdline(pid)
-        threads = {a for a in args if a in live} if "resume" in args else set()
+        threads = _direct_codex_threads(pid, live)
         if not threads and live:
-            threads = _received_threads(pid, live)
+            tuis = [p for p, k in all_agents() if k == "codex"]
+            if pid in tuis:
+                claimed = set()
+                unbound = []
+                for other in tuis:
+                    if other == pid:
+                        unbound.append(other)
+                        continue
+                    ot = _direct_codex_threads(other, live)
+                    if len(ot) == 1:
+                        claimed.update(ot)
+                    else:
+                        unbound.append(other)
+                remaining = {t for t in (live - claimed) if not _is_non_cli_thread(t)}
+                if unbound == [pid] and len(remaining) == 1:
+                    threads = remaining
     return next(iter(threads)) if len(threads) == 1 else ""
 
 

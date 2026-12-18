@@ -17,6 +17,8 @@ sys.path[:0] = [str(HERE), str(ROOT / 'codex/custom-build/session-helpers')]
 import seat_lock as E
 import send
 
+ORIG_FD_TARGETS = E._fd_targets
+
 THREAD = "01a27792-e702-7463-a932-bc55556e8375"
 TARGET = "01a274f1-c451-79d1-869a-cc8bafca9a71"
 TUIS = {806294: THREAD, 5619: TARGET, 909210: "01a277ba-79f5-7f11-8be0-f94aca245b2f",
@@ -133,6 +135,51 @@ class Transport(Fixture):
                 self.assertTrue(E.decide_codex_tool('manager',hybrid,'m','shell',cmd))
             for cmd in ('codex queue -h','echo codex queue','codex-session-send --check'):
                 self.assertFalse(E.decide_codex_tool('manager',hybrid,'m','shell',cmd))
+
+    def test_macos_daemon_pid_lsof_and_bijection(self):
+        # macOS Codex 0.178.0: daemon.pid + lsof -n -P -Fn + delayed receipt + unique 1-to-1 bijection.
+        ddir = self.root / 'app-server-daemon'
+        ddir.mkdir()
+        (ddir / 'daemon.pid').write_text(json.dumps({'pid': 64482}))
+        lsof_out = f"p64482\nf29\nn{self.root}/sessions/2026/12/09/rollout-2026-12-09T20-41-30-{THREAD}.jsonl\nf33\nn{self.root}/thread-writer-locks/{THREAD}.lock\n"
+        # 1. _fd_targets parses lsof -n -P -Fn output on macOS (not LINUX)
+        with patch.object(E, 'LINUX', False), \
+             patch.object(E.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, lsof_out, '')):
+            targets = ORIG_FD_TARGETS(64482)
+            self.assertEqual(len(targets), 2)
+            self.assertTrue(targets[1].endswith(f'thread-writer-locks/{THREAD}.lock'))
+        # 2. _daemon_pids reads daemon.pid (0.178.0+)
+        with patch.object(E, 'proc_cmdline', lambda p: ['/bin/codex', 'app-server'] if p == 64482 else ['codex', '--yolo']):
+            self.assertEqual(E._daemon_pids(), [64482])
+        # 3. 1-to-1 bijection binds 1 TUI <-> 1 daemon thread, fails closed on 2 unbound TUIs, and excludes vscode threads
+        with patch.object(E, '_fd_targets', lambda p: [f'thread-writer-locks/{THREAD}.lock'] if p == 64482 else []), \
+             patch.object(E, 'proc_cmdline', lambda p: ['/bin/codex', 'app-server'] if p == 64482 else ['codex', '--yolo']), \
+             patch.object(E, 'all_agents', lambda: [(87318, 'codex')]):
+            self.assertEqual(E.codex_thread(87318), THREAD)
+        with patch.object(E, '_fd_targets', lambda p: [f'thread-writer-locks/{THREAD}.lock'] if p == 64482 else []), \
+             patch.object(E, 'proc_cmdline', lambda p: ['/bin/codex', 'app-server'] if p == 64482 else ['codex', '--yolo']), \
+             patch.object(E, 'all_agents', lambda: [(87318, 'codex'), (87319, 'codex')]):
+            self.assertEqual(E.codex_thread(87318), '')
+        (self.root / TARGET).write_text(json.dumps({'type': 'session_meta', 'payload': {'originator': 'vscode', 'source': 'vscode'}}) + '\n')
+        with patch.object(E, '_fd_targets', lambda p: [f'thread-writer-locks/{TARGET}.lock'] if p == 64482 else []), \
+             patch.object(E, 'proc_cmdline', lambda p: ['/bin/codex', 'app-server'] if p == 64482 else ['codex', '--yolo']), \
+             patch.object(E, 'all_agents', lambda: [(87318, 'codex')]):
+            self.assertEqual(E.codex_thread(87318), '')
+        # 3b. Codex 0.178.0 sets originator='codex-tui' with source='vscode': still a CLI TUI!
+        (self.root / THREAD).write_text(json.dumps({'type': 'session_meta', 'payload': {'originator': 'codex-tui', 'source': 'vscode'}}) + '\n')
+        self.assertFalse(E._is_non_cli_thread(THREAD))
+        # 4. Delayed (+52s) bridge order AND >2MB rollout still match _received_threads on macOS lstart
+        log_ts = '2026-12-16 10:35:07'
+        msg = '[from agy:42285] [EVT-OVL01-ITEM1] Target Executor: codex:87318 — Please execute'
+        (self.root / 'send.log').write_text(
+            f'{log_ts} from=agy:42285(pid 42285) target=codex:87318 -> pid=87318 tty=ttys004 submit=1 result=sent+enter to /dev/ttys004 msg={msg}\n')
+        roll_ts = E._epoch(log_ts) + 52.0
+        pad = (json.dumps({'type': 'event_msg', 'payload': {'type': 'token_count', 'pad': 'x' * 4000}}) + '\n') * 600
+        (self.root / THREAD).write_text(
+            json.dumps({'timestamp': roll_ts, 'payload': {'type': 'message', 'role': 'user', 'content': [{'type': 'input_text', 'text': msg + ' full'}]}}) + '\n' + pad)
+        with patch.object(E, 'LINUX', False), \
+             patch.object(E, 'proc_stat', lambda p: (1, 'Wed Dec 16 09:59:37 2026')):
+            self.assertEqual(E._received_threads(87318, {THREAD}), {THREAD})
 
 
 class WorkerPolicy(Fixture):
