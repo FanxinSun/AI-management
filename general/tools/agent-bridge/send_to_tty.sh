@@ -127,6 +127,8 @@ codex_thread_from_path() {
 codex_thread_of() {
   local fd path c eng
   eng=$(seat_engine)
+  # Use the same TUI-to-thread mapping as caller_pid and the dispatch gate.
+  # A shared Codex daemon can own every tab's writer lock on macOS too.
   if [ -n "$eng" ]; then
     python3 -I -B "$eng" thread "$1"
     return
@@ -773,7 +775,7 @@ screen_has_dialog() {
 import re, sys
 lines = [ln for ln in sys.stdin.read().split("\n") if ln.strip()]
 footer = "\n".join(lines[-4:])
-ok = bool(re.search(r"Enter to select|Enter to confirm|Esc to cancel|Esc to dismiss|Esc to close|esc dismiss|esc to dismiss|esc Close|enter confirm|Enter to continue|to navigate|Tab to amend|Do you trust the contents of this", footer, re.I))
+ok = bool(re.search(r"Enter to select|Enter to confirm|Esc to cancel|Esc to dismiss|Esc to close|esc dismiss|esc to dismiss|enter/esc dismiss|esc Close|enter confirm|Enter to continue|to navigate|Tab to amend|Do you trust the contents of this", footer, re.I))
 sys.exit(0 if ok else 1)
 ' 2>/dev/null
 }
@@ -806,14 +808,31 @@ if not non_empty:
     print("unknown")
     sys.exit(0)
 tail15 = "\n".join(non_empty[-15:])
-if re.search(r"Out of AI credits|Quota limit reached|Upgrade to keep going", tail15) and re.search(r"Add AI credits|Use AI credits|Upgrade your plan|Not now|Wait until quota resets", tail15):
+tail5 = "\n".join(non_empty[-5:])
+rule_idx = [i for i, ln in enumerate(lines) if ln.count("─") >= 20]
+opt_re = re.compile(r"Add AI credits|Use AI credits|Upgrade your plan|Not now|Wait until quota resets")
+has_live_box_below_opt = False
+opt_line_idx = -1
+for idx in range(len(lines) - 1, max(-1, len(lines) - 30), -1):
+    if opt_re.search(lines[idx]):
+        opt_line_idx = idx
+        break
+if len(rule_idx) >= 2 and opt_line_idx >= 0:
+    min_k = max(0, len(rule_idx) - 4)
+    for k in range(len(rule_idx) - 2, min_k - 1, -1):
+        if rule_idx[k] > opt_line_idx:
+            raw = "\n".join(lines[rule_idx[k] + 1 : rule_idx[k + 1]]).replace("\xa0", " ").lstrip()
+            if raw.startswith(">"):
+                has_live_box_below_opt = True
+                break
+modal_hint_re = re.compile(r"esc\s+(?:to\s+)?dismiss|enter/esc\s+dismiss|enter\s+to\s+confirm|enter\s+confirm|esc\s+to\s+cancel|to\s+navigate|esc\s+close", re.I)
+if re.search(r"Out of AI credits|Quota limit reached|Upgrade to keep going", tail15) and opt_re.search(tail15) and (modal_hint_re.search(tail5) or not has_live_box_below_opt):
     print("limit_options")
     sys.exit(0)
 footer = "\n".join(non_empty[-4:])
-if re.search(r"Enter to select|Enter to confirm|Esc to cancel|Esc to dismiss|Esc to close|esc dismiss|esc to dismiss|esc Close|enter confirm|Enter to continue|to navigate|Tab to amend|Do you trust the contents of this", footer, re.I):
+if re.search(r"Enter to select|Enter to confirm|Esc to cancel|Esc to dismiss|Esc to close|esc dismiss|esc to dismiss|enter/esc dismiss|esc Close|enter confirm|Enter to continue|to navigate|Tab to amend|Do you trust the contents of this", footer, re.I):
     print("dialog")
     sys.exit(0)
-rule_idx = [i for i, ln in enumerate(lines) if ln.count("─") >= 20]
 if len(rule_idx) < 2:
     print("unknown")
     sys.exit(0)
@@ -1044,6 +1063,9 @@ deliver_linux() {  # tty msg submit is_claude tgt_pid target_kind
   fi
 }
 
+# Parse dispatch through receipt logging as one compound command before
+# typing anything. Bash must never re-read a changed tail after delivery.
+{
 [ "${BRIDGE_READ_ONLY:-0}" = 1 ] && READ=1
 
 case "$1" in
@@ -1242,14 +1264,48 @@ deliver_macos() {  # tty msg submit is_claude tgt_pid target_kind
   elif [ "$tgt_kind" = agy ] && [ "${BRIDGE_FORCE_SEND:-0}" != 1 ]; then
     hist=$(macos_tab_history "$tty")
     [ "$hist" = "__TTY_NOT_FOUND__" ] && { echo "tty not found: /dev/$tty"; return; }
-    while printf '%s\n' "$hist" | screen_has_dialog && [ "$elapsed" -lt "$wait_max" ]; do
+    st=$(printf '%s\n' "$hist" | agy_prompt_state)
+    if [ "$st" = limit_options ] && [ "${BRIDGE_NO_AUTO_ESC:-0}" != 1 ]; then
+      macos_do_script "$tty" $'\e[27u\e' >/dev/null
+      sleep 0.8
+      hist=$(macos_tab_history "$tty")
+      [ "$hist" = "__TTY_NOT_FOUND__" ] && { echo "tty not found: /dev/$tty"; return; }
+      st=$(printf '%s\n' "$hist" | agy_prompt_state)
+      [ "$st" != limit_options ] && panel_note=" (closed limit panel)"
+    fi
+    if [ "$st" = prefill_credits ] && [ "${BRIDGE_NO_AUTO_ESC:-0}" != 1 ]; then
+      macos_do_script "$tty" $'\x15\e' >/dev/null
+      sleep 0.4
+      hist=$(macos_tab_history "$tty")
+      [ "$hist" = "__TTY_NOT_FOUND__" ] && { echo "tty not found: /dev/$tty"; return; }
+      st=$(printf '%s\n' "$hist" | agy_prompt_state)
+      [ "$st" = empty ] && panel_note="${panel_note} (cleared /credits)"
+    fi
+    while { [ "$st" = dialog ] || [ "$st" = limit_options ] || [ "$st" = prefill_credits ]; } && [ "$elapsed" -lt "$wait_max" ]; do
       sleep "$poll"
       elapsed=$((elapsed + poll))
       hist=$(macos_tab_history "$tty")
       [ "$hist" = "__TTY_NOT_FOUND__" ] && { echo "tty not found: /dev/$tty"; return; }
+      st=$(printf '%s\n' "$hist" | agy_prompt_state)
+      if [ "$st" = limit_options ] && [ "${BRIDGE_NO_AUTO_ESC:-0}" != 1 ]; then
+        macos_do_script "$tty" $'\e[27u\e' >/dev/null
+        sleep 0.8
+        hist=$(macos_tab_history "$tty")
+        [ "$hist" = "__TTY_NOT_FOUND__" ] && { echo "tty not found: /dev/$tty"; return; }
+        st=$(printf '%s\n' "$hist" | agy_prompt_state)
+        [ "$st" != limit_options ] && panel_note=" (closed limit panel)"
+      fi
+      if [ "$st" = prefill_credits ] && [ "${BRIDGE_NO_AUTO_ESC:-0}" != 1 ]; then
+        macos_do_script "$tty" $'\x15\e' >/dev/null
+        sleep 0.4
+        hist=$(macos_tab_history "$tty")
+        [ "$hist" = "__TTY_NOT_FOUND__" ] && { echo "tty not found: /dev/$tty"; return; }
+        st=$(printf '%s\n' "$hist" | agy_prompt_state)
+        [ "$st" = empty ] && panel_note="${panel_note} (cleared /credits)"
+      fi
     done
-    if printf '%s\n' "$hist" | screen_has_dialog; then
-      echo "not sent: target not at its prompt (dialog) on /dev/$tty"
+    if [ "$st" = dialog ] || [ "$st" = limit_options ] || [ "$st" = prefill_credits ]; then
+      echo "not sent: target not at its prompt ($st) on /dev/$tty"
       return
     fi
     pre_box=$(printf '%s\n' "$hist" | agy_prompt_box)
@@ -1257,7 +1313,7 @@ deliver_macos() {  # tty msg submit is_claude tgt_pid target_kind
   res=$(macos_do_script "$tty" "$msg")
   [ "$res" = ok ] || { echo "$res"; return; }
   if [ "$sub" != 1 ]; then
-    echo "sent to /dev/$tty"
+    echo "sent to /dev/$tty${panel_note}"
     return
   fi
   if [ "$claude_tgt" = 1 ]; then
@@ -1293,15 +1349,15 @@ deliver_macos() {  # tty msg submit is_claude tgt_pid target_kind
     st=$(macos_tab_history "$tty" | agy_prompt_state "$pre_box" "$needle")
     case "$st" in
       empty)
-        echo "sent+enter to /dev/$tty"
+        echo "sent+enter to /dev/$tty${panel_note}"
         return ;;
-      dialog)
-        echo "sent (unsubmitted: dialog appeared while submitting) to /dev/$tty"
+      dialog|limit_options|prefill_credits)
+        echo "sent (unsubmitted: dialog appeared while submitting) to /dev/$tty${panel_note}"
         return ;;
       unknown)
         sleep 1.0
         macos_do_script "$tty" "" >/dev/null
-        echo "sent+enter (unverified) to /dev/$tty"
+        echo "sent+enter (unverified) to /dev/$tty${panel_note}"
         return ;;
     esac
     for attempt in 1 2 3 4; do
@@ -1310,17 +1366,17 @@ deliver_macos() {  # tty msg submit is_claude tgt_pid target_kind
       st=$(macos_tab_history "$tty" | agy_prompt_state "$pre_box" "$needle")
       case "$st" in
         empty)
-          echo "sent+enter to /dev/$tty"
+          echo "sent+enter to /dev/$tty${panel_note}"
           return ;;
-        dialog)
-          echo "sent (unsubmitted: dialog appeared while submitting) to /dev/$tty"
+        dialog|limit_options|prefill_credits)
+          echo "sent (unsubmitted: dialog appeared while submitting) to /dev/$tty${panel_note}"
           return ;;
         unknown)
           if [ "$attempt" -eq 1 ]; then
             sleep 1.0
             macos_do_script "$tty" "" >/dev/null
           fi
-          echo "sent+enter (unverified) to /dev/$tty"
+          echo "sent+enter (unverified) to /dev/$tty${panel_note}"
           return ;;
         text)
           case "$attempt" in
@@ -1330,7 +1386,7 @@ deliver_macos() {  # tty msg submit is_claude tgt_pid target_kind
           esac ;;
       esac
     done
-    echo "sent (unsubmitted: prompt still holds text) to /dev/$tty"
+    echo "sent (unsubmitted: prompt still holds text) to /dev/$tty${panel_note}"
     return
   fi
   sleep 1.5; macos_do_script "$tty" "" >/dev/null
@@ -1381,3 +1437,4 @@ case "$result" in
   sent*) exit 0 ;;
   *) exit 1 ;;
 esac
+}

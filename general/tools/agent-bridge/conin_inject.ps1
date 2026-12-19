@@ -159,20 +159,44 @@ function Get-PromptInfo([string]$scr, [string]$kind, [string]$preBox, [string]$n
 
   $tail15Start = [Math]::Max(0, $nonEmpty.Count - 15)
   $tail15 = ($nonEmpty[$tail15Start..($nonEmpty.Count - 1)] -join "`n")
-  if ($kind -eq 'agy' -and ($tail15 -match 'Out of AI credits|Quota limit reached|Upgrade to keep going') -and ($tail15 -match 'Add AI credits|Use AI credits|Upgrade your plan|Not now|Wait until quota resets')) {
+  $tail5Start = [Math]::Max(0, $nonEmpty.Count - 5)
+  $tail5 = ($nonEmpty[$tail5Start..($nonEmpty.Count - 1)] -join "`n")
+  $ruleChar = [char]0x2500  # ─
+  $optRe = 'Add AI credits|Use AI credits|Upgrade your plan|Not now|Wait until quota resets'
+  $modalHintRe = '(?i)esc\s+(?:to\s+)?dismiss|enter/esc\s+dismiss|enter\s+to\s+confirm|enter\s+confirm|esc\s+to\s+cancel|to\s+navigate|esc\s+close'
+  $hasLiveBoxBelowOpt = $false
+  $optLineIdx = -1
+  for ($idx = $lines.Count - 1; $idx -ge [Math]::Max(0, $lines.Count - 30); $idx--) {
+    if ($lines[$idx] -match $optRe) { $optLineIdx = $idx; break }
+  }
+  if ($optLineIdx -ge 0) {
+    $rIdx = @()
+    for ($idx = 0; $idx -lt $lines.Count; $idx++) {
+      if ((Get-CharCount $lines[$idx] $ruleChar) -ge 20) { $rIdx += $idx }
+    }
+    if ($rIdx.Count -ge 2) {
+      $minK = [Math]::Max(0, $rIdx.Count - 4)
+      for ($k = $rIdx.Count - 2; $k -ge $minK; $k--) {
+        if ($rIdx[$k] -gt $optLineIdx) {
+          $rawBox = ($lines[($rIdx[$k] + 1)..($rIdx[$k + 1] - 1)] -join "`n").Replace([char]0x00A0, ' ').TrimStart()
+          if ($rawBox.StartsWith('>')) { $hasLiveBoxBelowOpt = $true; break }
+        }
+      }
+    }
+  }
+  if ($kind -eq 'agy' -and ($tail15 -match 'Out of AI credits|Quota limit reached|Upgrade to keep going') -and ($tail15 -match $optRe) -and (($tail5 -match $modalHintRe) -or (-not $hasLiveBoxBelowOpt))) {
     return [PSCustomObject]@{ State = 'limit_options'; Box = '' }
   }
 
   $tailStart = [Math]::Max(0, $nonEmpty.Count - 4)
   $footer = ($nonEmpty[$tailStart..($nonEmpty.Count - 1)] -join "`n")
-  if ($footer -match 'Enter to select|Enter to confirm|Esc to cancel|Esc to dismiss|Esc to close|esc dismiss|esc to dismiss|esc Close|enter confirm|Enter to continue|to navigate|Tab to amend|Do you trust the contents of this') {
+  if ($footer -match '(?i)Enter to select|Enter to confirm|Esc to cancel|Esc to dismiss|Esc to close|esc dismiss|esc to dismiss|enter/esc dismiss|esc Close|enter confirm|Enter to continue|to navigate|Tab to amend|Do you trust the contents of this') {
     return [PSCustomObject]@{ State = 'dialog'; Box = '' }
   }
   if ($kind -ne 'claude' -and $kind -ne 'agy') {
     return [PSCustomObject]@{ State = 'ready'; Box = '' }
   }
 
-  $ruleChar = [char]0x2500  # ─
   $boxNorm = ''
 
   if ($kind -eq 'claude') {

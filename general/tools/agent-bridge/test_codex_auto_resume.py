@@ -1115,16 +1115,125 @@ class TestAgyAutoResume(unittest.TestCase):
         )
         self.assertFalse(car.parse_agy_screen_output(scr_after_credits)["halted"])
 
-        # 3. LimitOptionsModel overlay (esc dismiss) -> ignored cleanly (halted=False)
+        # 3. LimitOptionsModel overlay (esc dismiss / enter/esc dismiss) -> halted=True, halt_kind="quota", limit_options=True
         scr_overlay = (
-            "⚠ Your AI credits balance is too low to continue.\n"
+            "⚠ You've reached your Google AI Ultra quota limit. Resets 10:51 PM.\n"
+            "Error ID: 9fc538d6-ace5-4da3-8004-7a674203ab6a-2162-2008\n"
             "Out of AI credits\n"
             "> Add AI credits\n"
             "  Not now\n"
-            "esc dismiss\n"
+            "enter/esc dismiss\n"
             "? for shortcuts          auto · Gemini Hydrogen (High) · high    ● STOPPED     e1 executor\n"
         )
-        self.assertFalse(car.parse_agy_screen_output(scr_overlay)["halted"])
+        r_ov = car.parse_agy_screen_output(scr_overlay)
+        self.assertTrue(r_ov["halted"])
+        self.assertTrue(r_ov["limit_options"])
+        self.assertEqual(r_ov["halt_kind"], "quota")
+        self.assertEqual(r_ov["error_id"], "9fc538d6-ace5-4da3-8004-7a674203ab6a-2162-2008")
+        self.assertEqual(r_ov["trajectory_id"], "9fc538d6-ace5-4da3-8004-7a674203ab6a")
+        self.assertEqual(r_ov["error_step"], 2162)
+
+        # 4. Non-limit modal (e.g., Switch Model or announcement) -> halted=False
+        scr_other_modal = (
+            "Switch Model\n"
+            "> Gemini Helium (current)\n"
+            "esc Go Back\n"
+            "esc dismiss\n"
+            "? for shortcuts          auto · Gemini Helium (High) · high    ● STOPPED     e1 executor\n"
+        )
+        r_om = car.parse_agy_screen_output(scr_other_modal)
+        self.assertFalse(r_om["halted"])
+        self.assertFalse(r_om["limit_options"])
+
+        # 5. Google AI Ultra quota banner with Add AI credits URL -> halted=True, halt_kind="quota"
+        scr_ultra = (
+            "⚠ You've reached your Google AI Ultra quota limit. Resets 10:51 PM.\n"
+            "Add AI credits:\n"
+            "https://antigravity.google/g1-credits?utm_source=antigravity&utm_medium=web&utm_campaign=\n"
+            "argon_insufficient_credits_add_credits&email=user%40example.com\n"
+            "Error ID: 9fc538d6-ace5-4da3-8004-7a674203ab6a-2162-2008\n"
+            "────────────────────────────────────────────────────────────\n"
+            ">\n"
+            "────────────────────────────────────────────────────────────\n"
+            "? for shortcuts          auto · Gemini Carbon (High) · high    ● STOPPED     Santa MoC-T\n"
+        )
+        r_u = car.parse_agy_screen_output(scr_ultra)
+        self.assertTrue(r_u["halted"])
+        self.assertEqual(r_u["halt_kind"], "quota")
+        self.assertEqual(r_u["error_step"], 2162)
+
+    def test_shared_log_161_limit_options_rate_limited_then_resumed(self):
+        err_dt = datetime.datetime(2026, 12, 19, 21, 30, 39)
+        err_ts = int(err_dt.timestamp())
+        reset_ts = err_ts + 4846
+        step_iso = datetime.datetime.fromtimestamp(err_ts - 4, tz=datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+        shared_log_text = (
+            "I1219 21:25:00.000000 1 latency_breakdown.go:168] SEND_USER_CASCADE_MESSAGE_LATENCY latency breakdown: "
+            "map[cascade_id:daa4d7bf-0607-4fff-9830-b793010b5339 trajectory_id:d26ad0d5-a7e3-490c-a929-6b9953b31a84]\n"
+            "E1219 21:30:39.726457 2 errorreport.go:271] agent executor error: generating and executing: "
+            "transport error (ResourceExhausted, HTTP 429): Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 1h20m46s.: "
+            "RESOURCE_EXHAUSTED (code 429): Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 1h20m46s.\n"
+            "I1219 21:35:00.000000 3 http_helpers.go:850] URL: https://x/v1internal:streamGenerateContent?alt=sse\n"
+        )
+        limit_screen = (
+            "⚠ You've reached your Google AI Ultra quota limit. Resets 10:51 PM.\n"
+            "Error ID: d26ad0d5-a7e3-490c-a929-6b9953b31a84-15262\n"
+            "Quota limit reached\n"
+            "> Upgrade your plan\n"
+            "  Not now\n"
+            "enter/esc dismiss\n"
+            "? for shortcuts          auto · Gemini Carbon (High) · high    ● STOPPED     Santa MoC-T\n"
+        )
+        healthy_screen = (
+            "  Standing by.\n"
+            "────────────────────────────────────────────────────────────\n>\n"
+            "────────────────────────────────────────────────────────────\n"
+            "? for shortcuts          auto · Gemini Helium (High) · high    ● STOPPED     santa-exec\n"
+        )
+        sent = []
+        with tempfile.TemporaryDirectory() as tmp:
+            agy_home = Path(tmp) / "agy"
+            (agy_home / "log").mkdir(parents=True)
+            (agy_home / "log" / "cli-20261219_152910.log").write_text(shared_log_text)
+            tdir = agy_home / "brain" / "daa4d7bf-0607-4fff-9830-b793010b5339" / ".system_generated" / "logs"
+            tdir.mkdir(parents=True)
+            (tdir / "transcript.jsonl").write_text(json.dumps({"step_index": 15261, "created_at": step_iso}) + "\n")
+            saved = {k: getattr(car, k) for k in (
+                "STATE_FILE", "LOG_FILE", "AGY_HOME", "SEAT_LOCK_AGY_DIR",
+                "find_agy_processes", "get_session_records", "resume_agy_session",
+                "pid_alive", "inspect_agy_screen_for_limits", "fetch_agy_usage",
+            )}
+            car.STATE_FILE = Path(tmp) / "state.json"
+            car.LOG_FILE = Path(tmp) / "log.txt"
+            car.AGY_HOME = agy_home
+            car.SEAT_LOCK_AGY_DIR = Path(tmp) / "seat"
+            car.get_session_records = lambda: []
+            car.pid_alive = lambda pid: True
+            start_dt = datetime.datetime(2026, 12, 19, 15, 29, 10)
+            car.find_agy_processes = lambda: [
+                {"pid": 41748, "tty": "ttys011", "start": start_dt, "name": "santa-committee", "target": "santa-committee", "cmd_str": "agy"},
+                {"pid": 41749, "tty": "ttys012", "start": start_dt, "name": "santa-exec", "target": "santa-exec", "cmd_str": "agy"},
+            ]
+            car.inspect_agy_screen_for_limits = lambda target: car.parse_agy_screen_output(
+                limit_screen if target == "santa-committee" else healthy_screen
+            )
+            car.fetch_agy_usage = lambda: self._sample_usage(gem_5h=0.0, gem_5h_reset=datetime.datetime.fromtimestamp(reset_ts, tz=datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
+            car.resume_agy_session = lambda target, pid, r_at: sent.append((target, pid, r_at)) or True
+            real_time = car.time.time
+            try:
+                car.time.time = lambda: err_ts + 60
+                self.assertEqual(car.cmd_check(), 2)
+                self.assertEqual(sent, [])
+
+                next_iso = datetime.datetime.fromtimestamp(reset_ts + 5 * 3600, tz=datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+                car.fetch_agy_usage = lambda: self._sample_usage(gem_5h=1.0, gem_5h_reset=next_iso)
+                car.time.time = lambda: reset_ts + 30
+                self.assertEqual(car.cmd_check(), 0)
+                self.assertEqual([(t, p) for t, p, _ in sent], [("santa-committee", 41748)])
+            finally:
+                car.time.time = real_time
+                self._restore(saved)
 
     def test_resume_agy_session_rejects_unsubmitted_or_blocked_output(self):
         orig_run, orig_find = car.subprocess.run, car.find_send_to_tty
@@ -1144,6 +1253,7 @@ class TestAgyAutoResume(unittest.TestCase):
                         stdout = out
                     car.subprocess.run = lambda cmd, _r=R, **k: _r()
                     self.assertEqual(car.resume_agy_session("worker-1", 4444, 1797673886), want, out)
+                    self.assertEqual(car.recover_agy_transient("worker-1", 4444, "NOT_FOUND"), want, out)
             finally:
                 car.LOG_FILE = orig_log
                 car.subprocess.run, car.find_send_to_tty = orig_run, orig_find

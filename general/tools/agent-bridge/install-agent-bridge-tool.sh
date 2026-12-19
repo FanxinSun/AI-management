@@ -10,14 +10,20 @@ LOCAL_BIN="${LOCAL_BIN:-$HOME/.local/bin}"
 
 mkdir -p "$BRIDGE_DEST" "$LOCAL_BIN"
 
-sync_file() {
-  local src="$1" dst="$2" mode="$3"
+sync_file() (
+  local src="$1" dst="$2" mode="$3" staged
   [ -f "$src" ] || { echo "missing $src" >&2; exit 1; }
+  # An active sender may still be reading the previous script. Rename a
+  # complete file on the same filesystem so it keeps its original inode.
+  staged=$(mktemp "$dst.tmp.XXXXXX")
+  trap 'rm -f "$staged"' EXIT
+  install -m "$mode" "$src" "$staged"
+  if [ "$src" = "$SCRIPT_DIR/send_to_tty.sh" ]; then bash -n "$staged"; fi
   if [ -f "$dst" ] && ! cmp -s "$src" "$dst"; then
     cp -p "$dst" "$dst.bak-bridge"
   fi
-  install -m "$mode" "$src" "$dst"
-}
+  mv -f "$staged" "$dst"
+)
 
 sync_file "$SCRIPT_DIR/send_to_tty.sh" "$BRIDGE_DEST/send_to_tty.sh" 0755
 sync_file "$SCRIPT_DIR/conin_inject.ps1" "$BRIDGE_DEST/conin_inject.ps1" 0644
@@ -112,6 +118,12 @@ agy_scrolled="$(printf "Log output\n%s\n  ● [17:11:43] set -o pipefail; python
 agy_lim="$(printf "Out of AI credits\n> Add AI credits\n  Not now  Wait until quota resets\nesc dismiss\n")"
 [ "$(printf "%s" "$agy_lim" | agy_prompt_state)" = "limit_options" ] || exit 29
 
+agy_lim2="$(printf "Quota limit reached\n> Upgrade your plan\n  Not now\nenter/esc dismiss\n")"
+[ "$(printf "%s" "$agy_lim2" | agy_prompt_state)" = "limit_options" ] || exit 33
+
+agy_lim_scroll="$(printf "Out of AI credits\n> Add AI credits\n  Not now\n%s\n>\n%s\n? for shortcuts\n" "$R" "$R")"
+[ "$(printf "%s" "$agy_lim_scroll" | agy_prompt_state)" = "empty" ] || exit 34
+
 agy_cred="$(printf "Error ID: abc\n%s\n> /credits\n%s\n? for shortcuts\n" "$R" "$R")"
 [ "$(printf "%s" "$agy_cred" | agy_prompt_state)" = "prefill_credits" ] || exit 30
 
@@ -120,6 +132,28 @@ agy_esc="$(printf "Modal\n%s\nesc to dismiss\n" "$R")"
 
 agy_post="$(printf "⚠ Your AI credits balance is too low to continue.\nAdd AI credits:\nhttps://antigravity.google/g1-credits?utm_source=antigravity\nargon_insufficient_credits_add_credits&email=a\nError ID: 9fc538d6-ace5-4da3-8004-7a674203ab6a-2162-2008\n%s\n>\n%s\n? for shortcuts\n" "$R" "$R")"
 [ "$(printf "%s" "$agy_post" | agy_prompt_state)" = "empty" ] || exit 32
+
+# Mocked deliver_macos test: limit_options sends \e[27u\e, then delivers message with (closed limit panel)
+dm_fn="$(sed -n "/^deliver_macos()/,/^acquire_tty_lock /p" "'"$SCRIPT_DIR"'/send_to_tty.sh" | sed '\''$d'\'')"
+eval "$dm_fn"
+MOCK_CALLS="'"$tmp_home"'/mock_macos_calls.log"
+: > "$MOCK_CALLS"
+MOCK_STAGE=0
+macos_tab_history() {
+  if [ "$MOCK_STAGE" -eq 0 ]; then
+    printf "Quota limit reached\n> Upgrade your plan\n  Not now\nenter/esc dismiss\n"
+  else
+    printf "History\n%s\n>\n%s\n? for shortcuts\n" "$R" "$R"
+  fi
+}
+macos_do_script() {
+  printf "%s\n" "$2" >> "$MOCK_CALLS"
+  MOCK_STAGE=1
+  echo "ok"
+}
+mock_res=$(deliver_macos "ttys099" "[from agy-auto-resume] resume now" 1 0 9999 agy)
+[ "$mock_res" = "sent+enter to /dev/ttys099 (closed limit panel)" ] || { echo "unexpected mock_res=$mock_res"; exit 35; }
+grep -Fq $'\''\e[27u\e'\'' "$MOCK_CALLS" || { echo "missing CSI-u dismiss in $MOCK_CALLS"; exit 36; }
 
 # Concurrent lock serialization test on same fake TTY. Wall-clock stamps: on macOS (Python 3.9) time.monotonic()
 # starts near 0 in every process, so it cannot order two processes (2026-12-09).

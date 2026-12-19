@@ -31,6 +31,7 @@ import json
 import os
 import re
 import shutil
+import signal
 try:
     import sqlite3
 except ImportError:
@@ -39,6 +40,8 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+
+_ORIG_SUBPROCESS_RUN = subprocess.run
 
 BRIDGE_DIR = Path(os.environ.get("BRIDGE_DIR", Path.home() / ".claude" / "agy-bridge"))
 CODEX_HOME = Path(os.environ.get("CODEX_HOME", Path.home() / ".codex"))
@@ -555,6 +558,9 @@ _AGY_ERROR_ID_RE = re.compile(r"^Error ID:\s*([0-9a-fA-F-]{36})-(\d+)(?:-(\d+))?
 _AGY_BANNER_RE = re.compile(
     r"^(?:[⚠!]\s*)?(?:"
     r"Your AI credits balance is too low to continue\.?"
+    r"|You['’]ve reached your .*quota limit.*"
+    r"|Individual quota reached.*"
+    r"|Model quota reached.*"
     r"|Third-party quota reached.*"
     r"|Quota exceeded.*"
     r"|.*RESOURCE_EXHAUSTED.*"
@@ -864,6 +870,7 @@ def parse_agy_screen_output(output: str) -> dict:
         "readable": bool(output and output.strip()),
         "working": False,
         "halted": False,
+        "limit_options": False,
         "halt_kind": "",
         "error_id": "",
         "trajectory_id": "",
@@ -893,9 +900,34 @@ def parse_agy_screen_output(output: str) -> dict:
                 footer_idx = idx
                 break
 
-    # If an interactive modal/overlay (e.g. /usage with "esc Close" or limit_options with "esc dismiss") is open, we cannot inspect the conversation tail.
-    tail_above_footer = [ln for idx, ln in non_empty if idx < footer_idx][-4:]
-    if any(tok in ln for ln in tail_above_footer for tok in ("esc Close", "Enter to confirm", "esc dismiss", "esc to dismiss", "Esc to dismiss")):
+    # Inspect LimitOptionsModel or other interactive modals/overlays above footer.
+    above_footer = [ln for idx, ln in non_empty if idx < footer_idx]
+    tail_above_footer = above_footer[-4:]
+    tail5_above = "\n".join(above_footer[-5:])
+    tail15_above = "\n".join(above_footer[-15:])
+    if (
+        not res["working"]
+        and re.search(r"Out of AI credits|Quota limit reached|Upgrade to keep going", tail15_above)
+        and re.search(r"Add AI credits|Use AI credits|Upgrade your plan|Not now|Wait until quota resets", tail15_above)
+        and re.search(r"esc\s+(?:to\s+)?dismiss|enter/esc\s+dismiss|enter\s+to\s+confirm|enter\s+confirm", tail5_above, re.I)
+    ):
+        res["halted"] = True
+        res["halt_kind"] = "quota"
+        res["limit_options"] = True
+        for ln in reversed(above_footer[-15:]):
+            s_ln = ln.strip()
+            if re.search(r"Out of AI credits|Quota limit reached|Upgrade to keep going", s_ln):
+                res["message"] = s_ln[:200]
+                break
+        for ln in reversed(above_footer[-30:]):
+            em = _AGY_ERROR_ID_RE.match(ln.strip())
+            if em:
+                res["error_id"] = f"{em.group(1)}-{em.group(2)}" + (f"-{em.group(3)}" if em.group(3) else "")
+                res["trajectory_id"] = em.group(1)
+                res["error_step"] = int(em.group(2))
+                break
+        return res
+    if any(tok.lower() in ln.lower() for ln in tail_above_footer for tok in ("esc Close", "Enter to confirm", "esc dismiss", "esc to dismiss", "enter/esc dismiss")):
         return res
 
     # Strip the live input box (bottom horizontal rules surrounding the `>` prompt)
@@ -1398,6 +1430,34 @@ def get_agy_records(now: float | None = None, state: dict | None = None, recover
     return records
 
 
+def _run_send_to_tty(cmd: list[str], timeout: int = 35) -> tuple[int, str]:
+    """Runs send_to_tty with bounded wait env and kills the full process group on timeout."""
+    env = dict(os.environ)
+    env.setdefault("BRIDGE_PROMPT_WAIT_SECS", "15")
+    env.setdefault("BRIDGE_PROMPT_POLL_SECS", "3")
+    if subprocess.run is not _ORIG_SUBPROCESS_RUN:
+        proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=timeout, env=env)
+        return proc.returncode, (proc.stdout or "").strip()
+    proc = subprocess.Popen(
+        cmd,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        env=env,
+        start_new_session=True,
+    )
+    try:
+        stdout, _stderr = proc.communicate(timeout=timeout)
+        return proc.returncode, (stdout or "").strip()
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except OSError:
+            pass
+        proc.wait()
+        raise
+
+
 def resume_agy_session(target: str, pid: int, resets_at: int) -> bool:
     send_cmd = find_send_to_tty()
     when = datetime.datetime.fromtimestamp(resets_at).strftime("%H:%M") if resets_at else "now"
@@ -1409,9 +1469,9 @@ def resume_agy_session(target: str, pid: int, resets_at: int) -> bool:
     )
     log_event(f"Resuming agy session {target} (pid {pid}) via {send_cmd} - quota reset at {when}")
     try:
-        proc = subprocess.run([send_cmd, target, msg], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=30)
-        log_event(f"Resume command result for {target}: {proc.stdout.strip()}")
-        return proc.returncode == 0 and proc.stdout.strip().startswith("sent") and "unsubmitted" not in proc.stdout
+        rc, out = _run_send_to_tty([send_cmd, target, msg], timeout=35)
+        log_event(f"Resume command result for {target}: {out}")
+        return rc == 0 and out.startswith("sent") and "unsubmitted" not in out
     except Exception as e:
         log_event(f"Failed to resume {target}: {e}")
         return False
@@ -1427,9 +1487,9 @@ def recover_agy_transient(target: str, pid: int, error_msg: str = "") -> bool:
     )
     log_event(f"Recovering agy session {target} (pid {pid}) via {send_cmd} after transient error: {short_err}")
     try:
-        proc = subprocess.run([send_cmd, target, msg], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=30)
-        log_event(f"Transient recovery result for {target}: {proc.stdout.strip()}")
-        return proc.returncode == 0
+        rc, out = _run_send_to_tty([send_cmd, target, msg], timeout=35)
+        log_event(f"Transient recovery result for {target}: {out}")
+        return rc == 0 and out.startswith("sent") and "unsubmitted" not in out
     except Exception as e:
         log_event(f"Failed to recover {target}: {e}")
         return False
@@ -1592,10 +1652,9 @@ def resume_session(target: str, pid: int, reason: str = "quota reset") -> bool:
     )
     log_event(f"Resuming session {target} (pid {pid}) via {send_cmd} - reason: {reason}")
     try:
-        proc = subprocess.run([send_cmd, target, msg], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=30)
-        out = proc.stdout.strip()
+        rc, out = _run_send_to_tty([send_cmd, target, msg], timeout=35)
         log_event(f"Resume command result for {target}: {out}")
-        return proc.returncode == 0
+        return rc == 0 and out.startswith("sent") and "unsubmitted" not in out
     except Exception as e:
         log_event(f"Failed to resume {target}: {e}")
         return False
