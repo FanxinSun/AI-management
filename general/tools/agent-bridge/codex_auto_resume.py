@@ -1037,7 +1037,7 @@ def match_agy_usage_group(usage: dict | None, model: str) -> dict | None:
                         return g
         # 2. Family keyword fallback
         is_3p = bool(re.search(r"\b(?:claude|opus|sonnet|haiku|gpt|o1|o3|o4|3p)\b", norm))
-        is_gemini = bool(re.search(r"\b(?:gemini|orchestrator|hydrogen|neon|carbon|argon)\b", norm))
+        is_gemini = bool(re.search(r"\b(?:gemini|orchestrator|hydrogen|helium|neon|carbon|argon)\b", norm))
         for g in groups:
             gname = str(g.get("name") or "").lower()
             bucket_ids = " ".join(str(b.get("id") or "").lower() for b in (g.get("buckets") or []))

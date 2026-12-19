@@ -55,14 +55,14 @@ A seat is read from a session's name, by whole words, in any letter case.
 ## 2. Lock 1: an audit runs above the normal executor's tier, a runner below it
 
 - A tier is a model and an effort. Two tiers are compared **within one brand only**: the model decides first; on
-  the same model, the effort. `gemini-4-neon-medium` is above `gemini-4-hydrogen-high`; `gemini-4-hydrogen-medium`
-  is below it.
+  the same model, the effort. `gemini-4-neon-medium` and `gemini-helium-xhigh` are above `gemini-helium-high`;
+  `gemini-helium-medium` and `gemini-4-hydrogen-high` are below it.
 - What is known of each brand is in [`seat-tiers.tsv`](../../tools/seat-lock/seat-tiers.tsv), with the source of
   every line. Nothing in it is guessed:
 
   | Brand | Order of models | Normal executor's tier |
   |---|---|---|
-  | agy | Hydrogen < Neon < Carbon (the user, 2026-12-05) | `gemini-4-hydrogen-high` (the user, 2026-12-05) |
+  | agy | Hydrogen < Helium < Neon < Carbon (the user, 2026-12-05; Helium added 2026-12-19) | `gemini-helium-high` (the user, 2026-12-19; replaces `gemini-4-hydrogen-high`) |
   | Claude Code | Haiku < Sonnet < Opus < Fable (the user, 2026-11-10) | not set by the user |
   | Codex | not set by the user | not set by the user |
 

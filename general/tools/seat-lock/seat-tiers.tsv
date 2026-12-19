@@ -12,18 +12,20 @@
 # line is measured against the normal executors of its own team (the sessions its manager has sent orders to);
 # where there are none, its tier lock reports "not checked". Add the line when the user has named the tier.
 
-# agy: the order of models and the normal executor's tier are the user's (2026-12-05,
-# agy/rules/model-tier-setup/The_Agy_Model_Tier_Rule.md: "Carbon > Neon > Hydrogen"; normal executor
-# gemini-4-hydrogen-high). The effort levels are those of the model ids that `agy models` lists.
+# agy: the order of models and the normal executor's tier are the user's (2026-12-05, amended 2026-12-19,
+# agy/rules/model-tier-setup/The_Agy_Model_Tier_Rule.md: "Carbon > Neon > Helium > Hydrogen"; normal executor
+# gemini-helium-high, keeping legacy gemini-4-hydrogen-high valid below the ceiling). The effort levels are
+# those of the model ids that `agy models` lists.
 agy     model     hydrogen      1
-agy     model     neon          2
-agy     model     carbon        3
+agy     model     helium        2
+agy     model     neon          3
+agy     model     carbon        4
 agy     effort    low           1
 agy     effort    medium        2
 agy     effort    high          3
 agy     effort    xhigh         4
 agy     effort    max           5
-agy     normal    hydrogen      high
+agy     normal    helium        high
 agy     reserved  carbon        -
 agy     reserved  orchestrator  -
 

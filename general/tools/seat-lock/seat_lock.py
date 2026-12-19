@@ -2792,9 +2792,18 @@ def selftest():
         for brand in ("agy", "claude", "codex"):
             if not real.effort.get(brand):
                 fails.append("seat-tiers.tsv has no effort order for %s" % brand)
-        if real.normal.get("agy") != ("hydrogen", "high"):
+        if real.normal.get("agy") != ("helium", "high"):
             fails.append("seat-tiers.tsv: agy's normal tier is %r" % (real.normal.get("agy"),))
         eq("real table: neon-high audit", tier_verdict(real, "agy", "audit", real.parse("agy", "gemini-4-neon-high"), [real.normal["agy"]])[0], "ok")
+        eq("real table: helium-xhigh audit", tier_verdict(real, "agy", "audit", real.parse("agy", "gemini-helium-xhigh"), [real.normal["agy"]])[0], "ok")
+        eq("real table: helium-high executor", tier_verdict(real, "agy", "executor", real.parse("agy", "gemini-helium-high"), [real.normal["agy"]])[0], "ok")
+        eq("real table: helium-high runner violation", tier_verdict(real, "agy", "runner", real.parse("agy", "gemini-helium-high"), [real.normal["agy"]])[0], "violation")
+        eq("real table: helium-high audit violation", tier_verdict(real, "agy", "audit", real.parse("agy", "gemini-helium-high"), [real.normal["agy"]])[0], "violation")
+        eq("real table: helium-xhigh executor violation", tier_verdict(real, "agy", "executor", real.parse("agy", "gemini-helium-xhigh"), [real.normal["agy"]])[0], "violation")
+        eq("real table: helium-medium runner", tier_verdict(real, "agy", "runner", real.parse("agy", "gemini-helium-medium"), [real.normal["agy"]])[0], "ok")
+        eq("real table: hydrogen-high executor", tier_verdict(real, "agy", "executor", real.parse("agy", "gemini-4-hydrogen-high"), [real.normal["agy"]])[0], "ok")
+        eq("real table: hydrogen-high runner", tier_verdict(real, "agy", "runner", real.parse("agy", "gemini-4-hydrogen-high"), [real.normal["agy"]])[0], "ok")
+        eq("real table: hydrogen-high audit violation", tier_verdict(real, "agy", "audit", real.parse("agy", "gemini-4-hydrogen-high"), [real.normal["agy"]])[0], "violation")
         eq("real table: hydrogen-medium runner", tier_verdict(real, "agy", "runner", real.parse("agy", "gemini-4-hydrogen-medium"), [real.normal["agy"]])[0], "ok")
     except (OSError, ValueError) as e:
         fails.append("seat-tiers.tsv: %s" % e)

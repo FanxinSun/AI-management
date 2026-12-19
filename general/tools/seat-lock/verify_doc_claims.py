@@ -168,19 +168,22 @@ for tool, ti, pure, hyb in [
 # ---- section 2: the tiers, with the table that is shipped ----
 T = E.Tiers()
 A = lambda model: T.parse("agy", model)
-normal = [A("gemini-4-hydrogen-high")]
-eq("agy normal line", T.normal, {"agy": ("hydrogen", "high")})
+normal = [A("gemini-helium-high")]
+eq("agy normal line", T.normal, {"agy": ("helium", "high")})
 for seat, model, want in [
-    ("audit", "gemini-4-neon-medium", "ok"), ("audit", "gemini-4-neon-high", "ok"), ("audit", "gemini-4-hydrogen-xhigh", "ok"),
-    ("audit", "gemini-4-hydrogen-high", "violation"), ("audit", "gemini-4-hydrogen-medium", "violation"),
+    ("audit", "gemini-4-neon-medium", "ok"), ("audit", "gemini-4-neon-high", "ok"), ("audit", "gemini-helium-xhigh", "ok"),
+    ("audit", "gemini-helium-high", "violation"), ("audit", "gemini-helium-medium", "violation"),
+    ("audit", "gemini-4-hydrogen-xhigh", "violation"), ("audit", "gemini-4-hydrogen-high", "violation"),
     ("audit", "Gemini 4 Neon (High)", "ok"), ("audit", "gemini-4-carbon-high", "violation"),
-    ("runner", "gemini-4-hydrogen-medium", "ok"), ("runner", "gemini-4-hydrogen-low", "ok"),
-    ("runner", "Gemini 4 Hydrogen (Medium)", "ok"),
-    ("runner", "gemini-4-hydrogen-high", "violation"), ("runner", "gemini-4-hydrogen-xhigh", "violation"),
+    ("runner", "gemini-helium-medium", "ok"), ("runner", "gemini-helium-low", "ok"),
+    ("runner", "Gemini Helium (Medium)", "ok"),
+    ("runner", "gemini-4-hydrogen-high", "ok"), ("runner", "gemini-4-hydrogen-medium", "ok"), ("runner", "gemini-4-hydrogen-low", "ok"),
+    ("runner", "gemini-helium-high", "violation"), ("runner", "gemini-helium-xhigh", "violation"),
     ("runner", "gemini-4-neon-low", "violation"),
     ("audit", "claude-opus-5-5-high", "unknown"), ("runner", "claude-sonnet-5-5-low", "unknown"),
     ("audit", "Orchestrator (Argon)", "violation"), ("audit", "gemini-4-argon-high", "unknown"),
-    ("executor", "gemini-4-hydrogen-high", "ok"),
+    ("executor", "gemini-helium-high", "ok"), ("executor", "gemini-4-hydrogen-high", "ok"),
+    ("executor", "gemini-helium-xhigh", "violation"),
 ]:
     eq("agy %s on %s" % (seat, model), E.tier_verdict(T, "agy", seat, A(model), normal)[0], want)
 for role in E.EXECUTOR_SEATS:

@@ -188,7 +188,7 @@ class WorkerPolicy(Fixture):
         self.tiers = E.Tiers()
         self.mock('proc_cmdline',lambda p:['agy','--dangerously-skip-permissions'])
         self.mock('agy_live', lambda p: self.live)
-        self.live = dict(model='gemini-4-hydrogen-high',ts=100)
+        self.live = dict(model='gemini-helium-high',ts=100)
         self.w = E.Session(123,'agy','abc')
         self.w.seat = 'executor'
 
@@ -196,23 +196,25 @@ class WorkerPolicy(Fixture):
         return E.gate(806294,123,self.tiers,rows,(self.manager,self.w),message)[0]
 
     def test_worker_ceiling_and_reserved(self):
-        for model in ('gemini-4-neon-high','gemini-4-hydrogen-xhigh','Orchestrator (Neon)','gemini-4-carbon-low'):
+        for model in ('gemini-4-neon-high','gemini-helium-xhigh','Orchestrator (Neon)','gemini-4-carbon-low'):
             self.live['model'] = model
             self.assertFalse(self.allowed(),model)
-        self.live['model'] = 'gemini-4-hydrogen-high'
-        self.assertTrue(self.allowed())
+        for model in ('gemini-helium-high','gemini-4-hydrogen-high'):
+            self.live['model'] = model
+            self.assertTrue(self.allowed(),model)
+        self.live['model'] = 'gemini-helium-high'
         self.mock('all_agents',lambda:[(123,'agy')])
         self.mock('agy_title',lambda *a:'worker exec')
         self.live['model'] = 'Orchestrator (Neon)'
         with patch.object(E,'agy_proof_finding',return_value=None),contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(E.cmd_check([]),1)
-            self.live['model'] = 'gemini-4-hydrogen-high'
+            self.live['model'] = 'gemini-helium-high'
             self.assertEqual(E.cmd_check([]),0)
 
     def test_band_and_low(self):
-        tiers = E.Tiers(text=Path(E.TIERS_FILE).read_text().replace('hydrogen      high','hydrogen      medium..high'))
+        tiers = E.Tiers(text=Path(E.TIERS_FILE).read_text().replace('helium        high','helium        medium..high'))
         for effort, expected in [('low','violation'),('medium','ok'),('high','ok'),('xhigh','violation')]:
-            self.assertEqual(E.tier_verdict(tiers,'agy','executor',('hydrogen',effort),[])[0],expected)
+            self.assertEqual(E.tier_verdict(tiers,'agy','executor',('helium',effort),[])[0],expected)
         for brand in ('agy','codex','claude'):
             self.assertEqual(E.tier_verdict(tiers,brand,'audit',('X','low'),[('Y','high')])[0],'violation')
 
