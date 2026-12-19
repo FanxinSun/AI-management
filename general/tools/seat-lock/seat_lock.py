@@ -1067,6 +1067,17 @@ def all_agents():
 
 
 def _fd_targets(pid):
+    if sys.platform == "darwin":
+        if not isinstance(pid, int) or pid <= 1:
+            return []
+        try:
+            # NUL fields keep spaces and embedded newlines inside a pathname.
+            result = subprocess.run(["/usr/sbin/lsof", "-nP", "-a", "-p", str(pid), "-F0n"],
+                                    capture_output=True, timeout=1, check=True)
+            return [os.fsdecode(field[1:]) for field in result.stdout.split(b"\0")
+                    if field.startswith(b"n/")]
+        except (OSError, subprocess.SubprocessError):
+            return []
     if not pid:
         return []
     if not LINUX:
@@ -1224,11 +1235,12 @@ def rollout_paths(thread):
                                          "rollout-*-%s.jsonl" % thread)), reverse=True)
 
 
-def _writer_threads(pid):
+def _writer_threads(pid, locks_only=False):
     threads = set()
+    lockdir = os.path.realpath(os.path.join(CODEX_HOME, "thread-writer-locks")) if locks_only else None
     for target in _fd_targets(pid):
         m = re.search(r"(?:rollout-[^/]*-(%s)\.jsonl|thread-writer-locks/(%s)\.lock)$" % (_UUID, _UUID), target, re.I)
-        if m:
+        if m and (not locks_only or (m.group(2) and os.path.realpath(os.path.dirname(target)) == lockdir)):
             threads.add((m.group(1) or m.group(2)).lower())
     return threads
 
@@ -1268,6 +1280,18 @@ def _daemon_pids():
 
 
 def _daemon_threads():
+    if sys.platform == "darwin":
+        for filename in ("daemon.pid", "app-server.pid"):
+            info = _read_json(os.path.join(CODEX_HOME, "app-server-daemon", filename))
+            pid = info.get("pid") if isinstance(info, dict) else None
+            if not isinstance(pid, int) or pid <= 1 or kind_of(pid) != "codex" or not _daemon(pid):
+                continue
+            if sys.platform == "darwin" and info.get("processStartTime"):
+                if " ".join(str(info["processStartTime"]).split()) != proc_stat(pid)[1]:
+                    continue  # stale pid file
+            # The shared server can open other rollouts for reads.
+            return _writer_threads(pid, locks_only=sys.platform == "darwin")
+        return set()
     threads = set()
     for pid in _daemon_pids():
         threads.update(_writer_threads(pid))
@@ -1292,6 +1316,47 @@ def _user_rows(path):
         return
 
 
+def _terminal_codex_titles():
+    """One snapshot of Terminal.app's Codex tabs. Never read the scrollback."""
+    script = """
+    const app = Application("com.apple.Terminal"), tabs = [];
+    if (app.running()) app.windows().forEach(w => w.tabs().forEach(t => {
+        if (t.processes().some(p => p === "codex" || p === "codex-cli"))
+            tabs.push([t.tty(), t.customTitle()]);
+    }));
+    JSON.stringify(tabs)
+    """
+    try:
+        result = subprocess.run(["/usr/bin/osascript", "-l", "JavaScript", "-e", script],
+                                text=True, capture_output=True, check=True, timeout=2)
+        titles = {}
+        for tty, raw in json.loads(result.stdout):
+            if isinstance(tty, str) and isinstance(raw, str) and raw.strip():
+                # Default Codex window title: [spinner ]thread name | project
+                name = re.sub(r"^[\u2800-\u28ff]\s+", "", raw.strip()).rsplit(" | ", 1)[0]
+                titles[tty] = name if tty not in titles else ""
+        return titles
+    except (OSError, subprocess.SubprocessError, TypeError, ValueError):
+        return {}
+
+
+def _terminal_thread(pid, live, titles):
+    """A tab title can select a live indexed thread, never grant a seat itself."""
+    # Only the foreground process group owns the terminal. A suspended
+    # client on the same TTY must not inherit the current client's title.
+    proc = _ps(pid, "tty=,pgid=,tpgid=,comm").split(None, 3)
+    if (len(proc) != 4 or proc[0] in ("?", "??") or proc[1] != proc[2]
+            or AGENT_COMMS.get(os.path.basename(proc[3])) != "codex"):
+        return ""
+    name = titles.get("/dev/" + proc[0])
+    if name is None:
+        return None  # no Terminal metadata; try explicit resume or a verified delivery
+    if not name or list(titles.values()).count(name) != 1:
+        return ""
+    matches = [tid for tid in live if codex_title(tid) == name]
+    return matches[0] if len(matches) == 1 else ""
+
+
 def _received_threads(pid, threads):
     # Newer app-servers own *all* FDs. Match a unique timestamped bridge delivery
     # to an actual user-input record, never an echo in assistant/tool output.
@@ -1300,6 +1365,11 @@ def _received_threads(pid, threads):
     earliest = 0
     if LINUX and start.startswith("t") and start[1:].isdigit():
         earliest = time.time() - time.clock_gettime(time.CLOCK_BOOTTIME) + int(start[1:])/os.sysconf("SC_CLK_TCK") - 1
+    elif sys.platform == "darwin":
+        try:
+            earliest = time.mktime(time.strptime(start, "%a %b %d %H:%M:%S %Y"))
+        except (ValueError, OverflowError):
+            return set()  # cannot exclude deliveries to a previous owner of this PID
     elif not LINUX and start:
         try:
             earliest = time.mktime(time.strptime(start, "%a %b %d %H:%M:%S %Y")) - 1
@@ -1354,12 +1424,22 @@ def _direct_codex_threads(pid, live):
     return threads
 
 
-def codex_thread(pid):
+def codex_thread(pid, snapshot=None):
     if not pid or _daemon(pid):
         return ""
     threads = _writer_threads(pid)
     if not threads:
-        live = _daemon_threads()
+        if snapshot is None:
+            snapshot = {}
+        if "live" not in snapshot:
+            snapshot["live"] = _daemon_threads()
+        live = snapshot["live"]
+        if live and sys.platform == "darwin":
+            if "titles" not in snapshot:
+                snapshot["titles"] = _terminal_codex_titles()
+            matched = _terminal_thread(pid, live, snapshot["titles"])
+            if matched is not None:
+                return matched  # conflicting evidence must not fall back to an old order
         threads = _direct_codex_threads(pid, live)
         if not threads and live:
             tuis = [p for p, k in all_agents() if k == "codex"]
@@ -1518,7 +1598,8 @@ def claude_tier_raw(rec):
 
 
 def codex_pid_for(thread):
-    matches = [p for p, k in all_agents() if k == "codex" and thread and codex_thread(p) == thread]
+    snapshot = {}  # shared only within this lookup; never cache across tab switches
+    matches = [p for p, k in all_agents() if k == "codex" and thread and codex_thread(p, snapshot) == thread]
     return matches[0] if len(matches) == 1 else 0
 
 
@@ -2128,14 +2209,16 @@ def stop_reason(me, sessions=None, rows=None, last_input=None, turn_text=""):
     owed = []
     for manager, order in owed_reports(rows, me.pid, lambda p: bool(sess(p)) and sess(p).seat == "manager"):
         if once("executor-%s-%s" % (me.kind, me.pid), "%s:%s:%s" % (manager, order[1], order[0])):
-            owed.append("%s at %s" % (sess(manager).label(), when(order[1])))
+            # The bridge's "reply" target may have changed since this order.
+            issuer = sess(manager)
+            owed.append("%s at %s\n  %s %s:%d \"<status for this order>\"" %
+                        (issuer.label(), when(order[1]), shlex.quote(BRIDGE_SH), issuer.kind, manager))
     if owed:
-        return ("Seat lock, no silent idling (user, 2026-12-06; E32): you have an order from %s and have sent "
-                "nothing back since. Before you stop, either go on with the job, or tell the manager the state now "
-                "through the bridge: %s reply \"<done: the check and its result | blocked: on what | still running: "
-                "what, and when you report next>\". When you wait for a job you started, put the timer on yourself, "
-                "never on the manager. This reminder comes once per order. Full text: %s"
-                % ("; ".join(owed), BRIDGE_SH, RULE_DOC))
+        return ("Seat lock, no silent idling (E32). Before stopping, continue each outstanding job or report "
+                "its status to the manager who assigned it. Include the result and check, the blocker, or "
+                "what is running and when you will report next.\n%s\n"
+                "When waiting on a job you started, set the timer on your own session. "
+                "This reminder comes once per order. See %s" % ("\n".join(owed), RULE_DOC))
     return None
 
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Bounded, read-only WSL Codex availability snapshot; never starts a thread."""
+"""Bounded, read-only Codex availability snapshot on Linux and macOS."""
 
 import argparse
 from contextlib import contextmanager
@@ -14,6 +14,13 @@ import subprocess
 import sys
 import time
 import uuid
+
+if sys.platform == 'darwin':
+    import ctypes
+    import fcntl
+    import struct
+
+    LIBPROC = ctypes.CDLL('/usr/lib/libproc.dylib')
 
 
 DEFAULT_HOME = Path.home() / '.codex'
@@ -67,7 +74,28 @@ def resolve_thread(home, target, writer_query=None):
     return dict(rows[0]), None
 
 
+def darwin_codex_owner(pid):
+    # macOS sys/proc_info.h: PROC_PIDTBSDINFO (3), struct proc_bsdinfo.
+    # The final timeval gives a stable, microsecond-resolution PID reuse check.
+    bsd = struct.Struct('12I16s32s6IQQ')
+    info = ctypes.create_string_buffer(bsd.size)
+    if LIBPROC.proc_pidinfo(pid, 3, 0, info, bsd.size) != bsd.size:
+        raise StatusError('Cannot verify the writer process.')
+    fields = bsd.unpack(info)
+    if fields[3] != pid or fields[1] == 5:  # pbi_pid, pbi_status (SZOMB)
+        raise StatusError('Writer process has exited.')
+    if fields[5] != os.getuid():  # pbi_uid
+        raise StatusError('Writer belongs to another user.')
+    executable = ctypes.create_string_buffer(4096)  # PROC_PIDPATHINFO_MAXSIZE
+    if (LIBPROC.proc_pidpath(pid, executable, len(executable)) <= 0
+            or os.path.basename(executable.value) != b'codex'):
+        raise StatusError('Writer lock is not owned by a Codex executable.')
+    return fields[-2] * 1_000_000 + fields[-1]
+
+
 def codex_owner(pid, proc_root=Path('/proc')):
+    if sys.platform == 'darwin' and proc_root == Path('/proc'):
+        return darwin_codex_owner(pid)
     proc = proc_root / str(pid)
     if proc.stat().st_uid != os.getuid():
         raise StatusError('Writer belongs to another user.')
@@ -80,12 +108,44 @@ def codex_owner(pid, proc_root=Path('/proc')):
     return int(fields[19])  # Linux /proc/PID/stat field 22, process start ticks.
 
 
+def darwin_writer_pid(path, stat):
+    # Darwin F_GETLK reports flock locks with l_pid = -1. Check the lock
+    # around the open-file lookup. Close our probe before counting openers.
+    def exclusively_locked():
+        flock = struct.Struct('qqihh')  # Darwin struct flock in sys/fcntl.h
+        query = flock.pack(0, 0, 0, fcntl.F_WRLCK, os.SEEK_SET)
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+        try:
+            if not os.path.samestat(stat, os.fstat(fd)):
+                raise StatusError('Writer lock file changed during identification.')
+            result = fcntl.fcntl(fd, fcntl.F_GETLK, query)
+        finally:
+            os.close(fd)
+        start, length, pid, kind, _ = flock.unpack(result)
+        return (start, length, pid, kind) == (0, 0, -1, fcntl.F_WRLCK)
+
+    if not exclusively_locked():
+        return None
+    # PROC_ALL_PIDS (1). Two slots suffice because any ambiguity is unsafe.
+    pids = (ctypes.c_int * 2)()
+    size = LIBPROC.proc_listpidspath(1, 0, os.fsencode(path), 0, pids, ctypes.sizeof(pids))
+    if size != ctypes.sizeof(ctypes.c_int) or pids[0] <= 0 or not exclusively_locked():
+        raise StatusError('Cannot identify a unique, stable writer lock owner.')
+    return pids[0]
+
+
 def writer_snapshot(path, proc_root=Path('/proc'), owner_check=codex_owner):
     """Observe the existing kernel lock without attempting to acquire it."""
     try:
         stat = path.stat()
     except FileNotFoundError:
         return None
+    if sys.platform == 'darwin' and proc_root == Path('/proc'):
+        pid = darwin_writer_pid(path, stat)
+        if pid is None:
+            return None
+        return {'pid': pid, 'start_ticks': owner_check(pid),
+                'device': stat.st_dev, 'inode': stat.st_ino}
     wanted = (os.major(stat.st_dev), os.minor(stat.st_dev), stat.st_ino)
     owners = []
     for line in (proc_root / 'locks').read_text().splitlines():
@@ -142,6 +202,8 @@ def file_identity(path):
 
 def visible_initial_owner(home, thread_id, owner, proc_root=Path('/proc')):
     """Identify a foreground TUI, without inspecting prompts or process memory."""
+    if sys.platform == 'darwin' and proc_root == Path('/proc'):
+        raise StatusError('Unregistered first input requires Linux foreground terminal verification.')
     proc = proc_root / str(owner['pid'])
     fields = (proc / 'stat').read_text().rsplit(')', 1)[1].split()
     if int(fields[4]) == 0 or fields[2] != fields[5]:
@@ -267,6 +329,7 @@ def local_turn_snapshot(home, thread):
         return unregistered_input_snapshot(home, thread)
     if thread['history_mode'] != 'paginated':
         raise StatusError('Legacy history has no supported metadata-only local status view.')
+    home = home.resolve()
     rollout = Path(thread['rollout_path']).resolve()
     if not any(rollout.is_relative_to(home / folder) for folder in ('sessions', 'archived_sessions')):
         raise StatusError('Session history path is outside this Codex home.')

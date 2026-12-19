@@ -73,23 +73,27 @@ releases and launcher backups remain recoverable.
 The actual `codex-session-status` and `codex-session-send` implementations,
 their 0.154.0 queue schema, tests, and WSL wrappers are tracked under
 [`session-helpers/`](session-helpers/). They use `CODEX_HOME` and do not contain
-machine-specific `/home/rog` paths or protected policy imports. Install them to
-an explicit WSL location with:
+machine-specific `/home/rog` paths or protected policy imports. From the repository
+root, install the helpers on Linux or macOS with the following command.
 
 ```bash
-codex-custom/tooling/install-session-helpers.sh \
+codex/custom-build/tooling/install-session-helpers.sh \
   --bin-dir "$HOME/.local/bin" \
   --lib-dir "$HOME/.local/lib/codex-session-helpers"
 ```
 
-Run `codex-custom/tooling/test-tooling.sh` to validate shell syntax and the
+Run `codex/custom-build/tooling/test-tooling.sh` to validate shell syntax and the
 read-only/helper unit tests.
 
-macOS (checked 2026-11-14, Codex 0.167.2): the helpers install, but 8 of the 60
-helper tests fail there because the status probes are Linux-only (`/proc/locks`,
-WSL paths). Treat their macOS availability output as unreliable; on macOS use
-`general/tools/agent-bridge/send_to_tty.sh` to reach Codex sessions. The helpers inspect or queue session state only;
-they do not grant authorization or bypass the collaboration policy.
+`codex-session-status` checks the live app server first. For registered sessions
+it can also check the writer lock and turn metadata locally. Linux reads
+`/proc/locks`. On macOS, `F_GETLK` confirms an exclusive lock and `libproc`
+identifies the process. If several processes have the locked file open, macOS
+reports an unknown status because the lock owner is ambiguous.
+
+The first-input queue bridge for unregistered terminals still requires Linux
+and Codex 0.154.0. On macOS, use `general/tools/agent-bridge/send_to_tty.sh`
+for those terminals. The collaboration policy applies to all messages.
 
 ## Exclusions
 

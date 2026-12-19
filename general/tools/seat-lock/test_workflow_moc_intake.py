@@ -58,6 +58,88 @@ class Fixture(unittest.TestCase):
         return E.prepare_dispatch(a, b, text, 'codex_queue', **kw)
 
 
+class MacCodex(Fixture):
+    def setUp(self):
+        super().setUp()
+        self.stack.enter_context(patch.object(E.sys, 'platform', 'darwin'))
+        self.mock('LINUX', False)
+        self.started = 'Wed Dec 16 02:06:08 2026'
+        self.mock('proc_stat', lambda p: (5748, self.started))
+        self.pidfile = self.root / 'app-server-daemon' / 'daemon.pid'
+        self.pidfile.parent.mkdir()
+        self.pidfile.write_text(json.dumps(dict(pid=5748, processStartTime=self.started)))
+        locks = [str(self.root / 'thread-writer-locks' / (t + '.lock')) for t in (THREAD, TARGET)]
+        self.mock('_fd_targets', lambda p: locks + ['rollout-x-' + TUIS[4427] + '.jsonl',
+                  '/other/thread-writer-locks/' + TUIS[909210] + '.lock'] if p == 5748 else [])
+        self.mock('_ps', lambda p, field: f'ttys{p} {p} {p} codex')
+        self.titles = {'/dev/ttys806294': 'Workflow MoC', '/dev/ttys5619': 'Workflow executor'}
+        self.mock('_terminal_codex_titles', lambda: self.titles)
+        self.mock('_received_threads', lambda *a: set())
+
+    def test_shared_daemon_maps_only_its_live_writers_and_terminal_owner(self):
+        self.assertEqual(E._daemon_threads(), {THREAD, TARGET})
+        self.assertEqual(E.codex_thread(5748), '')
+        self.assertEqual(E.agent_ancestor(start=90), 806294)
+        self.assertEqual(E.codex_pid_for(TARGET), 5619)
+        self.assertEqual(E.Session(5619).seat_source, 'title')
+        self.assertEqual(E.Session(5619).seat, 'executor')
+        self.titles['/dev/ttys5619'] = 'renamed while running'
+        self.assertEqual(E.codex_pid_for(TARGET), 0)
+
+    def test_ambiguous_tab_thread_and_stale_delivery_cannot_assign_seat(self):
+        self.mock('_received_threads', lambda *a: {TARGET})
+        self.titles['/dev/ttys4427'] = 'Workflow executor'
+        self.assertEqual(E.codex_thread(5619), '')
+        del self.titles['/dev/ttys4427']
+        self.mock('codex_title', lambda tid: 'Workflow executor')
+        self.assertEqual(E.codex_thread(5619), '')
+        self.titles['/dev/ttys5619'] = 'unindexed manager'
+        self.assertEqual(E.codex_thread(5619), '')
+
+    def test_suspended_client_and_recycled_daemon_pid(self):
+        self.mock('_ps', lambda p, field: 'ttys5619 5619 77 codex')
+        self.assertEqual(E.codex_thread(5619), '')
+        self.pidfile.write_text(json.dumps(dict(pid=5748, processStartTime='stale')))
+        self.assertEqual(E._daemon_threads(), set())
+        self.pidfile.with_name('app-server.pid').write_text(json.dumps(dict(pid=5748)))
+        self.assertEqual(E._daemon_threads(), {THREAD, TARGET})
+
+
+class MacEvidence(unittest.TestCase):
+    @patch.object(E.sys, 'platform', 'darwin')
+    def test_lsof_fields_and_missing_utility(self):
+        data = b'p1\0\nf2\0n/tmp/two words/lock\0\nf3\0n->socket\0\n'
+        with patch.object(E.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, data)):
+            self.assertEqual(E._fd_targets(22), ['/tmp/two words/lock'])
+        with patch.object(E.subprocess, 'run', side_effect=OSError):
+            self.assertEqual(E._fd_targets(22), [])
+
+    def test_titles_ignore_spinner_and_preserve_full_name(self):
+        data = json.dumps([['/dev/ttys004', '⠋ e6 executor | e6'],
+                           ['/dev/ttys020', 'santa executor | santa']])
+        with patch.object(E.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, data)):
+            self.assertEqual(E._terminal_codex_titles(),
+                             {'/dev/ttys004': 'e6 executor', '/dev/ttys020': 'santa executor'})
+        with patch.object(E.subprocess, 'run', side_effect=subprocess.TimeoutExpired('osascript', 2)):
+            self.assertEqual(E._terminal_codex_titles(), {})
+
+    @patch.object(E.sys, 'platform', 'darwin')
+    @patch.object(E, 'LINUX', False)
+    def test_delivery_must_postdate_current_pid(self):
+        text = '[from manager] ' + 'a' * 50
+        stamp = '2026-12-16 02:06:08'
+        row = (E._epoch(stamp), stamp, 99, 22, 'order', text)
+        history = json.dumps(dict(timestamp=stamp, payload=dict(type='user_message', message=text)))
+        with patch.object(E, 'parse_log', return_value=[row]), \
+                patch.object(E, '_user_rows', return_value=[json.loads(history)]), \
+                patch.object(E, 'rollout_paths', return_value=['fixture']), \
+                patch.object(E, 'proc_stat') as start:
+            start.return_value = (1, 'Wed Dec 16 02:06:09 2026')
+            self.assertEqual(E._received_threads(22, [THREAD]), set())
+            start.return_value = (1, 'Wed Dec 16 02:06:07 2026')
+            self.assertEqual(E._received_threads(22, [THREAD]), {THREAD})
+
+
 class Transport(Fixture):
     def test_shared_daemon_both_transports(self):
         # 12:04:48 / 12:05:10. All but the daemon parent 4427 share one cwd.
@@ -136,6 +218,7 @@ class Transport(Fixture):
             for cmd in ('codex queue -h','echo codex queue','codex-session-send --check'):
                 self.assertFalse(E.decide_codex_tool('manager',hybrid,'m','shell',cmd))
 
+    @patch.object(E.sys, 'platform', 'freebsd')  # generic non-Linux path; the real darwin path is covered by MacEvidence
     def test_macos_daemon_pid_lsof_and_bijection(self):
         # macOS Codex 0.178.0: daemon.pid + lsof -n -P -Fn + delayed receipt + unique 1-to-1 bijection.
         ddir = self.root / 'app-server-daemon'
@@ -269,6 +352,17 @@ class Stop(Fixture):
         path = self.root / TARGET
         path.write_text("".join(json.dumps(row)+"\n" for row in rows))
         return str(path)
+
+    def test_report_targets_order_issuer_after_another_manager_sends_a_notice(self):
+        other = E.Named(445, 'agy', 'Other Committee')
+        world = {5619: self.worker, 806294: self.manager, 445: other}
+        rows = [(0, '2026-12-16 02:17:37', 806294, 5619, 'order', 'run checks'),
+                (1, '2026-12-16 02:54:55', 445, 5619, 'notice', '[NOTICE] update')]
+        reason = E.stop_reason(self.worker, world, rows, last_input='[from other] [NOTICE] update')
+        self.assertIn('codex:806294', reason)
+        self.assertNotIn('agy:445', reason)
+        self.assertNotIn('send_to_tty.sh reply', reason)
+        self.assertIsNone(E.stop_reason(self.worker, world, rows))
 
     def test_idle_and_bounded(self):
         with patch.object(E, 'gate', return_value=(True, '')):

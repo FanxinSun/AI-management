@@ -1,5 +1,7 @@
 from contextlib import closing
+import fcntl
 import importlib.util
+import os
 from pathlib import Path
 import sqlite3
 import subprocess
@@ -136,6 +138,17 @@ class AvailabilityTests(unittest.TestCase):
         with patch.object(Path, 'open', side_effect=AssertionError('Transcript content read')):
             self.assertTrue(self.snapshot()['idle'])
 
+    def test_aliased_home_still_rejects_rollouts_outside_sessions(self):
+        alias = self.home / 'alias'
+        alias.symlink_to(self.home.resolve(), target_is_directory=True)
+        thread, _ = status.resolve_thread(alias, THREAD)
+        self.assertTrue(status.local_turn_snapshot(alias, thread)['metadata_current'])
+        outside = self.home / self.rollout.name
+        self.rollout.rename(outside)
+        self.rollout.symlink_to(outside)
+        with self.assertRaisesRegex(status.StatusError, 'outside'):
+            status.local_turn_snapshot(alias, thread)
+
     def test_legacy_metadata_is_explicitly_unsupported(self):
         with closing(sqlite3.connect(self.home / 'state_5.sqlite')) as con, con:
             con.execute("UPDATE threads SET history_mode='legacy'")
@@ -157,10 +170,39 @@ class AvailabilityTests(unittest.TestCase):
             self.assertEqual(child.stdout.readline().strip(), 'locked')
             owner = status.writer_snapshot(lock, owner_check=lambda pid: 1)
             self.assertEqual(owner['pid'], child.pid)
+            with self.assertRaisesRegex(status.StatusError, 'Codex executable'):
+                status.writer_snapshot(lock)
+            if sys.platform == 'darwin':
+                # F_GETLK reports -1 for a flock owner. Never guess between PIDs.
+                with lock.open('rb'), self.assertRaisesRegex(status.StatusError, 'unique'):
+                    status.writer_snapshot(lock, owner_check=lambda pid: 1)
         finally:
             child.communicate('x', timeout=3)
         self.assertTrue(lock.exists())
         self.assertIsNone(status.writer_snapshot(lock, owner_check=lambda pid: 1))
+
+    def test_open_or_shared_file_is_not_a_writer(self):
+        lock = self.home / 'writer.lock'
+        with lock.open('wb') as stream:
+            self.assertIsNone(status.writer_snapshot(lock))
+            fcntl.flock(stream, fcntl.LOCK_SH)
+            self.assertIsNone(status.writer_snapshot(lock))
+            fcntl.flock(stream, fcntl.LOCK_UN)
+            self.assertIsNone(status.writer_snapshot(lock))
+
+    def test_linux_proc_snapshot_matches_only_the_target_exclusive_flock(self):
+        lock = self.home / 'writer.lock'
+        lock.touch()
+        stat = lock.stat()
+        device = f'{os.major(stat.st_dev):x}:{os.minor(stat.st_dev):x}'
+        proc = self.home / 'proc'
+        proc.mkdir()
+        (proc / 'locks').write_text(
+            f'1: FLOCK ADVISORY WRITE 41 {device}:{stat.st_ino + 1} 0 EOF\n'
+            f'2: FLOCK ADVISORY READ 43 {device}:{stat.st_ino} 0 EOF\n'
+            f'3: FLOCK ADVISORY WRITE 42 {device}:{stat.st_ino} 0 EOF\n')
+        self.assertEqual(status.writer_snapshot(lock, proc, lambda pid: 1234),
+                         {**OWNER, 'device': stat.st_dev, 'inode': stat.st_ino})
 
     def pristine(self):
         self.rollout.unlink()
