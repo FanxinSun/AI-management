@@ -116,12 +116,13 @@ _HEREDOC_RE = re.compile(
     r"(<<-?[ \t]*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\2)([^\n]*)\n(?:.*?\n)??[ \t]*\3[ \t]*(?=\n|$)", re.S)
 _ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*\+?=")
 _SEPARATORS = {";", "&&", "||", "|", "|&", "&", ";;", "(", ")", "{", "}"}
-_LEAD_WORDS = {"then", "do", "else", "elif", "if", "!", "time"}
+_LEAD_WORDS = {"then", "do", "else", "elif", "if", "!"}
 _LOOP_WORDS = {"while", "until", "for"}
 _WRAPPERS = {
     # name: (options that take a value, number of positional words to drop)
     "sudo": ({"-u", "-g", "-h", "-p", "-C", "-D", "-R", "-T"}, 0),
     "env": ({"-u", "-C", "-S"}, 0),
+    "time": ({"-f", "--format", "-o", "--output"}, 0),
     "nohup": (set(), 0), "setsid": (set(), 0), "command": (set(), 0), "exec": ({"-a"}, 0),
     "nice": ({"-n"}, 0), "ionice": ({"-c", "-n", "-p"}, 0), "stdbuf": ({"-i", "-o", "-e"}, 0),
     "unbuffer": (set(), 0), "caffeinate": ({"-t", "-w"}, 0),
@@ -249,6 +250,10 @@ def simple_commands(text):
 def _unwrap(words, depth=0):
     """[(name, args)] for one simple command: wrappers dropped, 'bash -c' opened, a script named by its file."""
     while words:
+        while words and _ASSIGN_RE.match(words[0]):
+            words = words[1:]
+        if not words:
+            break
         name = os.path.basename(words[0])
         if name not in _WRAPPERS:
             break
@@ -261,6 +266,8 @@ def _unwrap(words, depth=0):
                 rest = rest[1:]
         rest = rest[positional:]
         words = rest
+        while words and _ASSIGN_RE.match(words[0]):
+            words = words[1:]
     if not words:
         return []
     name, args = os.path.basename(words[0]), words[1:]
@@ -2634,6 +2641,13 @@ def selftest():
         ("/home/rog/AI-management/general/tools/agent-bridge/send_to_tty.sh odl-runner \"make all, then report\"", None),
         ("gcc --version", None), ("gcc -O2 a.c", "labour"), ("go test ./...", "labour"), ("go version", None),
         ("uv pip install x", "labour"), ("xargs -n1 make < list", "labour"),
+        ("/usr/bin/time -v python3 -m unittest discover -s tests", "labour"),
+        ("/usr/bin/time -f '%e' -o t.log pytest -q", "labour"),
+        ("/usr/bin/time --format=%e --output=t.log make", "labour"),
+        ("time -p python3 -m unittest", "labour"),
+        ("time FOO=1 make", "labour"),
+        ("/usr/bin/time -v sleep 60", "timer"),
+        ("/usr/bin/time -v git status", None),
     ]:
         eq("command %r" % cmd, verdict(cmd), want)
     eq("hybrid: labour allowed", verdict("make -j8", hybrid=True), None)
