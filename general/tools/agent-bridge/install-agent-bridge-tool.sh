@@ -109,6 +109,18 @@ agy_dlg="$(printf "Tool confirm\n%s\n> Allow once\nEnter to confirm · Esc to ca
 agy_scrolled="$(printf "Log output\n%s\n  ● [17:11:43] set -o pipefail; python3 run.py running\n%s\n? for shortcuts\n" "$R" "$R")"
 [ "$(printf "%s" "$agy_scrolled" | agy_prompt_state)" = "unknown" ] || exit 27
 
+agy_lim="$(printf "Out of AI credits\n> Add AI credits\n  Not now  Wait until quota resets\nesc dismiss\n")"
+[ "$(printf "%s" "$agy_lim" | agy_prompt_state)" = "limit_options" ] || exit 29
+
+agy_cred="$(printf "Error ID: abc\n%s\n> /credits\n%s\n? for shortcuts\n" "$R" "$R")"
+[ "$(printf "%s" "$agy_cred" | agy_prompt_state)" = "prefill_credits" ] || exit 30
+
+agy_esc="$(printf "Modal\n%s\nesc to dismiss\n" "$R")"
+[ "$(printf "%s" "$agy_esc" | agy_prompt_state)" = "dialog" ] || exit 31
+
+agy_post="$(printf "⚠ Your AI credits balance is too low to continue.\nAdd AI credits:\nhttps://antigravity.google/g1-credits?utm_source=antigravity\nargon_insufficient_credits_add_credits&email=a\nError ID: 9fc538d6-ace5-4da3-8004-7a674203ab6a-2162-2008\n%s\n>\n%s\n? for shortcuts\n" "$R" "$R")"
+[ "$(printf "%s" "$agy_post" | agy_prompt_state)" = "empty" ] || exit 32
+
 # Concurrent lock serialization test on same fake TTY. Wall-clock stamps: on macOS (Python 3.9) time.monotonic()
 # starts near 0 in every process, so it cannot order two processes (2026-12-09).
 LOCK_LOG="'"$tmp_home"'/lock_times.log"

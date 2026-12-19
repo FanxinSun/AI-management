@@ -773,7 +773,7 @@ screen_has_dialog() {
 import re, sys
 lines = [ln for ln in sys.stdin.read().split("\n") if ln.strip()]
 footer = "\n".join(lines[-4:])
-ok = bool(re.search(r"Enter to select|Enter to confirm|Esc to cancel|to navigate|Tab to amend|Do you trust the contents of this", footer))
+ok = bool(re.search(r"Enter to select|Enter to confirm|Esc to cancel|Esc to dismiss|Esc to close|esc dismiss|esc to dismiss|esc Close|enter confirm|Enter to continue|to navigate|Tab to amend|Do you trust the contents of this", footer, re.I))
 sys.exit(0 if ok else 1)
 ' 2>/dev/null
 }
@@ -805,8 +805,12 @@ non_empty = [ln for ln in lines if ln.strip()]
 if not non_empty:
     print("unknown")
     sys.exit(0)
+tail15 = "\n".join(non_empty[-15:])
+if re.search(r"Out of AI credits|Quota limit reached|Upgrade to keep going", tail15) and re.search(r"Add AI credits|Use AI credits|Upgrade your plan|Not now|Wait until quota resets", tail15):
+    print("limit_options")
+    sys.exit(0)
 footer = "\n".join(non_empty[-4:])
-if re.search(r"Enter to select|Enter to confirm|Esc to cancel|to navigate|Tab to amend|Do you trust the contents of this", footer):
+if re.search(r"Enter to select|Enter to confirm|Esc to cancel|Esc to dismiss|Esc to close|esc dismiss|esc to dismiss|esc Close|enter confirm|Enter to continue|to navigate|Tab to amend|Do you trust the contents of this", footer, re.I):
     print("dialog")
     sys.exit(0)
 rule_idx = [i for i, ln in enumerate(lines) if ln.count("─") >= 20]
@@ -825,6 +829,9 @@ if found is None:
     sys.exit(0)
 if not found:
     print("empty")
+    sys.exit(0)
+if re.match(r"^/credits(?:\s|$)", found):
+    print("prefill_credits")
     sys.exit(0)
 looks_sent = found.startswith("[from ") or "[Pasted" in found or (len(needle) >= 8 and needle in found)
 is_placeholder = (not looks_sent) and (
@@ -878,13 +885,43 @@ deliver_linux() {  # tty msg submit is_claude tgt_pid target_kind
       pre_box=$(printf '%s\n' "$hist" | claude_prompt_box)
     elif [ "$tgt_kind" = agy ] && [ "${BRIDGE_FORCE_SEND:-0}" != 1 ]; then
       hist=$(tm capture-pane -p -t "$pane" 2>/dev/null)
-      while printf '%s\n' "$hist" | screen_has_dialog && [ "$elapsed" -lt "$wait_max" ]; do
+      st=$(printf '%s\n' "$hist" | agy_prompt_state)
+      if [ "$st" = limit_options ] && [ "${BRIDGE_NO_AUTO_ESC:-0}" != 1 ]; then
+        tm send-keys -t "$pane" Escape
+        sleep 0.6
+        hist=$(tm capture-pane -p -t "$pane" 2>/dev/null)
+        st=$(printf '%s\n' "$hist" | agy_prompt_state)
+        [ "$st" != limit_options ] && panel_note=" (closed limit panel)"
+      fi
+      if [ "$st" = prefill_credits ] && [ "${BRIDGE_NO_AUTO_ESC:-0}" != 1 ]; then
+        tm send-keys -t "$pane" C-u
+        sleep 0.3
+        hist=$(tm capture-pane -p -t "$pane" 2>/dev/null)
+        st=$(printf '%s\n' "$hist" | agy_prompt_state)
+        [ "$st" = empty ] && panel_note="${panel_note} (cleared /credits)"
+      fi
+      while { [ "$st" = dialog ] || [ "$st" = limit_options ] || [ "$st" = prefill_credits ]; } && [ "$elapsed" -lt "$wait_max" ]; do
         sleep "$poll"
         elapsed=$((elapsed + poll))
         hist=$(tm capture-pane -p -t "$pane" 2>/dev/null)
+        st=$(printf '%s\n' "$hist" | agy_prompt_state)
+        if [ "$st" = limit_options ] && [ "${BRIDGE_NO_AUTO_ESC:-0}" != 1 ]; then
+          tm send-keys -t "$pane" Escape
+          sleep 0.6
+          hist=$(tm capture-pane -p -t "$pane" 2>/dev/null)
+          st=$(printf '%s\n' "$hist" | agy_prompt_state)
+          [ "$st" != limit_options ] && panel_note=" (closed limit panel)"
+        fi
+        if [ "$st" = prefill_credits ] && [ "${BRIDGE_NO_AUTO_ESC:-0}" != 1 ]; then
+          tm send-keys -t "$pane" C-u
+          sleep 0.3
+          hist=$(tm capture-pane -p -t "$pane" 2>/dev/null)
+          st=$(printf '%s\n' "$hist" | agy_prompt_state)
+          [ "$st" = empty ] && panel_note="${panel_note} (cleared /credits)"
+        fi
       done
-      if printf '%s\n' "$hist" | screen_has_dialog; then
-        echo "not sent: target not at its prompt (dialog) on /dev/$tty (tmux $pane)"
+      if [ "$st" = dialog ] || [ "$st" = limit_options ] || [ "$st" = prefill_credits ]; then
+        echo "not sent: target not at its prompt ($st) on /dev/$tty (tmux $pane)"
         return
       fi
       pre_box=$(printf '%s\n' "$hist" | agy_prompt_box)
@@ -927,17 +964,17 @@ deliver_linux() {  # tty msg submit is_claude tgt_pid target_kind
           st=$(tm capture-pane -p -t "$pane" 2>/dev/null | agy_prompt_state "$pre_box" "$needle")
           case "$st" in
             empty)
-              echo "sent+enter to /dev/$tty (tmux $pane)"
+              echo "sent+enter to /dev/$tty (tmux $pane)${panel_note}"
               return ;;
-            dialog)
-              echo "sent (unsubmitted: dialog appeared while submitting) to /dev/$tty (tmux $pane)"
+            dialog|limit_options|prefill_credits)
+              echo "sent (unsubmitted: dialog appeared while submitting) to /dev/$tty (tmux $pane)${panel_note}"
               return ;;
             unknown)
               if [ "$attempt" -eq 1 ]; then
                 sleep 1.0
                 tm send-keys -t "$pane" Enter
               fi
-              echo "sent+enter (unverified) to /dev/$tty (tmux $pane)"
+              echo "sent+enter (unverified) to /dev/$tty (tmux $pane)${panel_note}"
               return ;;
             text)
               case "$attempt" in
@@ -947,7 +984,7 @@ deliver_linux() {  # tty msg submit is_claude tgt_pid target_kind
               esac ;;
           esac
         done
-        echo "sent (unsubmitted: prompt still holds text) to /dev/$tty (tmux $pane)"
+        echo "sent (unsubmitted: prompt still holds text) to /dev/$tty (tmux $pane)${panel_note}"
         return
       fi
       sleep 1.5; tm send-keys -t "$pane" Enter; sleep 2; tm send-keys -t "$pane" Enter
@@ -955,7 +992,7 @@ deliver_linux() {  # tty msg submit is_claude tgt_pid target_kind
     else
       # text + CR in one chunk, like Terminal.app's do script
       tm send-keys -t "$pane" -l -- "$msg"$'\r' || { echo "tmux send failed: $pane"; return; }
-      echo "sent to /dev/$tty (tmux $pane)"
+      echo "sent to /dev/$tty (tmux $pane)${panel_note}"
     fi
   elif wt_ok "$tty"; then
     local out status_line payload="$msg"
@@ -971,18 +1008,26 @@ deliver_linux() {  # tty msg submit is_claude tgt_pid target_kind
         [ "$sub" = 1 ] && echo "sent+enter to /dev/$tty (windows terminal)" || echo "sent to /dev/$tty (windows terminal)" ;;
       ok_closed_panel)
         [ "$sub" = 1 ] && echo "sent+enter to /dev/$tty (windows terminal, closed /usage panel)" || echo "sent to /dev/$tty (windows terminal, closed /usage panel)" ;;
+      ok_closed_limit_panel*|ok_cleared_credits*)
+        [ "$sub" = 1 ] && echo "sent+enter to /dev/$tty (windows terminal, dismissed limit/credits prompt)" || echo "sent to /dev/$tty (windows terminal, dismissed limit/credits prompt)" ;;
       ok_unverified)
         echo "sent+enter (unverified) to /dev/$tty (windows terminal)" ;;
       ok_unverified_closed_panel)
         echo "sent+enter (unverified) to /dev/$tty (windows terminal, closed /usage panel)" ;;
+      ok_unverified_closed_limit_panel*|ok_unverified_cleared_credits*)
+        echo "sent+enter (unverified) to /dev/$tty (windows terminal, dismissed limit/credits prompt)" ;;
       unsubmitted)
         echo "sent (unsubmitted: prompt still holds text) to /dev/$tty (windows terminal)" ;;
       unsubmitted_closed_panel)
         echo "sent (unsubmitted: prompt still holds text) to /dev/$tty (windows terminal, closed /usage panel)" ;;
+      unsubmitted_closed_limit_panel*|unsubmitted_cleared_credits*)
+        echo "sent (unsubmitted: prompt still holds text) to /dev/$tty (windows terminal, dismissed limit/credits prompt)" ;;
       unsubmitted_dialog)
         echo "sent (unsubmitted: dialog appeared while submitting) to /dev/$tty (windows terminal)" ;;
       unsubmitted_dialog_closed_panel)
         echo "sent (unsubmitted: dialog appeared while submitting) to /dev/$tty (windows terminal, closed /usage panel)" ;;
+      unsubmitted_dialog_closed_limit_panel*|unsubmitted_dialog_cleared_credits*)
+        echo "sent (unsubmitted: dialog appeared while submitting) to /dev/$tty (windows terminal, dismissed limit/credits prompt)" ;;
       not_at_prompt:*)
         echo "not sent: target not at its prompt (${status_line#not_at_prompt:}) on /dev/$tty (windows terminal)" ;;
       *)

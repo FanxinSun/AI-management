@@ -157,9 +157,15 @@ function Get-PromptInfo([string]$scr, [string]$kind, [string]$preBox, [string]$n
     return [PSCustomObject]@{ State = 'unavailable'; Box = '' }
   }
 
+  $tail15Start = [Math]::Max(0, $nonEmpty.Count - 15)
+  $tail15 = ($nonEmpty[$tail15Start..($nonEmpty.Count - 1)] -join "`n")
+  if ($kind -eq 'agy' -and ($tail15 -match 'Out of AI credits|Quota limit reached|Upgrade to keep going') -and ($tail15 -match 'Add AI credits|Use AI credits|Upgrade your plan|Not now|Wait until quota resets')) {
+    return [PSCustomObject]@{ State = 'limit_options'; Box = '' }
+  }
+
   $tailStart = [Math]::Max(0, $nonEmpty.Count - 4)
   $footer = ($nonEmpty[$tailStart..($nonEmpty.Count - 1)] -join "`n")
-  if ($footer -match 'Enter to select|Enter to confirm|Esc to cancel|to navigate|Tab to amend|Do you trust the contents of this') {
+  if ($footer -match 'Enter to select|Enter to confirm|Esc to cancel|Esc to dismiss|Esc to close|esc dismiss|esc to dismiss|esc Close|enter confirm|Enter to continue|to navigate|Tab to amend|Do you trust the contents of this') {
     return [PSCustomObject]@{ State = 'dialog'; Box = '' }
   }
   if ($kind -ne 'claude' -and $kind -ne 'agy') {
@@ -225,6 +231,9 @@ function Get-PromptInfo([string]$scr, [string]$kind, [string]$preBox, [string]$n
   if ($boxNorm.Length -eq 0) {
     return [PSCustomObject]@{ State = 'empty'; Box = '' }
   }
+  if ($kind -eq 'agy' -and $boxNorm -match '^/credits(\s|$)') {
+    return [PSCustomObject]@{ State = 'prefill_credits'; Box = $boxNorm }
+  }
   $looksSentMsg = (
     ($boxNorm -match '^\[from ') -or
     ($boxNorm -match '\[Pasted') -or
@@ -271,6 +280,18 @@ if ($env:BRIDGE_SELFTEST -eq '1') {
   Assert-State 'agy-scrolled-off-unknown' (Get-PromptInfo $aScrolled 'agy' '' '') 'unknown'
   $aDlg = "Tool confirmation`n$r`n> Allow once`nEnter to confirm · Esc to cancel"
   Assert-State 'agy-dialog' (Get-PromptInfo $aDlg 'agy' '' '') 'dialog'
+  $aLim1 = "Out of AI credits`n> Add AI credits`n  Not now  Wait until quota resets`nesc dismiss"
+  Assert-State 'agy-limit-options-out-of-credits' (Get-PromptInfo $aLim1 'agy' '' '') 'limit_options'
+  $aLim2 = "Quota limit reached`nUpgrade your plan`nNot now`nenter confirm · esc to dismiss"
+  Assert-State 'agy-limit-options-quota-reached' (Get-PromptInfo $aLim2 'agy' '' '') 'limit_options'
+  $aCred = "Error ID: abc`n$r`n> /credits`n$r`n? for shortcuts"
+  Assert-State 'agy-prefill-credits' (Get-PromptInfo $aCred 'agy' '' '') 'prefill_credits'
+  $aEscDismiss = "Some panel`n$r`nesc to dismiss"
+  Assert-State 'agy-modal-esc-dismiss' (Get-PromptInfo $aEscDismiss 'agy' '' '') 'dialog'
+  $aEscClose = "Usage panel`n$r`nesc Close"
+  Assert-State 'agy-modal-esc-close' (Get-PromptInfo $aEscClose 'agy' '' '') 'dialog'
+  $aPostBanner = "⚠ Your AI credits balance is too low to continue.`nAdd AI credits:`nhttps://antigravity.google/g1-credits?utm_source=antigravity`nargon_insufficient_credits_add_credits&email=test%40example.com`nError ID: 9fc538d6-ace5-4da3-8004-7a674203ab6a-2162-2008`n$r`n>`n$r`n? for shortcuts"
+  Assert-State 'agy-post-credits-banner-empty' (Get-PromptInfo $aPostBanner 'agy' '' '') 'empty'
 
   Write-Output 'CONIN_SELFTEST:PASS'
   exit 0
@@ -327,13 +348,41 @@ if (-not $forceSend) {
       exit 0
     }
   } else {
-    while ($st -eq 'dialog' -and $elapsed -lt $waitMax) {
+    if ($isAgy -and $st -eq 'limit_options' -and -not $noAutoEsc) {
+      [ConIn]::Send("$([char]27)")
+      Start-Sleep -Milliseconds 600
+      $initInfo = Get-PromptInfo ([ConIn]::ReadScreen()) $targetKind '' ''
+      $st = $initInfo.State
+      if ($st -eq 'empty' -or $st -eq 'text' -or $st -eq 'prefill_credits') { $panelNote = '_closed_limit_panel' }
+    }
+    if ($isAgy -and $st -eq 'prefill_credits' -and -not $noAutoEsc) {
+      [ConIn]::Send("$([char]21)")
+      Start-Sleep -Milliseconds 300
+      $initInfo = Get-PromptInfo ([ConIn]::ReadScreen()) $targetKind '' ''
+      $st = $initInfo.State
+      if ($st -eq 'empty') { $panelNote += '_cleared_credits' }
+    }
+    while (($st -eq 'dialog' -or $st -eq 'limit_options' -or $st -eq 'prefill_credits') -and $elapsed -lt $waitMax) {
       Start-Sleep -Seconds $poll
       $elapsed += $poll
       $initInfo = Get-PromptInfo ([ConIn]::ReadScreen()) $targetKind '' ''
       $st = $initInfo.State
+      if ($isAgy -and $st -eq 'limit_options' -and -not $noAutoEsc) {
+        [ConIn]::Send("$([char]27)")
+        Start-Sleep -Milliseconds 600
+        $initInfo = Get-PromptInfo ([ConIn]::ReadScreen()) $targetKind '' ''
+        $st = $initInfo.State
+        if ($st -eq 'empty' -or $st -eq 'text' -or $st -eq 'prefill_credits') { $panelNote = '_closed_limit_panel' }
+      }
+      if ($isAgy -and $st -eq 'prefill_credits' -and -not $noAutoEsc) {
+        [ConIn]::Send("$([char]21)")
+        Start-Sleep -Milliseconds 300
+        $initInfo = Get-PromptInfo ([ConIn]::ReadScreen()) $targetKind '' ''
+        $st = $initInfo.State
+        if ($st -eq 'empty') { $panelNote += '_cleared_credits' }
+      }
     }
-    if ($st -eq 'dialog') {
+    if ($st -eq 'dialog' -or $st -eq 'limit_options' -or $st -eq 'prefill_credits') {
       Write-Output "BRIDGE_STATUS:not_at_prompt:$st"
       exit 0
     }
@@ -360,7 +409,7 @@ if (($isClaude -or $isAgy) -and $st -ne 'unavailable' -and -not $forceSend) {
       Write-Output "BRIDGE_STATUS:ok$panelNote"
       exit 0
     }
-    if ($pst -eq 'dialog') {
+    if ($pst -eq 'dialog' -or $pst -eq 'limit_options' -or $pst -eq 'prefill_credits') {
       Write-Output "BRIDGE_STATUS:unsubmitted_dialog$panelNote"
       exit 0
     }

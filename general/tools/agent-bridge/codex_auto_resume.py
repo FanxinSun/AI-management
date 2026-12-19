@@ -893,9 +893,9 @@ def parse_agy_screen_output(output: str) -> dict:
                 footer_idx = idx
                 break
 
-    # If an interactive modal/overlay (e.g. /usage with "esc Close") is open, we cannot inspect the conversation tail.
+    # If an interactive modal/overlay (e.g. /usage with "esc Close" or limit_options with "esc dismiss") is open, we cannot inspect the conversation tail.
     tail_above_footer = [ln for idx, ln in non_empty if idx < footer_idx][-4:]
-    if any("esc Close" in ln or "Enter to confirm" in ln for ln in tail_above_footer):
+    if any(tok in ln for ln in tail_above_footer for tok in ("esc Close", "Enter to confirm", "esc dismiss", "esc to dismiss", "Esc to dismiss")):
         return res
 
     # Strip the live input box (bottom horizontal rules surrounding the `>` prompt)
@@ -928,28 +928,37 @@ def parse_agy_screen_output(output: str) -> dict:
     if not body_lines:
         return res
 
-    tail = body_lines[-3:]
+    tail = body_lines[-8:]
     banner_line = ""
     halt_kind = ""
-    last_line = tail[-1]
+    last_line = tail[-1].strip()
     em = _AGY_ERROR_ID_RE.match(last_line)
     if em:
         res["error_id"] = f"{em.group(1)}-{em.group(2)}" + (f"-{em.group(3)}" if em.group(3) else "")
         res["trajectory_id"] = em.group(1)
         res["error_step"] = int(em.group(2))
-        if len(tail) >= 2 and not _AGY_QUOTED_PREFIX_RE.match(tail[-2]):
-            if _AGY_BANNER_RE.match(tail[-2]):
-                banner_line = tail[-2].strip()
+        cont_re = re.compile(r"^(?:Add AI credits:|https?://\S+|\S*(?:argon_insufficient_credits|utm_|g1-credits|email=)\S*)$")
+        for idx in range(len(tail) - 2, -1, -1):
+            cand = tail[idx]
+            if _AGY_QUOTED_PREFIX_RE.match(cand):
+                break
+            if _AGY_BANNER_RE.match(cand):
+                banner_line = cand.strip()
                 halt_kind = "quota"
-            elif _AGY_TRANSIENT_BANNER_RE.match(tail[-2]):
-                banner_line = tail[-2].strip()
+                break
+            if _AGY_TRANSIENT_BANNER_RE.match(cand):
+                banner_line = cand.strip()
                 halt_kind = "transient"
+                break
+            if cont_re.match(cand.strip()):
+                continue
+            break
     elif not _AGY_QUOTED_PREFIX_RE.match(last_line):
         if _AGY_BANNER_RE.match(last_line):
-            banner_line = last_line.strip()
+            banner_line = last_line
             halt_kind = "quota"
         elif _AGY_TRANSIENT_BANNER_RE.match(last_line):
-            banner_line = last_line.strip()
+            banner_line = last_line
             halt_kind = "transient"
 
     if banner_line:
@@ -1402,7 +1411,7 @@ def resume_agy_session(target: str, pid: int, resets_at: int) -> bool:
     try:
         proc = subprocess.run([send_cmd, target, msg], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=30)
         log_event(f"Resume command result for {target}: {proc.stdout.strip()}")
-        return proc.returncode == 0
+        return proc.returncode == 0 and proc.stdout.strip().startswith("sent") and "unsubmitted" not in proc.stdout
     except Exception as e:
         log_event(f"Failed to resume {target}: {e}")
         return False

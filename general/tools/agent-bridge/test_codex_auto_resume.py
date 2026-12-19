@@ -1077,6 +1077,77 @@ class TestAgyAutoResume(unittest.TestCase):
         self.assertIn("[from agy-self-recover]", calls[0][2])
         self.assertIn("NOT_FOUND (code 404)", calls[0][2])
 
+    def test_parse_agy_screen_output_161_credits_banner_and_credits_reply(self):
+        # 1. agy 1.6.1 5-line credits halt banner above prompt box -> halted=True with exact error_id
+        scr_halt = (
+            "⚠ Your AI credits balance is too low to continue.\n"
+            "Add AI credits:\n"
+            "https://antigravity.google/g1-credits?utm_source=antigravity&utm_medium=web&utm_campaign=\n"
+            "argon_insufficient_credits_add_credits&email=user%40example.com\n"
+            "Error ID: 9fc538d6-ace5-4da3-8004-7a674203ab6a-2162-2008\n"
+            "────────────────────────────────────────────────────────────\n"
+            ">\n"
+            "────────────────────────────────────────────────────────────\n"
+            "? for shortcuts          auto · Gemini Hydrogen (High) · high    ● STOPPED     e1 executor\n"
+        )
+        r = car.parse_agy_screen_output(scr_halt)
+        self.assertTrue(r["halted"])
+        self.assertEqual(r["halt_kind"], "quota")
+        self.assertEqual(r["error_id"], "9fc538d6-ace5-4da3-8004-7a674203ab6a-2162-2008")
+        self.assertEqual(r["trajectory_id"], "9fc538d6-ace5-4da3-8004-7a674203ab6a")
+        self.assertEqual(r["error_step"], 2162)
+
+        # 2. If > /credits already ran below Error ID:, body no longer ends with Error ID -> halted=False
+        scr_after_credits = (
+            "⚠ Your AI credits balance is too low to continue.\n"
+            "Add AI credits:\n"
+            "https://antigravity.google/g1-credits?utm_source=antigravity&utm_medium=web&utm_campaign=\n"
+            "argon_insufficient_credits_add_credits&email=user%40example.com\n"
+            "Error ID: 9fc538d6-ace5-4da3-8004-7a674203ab6a-2162-2008\n\n"
+            "> /credits\n"
+            "  ⎿  Opening the AI credits page in your browser. If it doesn't open, visit:\n"
+            "     https://antigravity.google/g1-credits?utm_source=antigravity&utm_medium=web&utm_campaign=\n"
+            "     argon_insufficient_credits_add_credits&email=user%40example.com\n"
+            "────────────────────────────────────────────────────────────\n"
+            ">\n"
+            "────────────────────────────────────────────────────────────\n"
+            "? for shortcuts          auto · Gemini Hydrogen (High) · high    ● STOPPED     e1 executor\n"
+        )
+        self.assertFalse(car.parse_agy_screen_output(scr_after_credits)["halted"])
+
+        # 3. LimitOptionsModel overlay (esc dismiss) -> ignored cleanly (halted=False)
+        scr_overlay = (
+            "⚠ Your AI credits balance is too low to continue.\n"
+            "Out of AI credits\n"
+            "> Add AI credits\n"
+            "  Not now\n"
+            "esc dismiss\n"
+            "? for shortcuts          auto · Gemini Hydrogen (High) · high    ● STOPPED     e1 executor\n"
+        )
+        self.assertFalse(car.parse_agy_screen_output(scr_overlay)["halted"])
+
+    def test_resume_agy_session_rejects_unsubmitted_or_blocked_output(self):
+        orig_run, orig_find = car.subprocess.run, car.find_send_to_tty
+        car.find_send_to_tty = lambda: "/x/send_to_tty"
+        with tempfile.TemporaryDirectory() as tmp:
+            orig_log = car.LOG_FILE
+            car.LOG_FILE = Path(tmp) / "l.txt"
+            try:
+                for out, want in [
+                    ("sent+enter to /dev/pts/9 (windows terminal)", True),
+                    ("sent+enter to /dev/pts/9 (windows terminal, dismissed limit/credits prompt)", True),
+                    ("sent (unsubmitted: dialog appeared while submitting) to /dev/pts/9", False),
+                    ("not sent: target not at its prompt (limit_options) on /dev/pts/9", False),
+                ]:
+                    class R:
+                        returncode = 0
+                        stdout = out
+                    car.subprocess.run = lambda cmd, _r=R, **k: _r()
+                    self.assertEqual(car.resume_agy_session("worker-1", 4444, 1797673886), want, out)
+            finally:
+                car.LOG_FILE = orig_log
+                car.subprocess.run, car.find_send_to_tty = orig_run, orig_find
+
 
 if __name__ == "__main__":
     unittest.main()
