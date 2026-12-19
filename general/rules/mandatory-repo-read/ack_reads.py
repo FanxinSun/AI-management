@@ -363,6 +363,38 @@ def _parse_numbered_block(a, b, payload):
     return out if len(out) == (b - a + 1) else None
 
 
+def _parse_plain_block(a, b, payload):
+    """agy 1.6.1 on some models prints read_file ranges without the 'N: ' prefixes (2026-12-19).
+
+    The range a..b is then the payload's lines in order; one trailing newline is allowed. Returns None when the line
+    count differs, so a cut payload never passes for a whole range.
+    """
+    raw_lines = payload.split("\n")
+    n = b - a + 1
+    if len(raw_lines) == n + 1 and raw_lines[-1] == "":
+        raw_lines = raw_lines[:-1]
+    if len(raw_lines) != n:
+        return None
+    return {a + i: line for i, line in enumerate(raw_lines)}
+
+
+def _match_block(a, b, tot, payload, want_lines, total_lines):
+    """Check one read_file range against the file's current lines, numbered (agy up to 1.6.0, Carbon) or plain
+    (agy 1.6.1 on Hydrogen). Returns (lines, verdict): verdict 'match' with the lines, 'conflict' when a parsed form
+    disagrees with the file, or 'unparsed' when neither form fits the range."""
+    if tot != total_lines or a < 1 or b > total_lines or a > b:
+        return None, "conflict"
+    parsed_any = False
+    for parse in (_parse_numbered_block, _parse_plain_block):
+        parsed = parse(a, b, payload)
+        if parsed is None:
+            continue
+        parsed_any = True
+        if all(1 <= k <= total_lines and val == want_lines[k - 1] for k, val in parsed.items()):
+            return parsed, "match"
+    return None, ("conflict" if parsed_any else "unparsed")
+
+
 def scan_agy(path):
     """Scan an agy transcript_full.jsonl strictly for structured path-bound PLANNER_RESPONSE read_file events.
 
@@ -430,14 +462,10 @@ def _run_agy_epoch(events, want_lines, total_lines):
         kind = ev[0]
         if kind == "show":
             _, _, a, b, tot, payload = ev
-            parsed = _parse_numbered_block(a, b, payload)
-            if parsed is None:
+            parsed, verdict = _match_block(a, b, tot, payload, want_lines, total_lines)
+            if verdict == "unparsed":
                 continue
-            matches_head = (
-                tot == total_lines
-                and all(1 <= k <= total_lines and val == want_lines[k - 1] for k, val in parsed.items())
-            )
-            if matches_head:
+            if verdict == "match":
                 lines_map.update(parsed)
             else:
                 lines_map.clear()
@@ -465,13 +493,8 @@ def _run_agy_epoch(events, want_lines, total_lines):
                 buf.extend(chunk[pos - cx:])
                 pos = cy
             if pos == z and len(buf) == z:
-                parsed = _parse_numbered_block(a, b, buf.decode("utf-8", "replace"))
-                matches_head = (
-                    parsed is not None
-                    and tot == total_lines
-                    and all(1 <= k <= total_lines and val == want_lines[k - 1] for k, val in parsed.items())
-                )
-                if matches_head:
+                parsed, verdict = _match_block(a, b, tot, buf.decode("utf-8", "replace"), want_lines, total_lines)
+                if verdict == "match":
                     lines_map.update(parsed)
                 else:
                     lines_map.clear()
@@ -772,6 +795,45 @@ def selftest():
         agy_structured("byte-chunks", [(after, pa, p1, "DONE"), (after, pa, p2, "DONE"),
                                        (after, pb, numbered(text_b, 1, 30), "DONE")])
         expect("agy: Partial read ByteOffset chunks reassembled exact blob", "agy-byte-chunks", 0)
+
+        # 1b. agy 1.6.1 plain ranges (no 'N: ' prefixes, as on Hydrogen models since 2026-12-19): whole, split,
+        #     byte chunks; and the same checks still refuse a half file and changed text
+        def plain(text, first=1, total=40):
+            lines = text.split("\n")[:-1]
+            return "Showing lines %d-%d of %d\n" % (first, first + len(lines) - 1, total) + "\n".join(lines)
+
+        agy_structured("plain-whole", [(after, pa, plain(text_a, 1, 40), "DONE"),
+                                       (after, pb, plain(text_b, 1, 30) + "\n", "DONE")])
+        expect("agy 1.6.1: both files whole, plain lines", "agy-plain-whole", 0, {"rules/a.md": True, "rules/b.md": True})
+
+        agy_structured("plain-two-calls", [(after, pa, plain(half, 1, 40), "DONE"),
+                                           (after, pa, numbered(text_a[len(half):], 21, 40), "DONE"),
+                                           (after, pb, plain(text_b, 1, 30), "DONE")])
+        expect("agy 1.6.1: one file in a plain and a numbered range", "agy-plain-two-calls", 0)
+
+        full_a_plain = "\n".join(text_a.split("\n")[:-1]).encode("utf-8")
+        zp = len(full_a_plain)
+        midp = zp // 2
+        q1 = "Partial read (lines 1-40 of 40). Showing bytes 0-%d of %d in this line range, truncated.\n" % (midp, zp) + full_a_plain[:midp].decode("utf-8")
+        q2 = "Partial read (lines 1-40 of 40). Showing bytes %d-%d of %d in this line range.\n" % (midp, zp, zp) + full_a_plain[midp:].decode("utf-8")
+        agy_structured("plain-chunks", [(after, pa, q1, "DONE"), (after, pa, q2, "DONE"),
+                                        (after, pb, plain(text_b, 1, 30), "DONE")])
+        expect("agy 1.6.1: plain Partial read byte chunks reassembled exact blob", "agy-plain-chunks", 0)
+
+        agy_structured("plain-half", [(after, pa, plain(half, 1, 40), "DONE"),
+                                      (after, pb, plain(text_b, 1, 30), "DONE")])
+        expect("agy 1.6.1: half of a file in plain lines", "agy-plain-half", 1,
+               {"rules/a.md": False, "rules/b.md": True}, "a part only: 20 of its 40")
+
+        agy_structured("plain-cut", [(after, pa, "Showing lines 1-40 of 40\n" + "\n".join(text_a.split("\n")[:39]), "DONE"),
+                                     (after, pb, plain(text_b, 1, 30), "DONE")])
+        expect("agy 1.6.1: plain range one line short refused", "agy-plain-cut", 1, {"rules/a.md": False, "rules/b.md": True})
+
+        changed = text_a.replace("Rule A line 07 says", "Rule A line 07 SAYS")
+        agy_structured("plain-changed", [(after, pa, plain(changed, 1, 40), "DONE"),
+                                         (after, pb, plain(text_b, 1, 30), "DONE")])
+        expect("agy 1.6.1: plain range with changed text refused", "agy-plain-changed", 1,
+               {"rules/a.md": False, "rules/b.md": True})
 
         # 2. Rejections: half file, wrong path, failed ERROR status, prompt-only, missing log
         agy_structured("part", [(after, pa, numbered(half, 1, 40), "DONE"),
