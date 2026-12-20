@@ -59,6 +59,22 @@ mkdir -p "$WIN_LOCAL_DIR"
 install -m 0644 "$SCRIPT_DIR/chrome_ai_watch.mjs" "$WIN_LOCAL_DIR/chrome_ai_watch.mjs"
 install -m 0644 "$SCRIPT_DIR/chrome_ai_form.mjs" "$WIN_LOCAL_DIR/chrome_ai_form.mjs"
 
+SRC_SKILL="$SCRIPT_DIR/SKILL.md"
+if [[ -f "$SRC_SKILL" ]]; then
+    SKILL_TARGETS=(
+        "${CLAUDE_HOME:-$HOME/.claude}/skills/chrome-ai"
+        "${CODEX_HOME:-$HOME/.codex}/skills/chrome-ai"
+        "${GEMINI_CONFIG_DIR:-$HOME/.gemini/config}/skills/chrome-ai"
+        "$HOME/.agents/skills/chrome-ai"
+    )
+    for sdir in "${SKILL_TARGETS[@]}"; do
+        mkdir -p "$sdir"
+        cp -f "$SRC_SKILL" "$sdir/SKILL.md"
+        diff -u "$SRC_SKILL" "$sdir/SKILL.md"
+        log "installed skill: $sdir/SKILL.md"
+    done
+fi
+
 if (( ! NO_SHORTCUTS )); then
     WIN_CHROME="C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe"
     WIN_DIR_1="C:\\Users\\${WIN_USER}\\AppData\\Local\\Google\\Chrome\\RemoteControl"
