@@ -82,22 +82,20 @@ class ShowReplyTests(unittest.TestCase):
                 {"step_index": 4, "type": "PLANNER_RESPONSE", "tool_calls": [{"name": "run_command", "args": {}}]},
                 {"step_index": 5, "type": "GENERIC", "status": "DONE", "content": "ok"},
                 {"step_index": 6, "type": "USER_INPUT", "content": "[from ai-safety-runner] [RN13] running"},
-                {
-                    "step_index": 7,
-                    "type": "PLANNER_RESPONSE",
-                    "content": "Truncated prefix...",
-                    "truncated_fields": ["content"],
-                    "created_at": "2026-12-20T15:35:34Z",
-                },
+                {"step_index": 7, "type": "PLANNER_RESPONSE", "content": "Truncated prefix...", "truncated_fields": ["content"], "created_at": "2026-12-20T15:35:34Z"},
+                # Turn 3: trailing bridge-only turn must NOT trigger on live Stop (backfill=False),
+                # while backfill=True still finds Turn 2 past Turn 3.
+                {"step_index": 8, "type": "USER_INPUT", "content": "[from ai-safety-audit] [AU67] PASS"},
+                {"step_index": 9, "type": "PLANNER_RESPONSE", "content": "Noted AU67 pass.", "created_at": "2026-12-20T15:36:00Z"},
             ]
-            full_rows = list(compact_rows[:-1]) + [
+            full_rows = list(compact_rows[:-3]) + [
                 {
                     "step_index": 7,
                     "type": "PLANNER_RESPONSE",
                     "content": "Full untruncated explanation: **User gate** means explicit yes required.",
                     "created_at": "2026-12-20T15:35:34Z",
                 }
-            ]
+            ] + compact_rows[-2:]
             with open(compact_path, "w", encoding="utf-8") as f:
                 for r in compact_rows:
                     f.write(json.dumps(r) + "\n")
@@ -105,7 +103,10 @@ class ShowReplyTests(unittest.TestCase):
                 for r in full_rows:
                     f.write(json.dumps(r) + "\n")
 
-            turns = sr.extract_agy_turns(compact_path, conv_id="conv-123", limit=5)
+            # Live Stop mode (backfill=False): trailing turn is bridge-only -> must return []
+            self.assertEqual(sr.extract_agy_turns(compact_path, conv_id="conv-123", limit=1, backfill=False), [])
+            # Explicit backfill mode (backfill=True): skips bridge turns and recovers Turn 2
+            turns = sr.extract_agy_turns(compact_path, conv_id="conv-123", limit=5, backfill=True)
             self.assertEqual(len(turns), 1)
             tid, q, a, _ = turns[0]
             self.assertEqual(tid, "agy:conv-123:step:7")

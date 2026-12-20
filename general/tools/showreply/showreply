@@ -497,9 +497,9 @@ def _resolve_agy_full_content(transcript_path, step_index, fallback_content):
     return fallback_content
 
 
-def extract_agy_turns(transcript_path, conv_id="", last_user_input="", limit=1):
+def extract_agy_turns(transcript_path, conv_id="", last_user_input="", limit=1, backfill=False):
     """Return oldest-to-newest list of (id, question, answer, ts) for direct agy Q&A turns."""
-    rows = _read_agy_rows_for_turn(transcript_path) if limit == 1 else _tail_jsonl_rows(transcript_path, max_bytes=MAX_TAIL_WINDOW)
+    rows = _read_agy_rows_for_turn(transcript_path) if (not backfill and limit == 1) else _tail_jsonl_rows(transcript_path, max_bytes=MAX_TAIL_WINDOW)
     if not rows:
         return []
     final_indices = [
@@ -513,8 +513,8 @@ def extract_agy_turns(transcript_path, conv_id="", last_user_input="", limit=1):
         return []
 
     turns = []
-    start_pos = max(0, len(final_indices) - max(1, limit))
-    for k in range(start_pos, len(final_indices)):
+    min_k = 0 if backfill else max(0, len(final_indices) - max(1, limit))
+    for k in range(len(final_indices) - 1, min_k - 1, -1):
         end_idx = final_indices[k]
         prev_idx = final_indices[k - 1] if k > 0 else -1
         span_inputs = []
@@ -542,7 +542,10 @@ def extract_agy_turns(transcript_path, conv_id="", last_user_input="", limit=1):
         dedup_id = f"agy:{cid}:step:{si}" if si is not None else "agy:" + hashlib.sha256((question + "\0" + answer).encode()).hexdigest()[:16]
         ts = str(resp.get("created_at") or resp.get("timestamp") or "")
         turns.append((dedup_id, question, answer, ts))
-    return turns[-limit:]
+        if len(turns) >= max(1, limit):
+            break
+    turns.reverse()
+    return turns
 
 
 def _claude_user_text(row):
@@ -569,17 +572,17 @@ def _claude_assistant_text(row):
     return content.strip() if isinstance(content, str) else ""
 
 
-def extract_claude_turns(transcript_path, session_id="", last_user_input="", limit=1):
+def extract_claude_turns(transcript_path, session_id="", last_user_input="", limit=1, backfill=False):
     """Return oldest-to-newest list of (id, question, answer, ts) for direct Claude Code turns."""
-    rows = _tail_jsonl_rows(transcript_path, max_bytes=TAIL_WINDOW if limit == 1 else MAX_TAIL_WINDOW)
+    rows = _tail_jsonl_rows(transcript_path, max_bytes=TAIL_WINDOW if (not backfill and limit == 1) else MAX_TAIL_WINDOW)
     if not rows:
         return []
     final_indices = [idx for idx, r in enumerate(rows) if _claude_assistant_text(r)]
     if not final_indices:
         return []
     turns = []
-    start_pos = max(0, len(final_indices) - max(1, limit))
-    for k in range(start_pos, len(final_indices)):
+    min_k = 0 if backfill else max(0, len(final_indices) - max(1, limit))
+    for k in range(len(final_indices) - 1, min_k - 1, -1):
         end_idx = final_indices[k]
         prev_idx = final_indices[k - 1] if k > 0 else -1
         span_inputs = []
@@ -601,7 +604,10 @@ def extract_claude_turns(transcript_path, session_id="", last_user_input="", lim
         dedup_id = f"claude:{sid}:{uuid_key}" if uuid_key else "claude:" + hashlib.sha256((question + "\0" + answer).encode()).hexdigest()[:16]
         ts = str(resp.get("timestamp") or "")
         turns.append((dedup_id, question, answer, ts))
-    return turns[-limit:]
+        if len(turns) >= max(1, limit):
+            break
+    turns.reverse()
+    return turns
 
 
 def _codex_msg_text(row, want_role):
@@ -621,17 +627,17 @@ def _codex_msg_text(row, want_role):
     return "\n".join(parts).strip()
 
 
-def extract_codex_turns(rollout_path, thread_id="", last_user_input="", limit=1):
+def extract_codex_turns(rollout_path, thread_id="", last_user_input="", limit=1, backfill=False):
     """Return oldest-to-newest list of (id, question, answer, ts) for direct Codex turns."""
-    rows = _tail_jsonl_rows(rollout_path, max_bytes=TAIL_WINDOW if limit == 1 else MAX_TAIL_WINDOW)
+    rows = _tail_jsonl_rows(rollout_path, max_bytes=TAIL_WINDOW if (not backfill and limit == 1) else MAX_TAIL_WINDOW)
     if not rows:
         return []
     final_indices = [idx for idx, r in enumerate(rows) if _codex_msg_text(r, "assistant")]
     if not final_indices:
         return []
     turns = []
-    start_pos = max(0, len(final_indices) - max(1, limit))
-    for k in range(start_pos, len(final_indices)):
+    min_k = 0 if backfill else max(0, len(final_indices) - max(1, limit))
+    for k in range(len(final_indices) - 1, min_k - 1, -1):
         end_idx = final_indices[k]
         prev_idx = final_indices[k - 1] if k > 0 else -1
         span_inputs = []
@@ -654,7 +660,10 @@ def extract_codex_turns(rollout_path, thread_id="", last_user_input="", limit=1)
         dedup_id = f"codex:{tid}:{mid}" if mid is not None else "codex:" + hashlib.sha256((question + "\0" + answer).encode()).hexdigest()[:16]
         ts = str(resp.get("timestamp") or "")
         turns.append((dedup_id, question, answer, ts))
-    return turns[-limit:]
+        if len(turns) >= max(1, limit):
+            break
+    turns.reverse()
+    return turns
 
 
 # --- Tab / WSL interop resolution (matches showfig fail-closed pattern) ---
@@ -1477,11 +1486,11 @@ def main(argv=None):
         })
     elif tp and os.path.isfile(tp) and args.backfill > 0:
         if brand == "agy":
-            turns = extract_agy_turns(tp, conv_id=conv_id, limit=args.backfill)
+            turns = extract_agy_turns(tp, conv_id=conv_id, limit=args.backfill, backfill=True)
         elif brand == "claude":
-            turns = extract_claude_turns(tp, session_id=conv_id, limit=args.backfill)
+            turns = extract_claude_turns(tp, session_id=conv_id, limit=args.backfill, backfill=True)
         elif brand == "codex":
-            turns = extract_codex_turns(tp, thread_id=conv_id, limit=args.backfill)
+            turns = extract_codex_turns(tp, thread_id=conv_id, limit=args.backfill, backfill=True)
         else:
             turns = []
         for tid_val, q, a, ts_val in turns:
