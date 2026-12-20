@@ -121,6 +121,15 @@ agy_lim="$(printf "Out of AI credits\n> Add AI credits\n  Not now  Wait until qu
 agy_lim2="$(printf "Quota limit reached\n> Upgrade your plan\n  Not now\nenter/esc dismiss\n")"
 [ "$(printf "%s" "$agy_lim2" | agy_prompt_state)" = "limit_options" ] || exit 33
 
+agy_lim_narrow="$(printf "Antigravity CLI  quota limit reached\nQuota limit reached  (Google AI Ultra)\n> Add AI credits\n  Purchase top-up credits\n  in your browser\n  Switch model\n  Continue with another\n  available model (/model)\n  Not now\n  Wait until quota\n  resets 3:51 AM\n  extra1\n  extra2\n  extra3\n  extra4\n  extra5\nKeyboard: ↑/↓ Navigate\nenter Select  esc Close\n")"
+[ "$(printf "%s" "$agy_lim_narrow" | agy_prompt_state)" = "limit_options" ] || exit 35
+
+agy_lim_lower="$(printf "Antigravity CLI  quota limit reached\n> Add AI credits\n  Not now\nKeyboard: ↑/↓ Navigate  enter Select  esc Close\n")"
+[ "$(printf "%s" "$agy_lim_lower" | agy_prompt_state)" = "limit_options" ] || exit 36
+
+agy_perm_below_quota="$(printf "Quota limit reached\n> Add AI credits\n  Not now\nAllow once\nAlways allow\nKeyboard: ↑/↓ Navigate  enter Select  esc Close\n")"
+[ "$(printf "%s" "$agy_perm_below_quota" | agy_prompt_state)" = "dialog" ] || exit 37
+
 agy_lim_scroll="$(printf "Out of AI credits\n> Add AI credits\n  Not now\n%s\n>\n%s\n? for shortcuts\n" "$R" "$R")"
 [ "$(printf "%s" "$agy_lim_scroll" | agy_prompt_state)" = "empty" ] || exit 34
 

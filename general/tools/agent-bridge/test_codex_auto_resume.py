@@ -1162,6 +1162,83 @@ class TestAgyAutoResume(unittest.TestCase):
         self.assertEqual(r_u["halt_kind"], "quota")
         self.assertEqual(r_u["error_step"], 2162)
 
+        # 6. Exact agy 1.6.1 Quota limit reached (Google AI Ultra) modal with 'Keyboard: ↑/↓ Navigate  enter Select  esc Close'
+        scr_ultra_modal = (
+            "⚠ You've reached your Google AI Ultra quota limit. Resets 3:51 AM.\n"
+            "Add AI credits:\n"
+            "https://antigravity.google/g1-credits?utm_source=antigravity&utm_medium=web&utm_campaign=\n"
+            "argon_insufficient_credits_add_credits&email=user%40example.com\n"
+            "Error ID: 449126fe-e764-4900-bd1a-3e470571e8e7-12344\n"
+            "────────────────────────────────────────────────────────────\n"
+            ">\n"
+            "────────────────────────────────────────────────────────────\n"
+            "Antigravity CLI  quota limit reached\n"
+            "Quota limit reached  (Google AI Ultra)\n"
+            "> Add AI credits\n"
+            "  Purchase top-up credits in your browser\n"
+            "  Switch model\n"
+            "  Continue with another available model (/model)\n"
+            "  Not now\n"
+            "Keyboard: ↑/↓ Navigate  enter Select  esc Close\n"
+            "? for shortcuts          auto · Gemini Neon (High) · high    ⏹️ STOPPED     santa audit\n"
+        )
+        r_um = car.parse_agy_screen_output(scr_ultra_modal)
+        self.assertTrue(r_um["halted"])
+        self.assertTrue(r_um["limit_options"])
+        self.assertEqual(r_um["halt_kind"], "quota")
+        self.assertEqual(r_um["error_id"], "449126fe-e764-4900-bd1a-3e470571e8e7-12344")
+        self.assertEqual(r_um["trajectory_id"], "449126fe-e764-4900-bd1a-3e470571e8e7")
+        self.assertEqual(r_um["error_step"], 12344)
+        self.assertEqual(r_um["model"], "Gemini Neon (High)")
+
+        # 7. Narrow 60-col wrapped Quota limit reached modal (>15 non-empty lines above footer)
+        scr_narrow_modal = (
+            "Error ID: 449126fe-e764-4900-bd1a-3e470571e8e7-12344\n"
+            "────────────────────────────────────────────────────────────\n"
+            ">\n"
+            "────────────────────────────────────────────────────────────\n"
+            "Antigravity CLI  quota limit reached\n"
+            "Quota limit reached  (Google AI Ultra)\n"
+            "> Add AI credits\n"
+            "  Purchase top-up credits\n"
+            "  in your browser\n"
+            "  Switch model\n"
+            "  Continue with another\n"
+            "  available model (/model)\n"
+            "  Not now\n"
+            "  Wait until quota\n"
+            "  resets 3:51 AM\n"
+            "  ● [11:50:01] task running\n"
+            "  line1\n"
+            "  line2\n"
+            "  line3\n"
+            "  line4\n"
+            "  line5\n"
+            "Keyboard: ↑/↓ Navigate\n"
+            "enter Select  esc Close\n"
+            "? for shortcuts  auto · Gemini Carbon (High) · high\n"
+            "⏹️ STOPPED  Santa M5b Executor\n"
+        )
+        r_nm = car.parse_agy_screen_output(scr_narrow_modal)
+        self.assertTrue(r_nm["halted"])
+        self.assertTrue(r_nm["limit_options"])
+        self.assertEqual(r_nm["halt_kind"], "quota")
+        self.assertEqual(r_nm["error_id"], "449126fe-e764-4900-bd1a-3e470571e8e7-12344")
+
+        # 8. Permission dialog with 'esc Close' below an older quota header must NOT trigger limit_options
+        scr_perm_below_quota = (
+            "Quota limit reached\n"
+            "> Add AI credits\n"
+            "  Not now\n"
+            "Allow once\n"
+            "Always allow\n"
+            "Keyboard: ↑/↓ Navigate  enter Select  esc Close\n"
+            "? for shortcuts          auto · Gemini Neon (High) · high    ● STOPPED     e1 executor\n"
+        )
+        r_pb = car.parse_agy_screen_output(scr_perm_below_quota)
+        self.assertFalse(r_pb["halted"])
+        self.assertFalse(r_pb["limit_options"])
+
     def test_shared_log_161_limit_options_rate_limited_then_resumed(self):
         err_dt = datetime.datetime(2026, 12, 19, 21, 30, 39)
         err_ts = int(err_dt.timestamp())

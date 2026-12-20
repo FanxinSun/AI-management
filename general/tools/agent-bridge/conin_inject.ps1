@@ -157,16 +157,17 @@ function Get-PromptInfo([string]$scr, [string]$kind, [string]$preBox, [string]$n
     return [PSCustomObject]@{ State = 'unavailable'; Box = '' }
   }
 
-  $tail15Start = [Math]::Max(0, $nonEmpty.Count - 15)
-  $tail15 = ($nonEmpty[$tail15Start..($nonEmpty.Count - 1)] -join "`n")
-  $tail5Start = [Math]::Max(0, $nonEmpty.Count - 5)
-  $tail5 = ($nonEmpty[$tail5Start..($nonEmpty.Count - 1)] -join "`n")
+  $tail25Start = [Math]::Max(0, $nonEmpty.Count - 25)
+  $tail25 = ($nonEmpty[$tail25Start..($nonEmpty.Count - 1)] -join "`n")
+  $tail6Start = [Math]::Max(0, $nonEmpty.Count - 6)
+  $tail6 = ($nonEmpty[$tail6Start..($nonEmpty.Count - 1)] -join "`n")
   $ruleChar = [char]0x2500  # ─
+  $headerRe = '(?i)Out of AI credits|Quota limit reached|Upgrade to keep going'
   $optRe = 'Add AI credits|Use AI credits|Upgrade your plan|Not now|Wait until quota resets'
-  $modalHintRe = '(?i)esc\s+(?:to\s+)?dismiss|enter/esc\s+dismiss|enter\s+to\s+confirm|enter\s+confirm|esc\s+to\s+cancel|to\s+navigate|esc\s+close'
+  $modalHintRe = '(?i)esc\s+(?:to\s+)?dismiss|enter/esc\s+dismiss|enter\s+to\s+confirm|enter\s+confirm|enter\s+select|esc\s+to\s+cancel|to\s+navigate|↑/↓\s+navigate|esc\s+close'
   $hasLiveBoxBelowOpt = $false
   $optLineIdx = -1
-  for ($idx = $lines.Count - 1; $idx -ge [Math]::Max(0, $lines.Count - 30); $idx--) {
+  for ($idx = $lines.Count - 1; $idx -ge [Math]::Max(0, $lines.Count - 45); $idx--) {
     if ($lines[$idx] -match $optRe) { $optLineIdx = $idx; break }
   }
   if ($optLineIdx -ge 0) {
@@ -184,7 +185,9 @@ function Get-PromptInfo([string]$scr, [string]$kind, [string]$preBox, [string]$n
       }
     }
   }
-  if ($kind -eq 'agy' -and ($tail15 -match 'Out of AI credits|Quota limit reached|Upgrade to keep going') -and ($tail15 -match $optRe) -and (($tail5 -match $modalHintRe) -or (-not $hasLiveBoxBelowOpt))) {
+  $hdrMatches = [regex]::Matches($tail25, $headerRe)
+  $afterHdr = if ($hdrMatches.Count -gt 0) { $tail25.Substring($hdrMatches[$hdrMatches.Count - 1].Index) } else { '' }
+  if ($kind -eq 'agy' -and $afterHdr -and ($afterHdr -match $optRe) -and ($afterHdr -notmatch '(?i)Allow once|Always allow|Do you trust the contents of this') -and (($tail6 -match $modalHintRe) -or (-not $hasLiveBoxBelowOpt))) {
     return [PSCustomObject]@{ State = 'limit_options'; Box = '' }
   }
 

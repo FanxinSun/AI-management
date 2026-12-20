@@ -807,13 +807,14 @@ non_empty = [ln for ln in lines if ln.strip()]
 if not non_empty:
     print("unknown")
     sys.exit(0)
-tail15 = "\n".join(non_empty[-15:])
-tail5 = "\n".join(non_empty[-5:])
+tail25 = "\n".join(non_empty[-25:])
+tail6 = "\n".join(non_empty[-6:])
 rule_idx = [i for i, ln in enumerate(lines) if ln.count("─") >= 20]
+header_re = re.compile(r"Out of AI credits|Quota limit reached|Upgrade to keep going", re.I)
 opt_re = re.compile(r"Add AI credits|Use AI credits|Upgrade your plan|Not now|Wait until quota resets")
 has_live_box_below_opt = False
 opt_line_idx = -1
-for idx in range(len(lines) - 1, max(-1, len(lines) - 30), -1):
+for idx in range(len(lines) - 1, max(-1, len(lines) - 45), -1):
     if opt_re.search(lines[idx]):
         opt_line_idx = idx
         break
@@ -825,8 +826,10 @@ if len(rule_idx) >= 2 and opt_line_idx >= 0:
             if raw.startswith(">"):
                 has_live_box_below_opt = True
                 break
-modal_hint_re = re.compile(r"esc\s+(?:to\s+)?dismiss|enter/esc\s+dismiss|enter\s+to\s+confirm|enter\s+confirm|esc\s+to\s+cancel|to\s+navigate|esc\s+close", re.I)
-if re.search(r"Out of AI credits|Quota limit reached|Upgrade to keep going", tail15) and opt_re.search(tail15) and (modal_hint_re.search(tail5) or not has_live_box_below_opt):
+modal_hint_re = re.compile(r"esc\s+(?:to\s+)?dismiss|enter/esc\s+dismiss|enter\s+to\s+confirm|enter\s+confirm|enter\s+select|esc\s+to\s+cancel|to\s+navigate|↑/↓\s+navigate|esc\s+close", re.I)
+hdr_matches = list(header_re.finditer(tail25))
+after_hdr = tail25[hdr_matches[-1].start():] if hdr_matches else ""
+if after_hdr and opt_re.search(after_hdr) and not re.search(r"Allow once|Always allow|Do you trust the contents of this", after_hdr, re.I) and (modal_hint_re.search(tail6) or not has_live_box_below_opt):
     print("limit_options")
     sys.exit(0)
 footer = "\n".join(non_empty[-4:])

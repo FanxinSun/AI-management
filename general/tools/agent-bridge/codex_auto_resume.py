@@ -889,7 +889,7 @@ def parse_agy_screen_output(output: str) -> dict:
 
     # Inspect footer (? for shortcuts ... auto · <Model> · <effort> ... STOPPED|WORKING)
     footer_idx = len(lines)
-    for idx, ln in reversed(non_empty[-5:]):
+    for idx, ln in reversed(non_empty[-6:]):
         if "? for shortcuts" in ln or "STOPPED" in ln or "WORKING" in ln:
             if "WORKING" in ln:
                 res["working"] = True
@@ -902,30 +902,44 @@ def parse_agy_screen_output(output: str) -> dict:
 
     # Inspect LimitOptionsModel or other interactive modals/overlays above footer.
     above_footer = [ln for idx, ln in non_empty if idx < footer_idx]
-    tail_above_footer = above_footer[-4:]
-    tail5_above = "\n".join(above_footer[-5:])
-    tail15_above = "\n".join(above_footer[-15:])
+    tail_above_footer = above_footer[-5:]
+    tail6_above = "\n".join(above_footer[-6:])
+    tail25_above = "\n".join(above_footer[-25:])
+    header_re = re.compile(r"Out of AI credits|Quota limit reached|Upgrade to keep going", re.I)
+    opt_re = re.compile(r"Add AI credits|Use AI credits|Upgrade your plan|Not now|Wait until quota resets")
+    modal_hint_re = re.compile(
+        r"esc\s+(?:to\s+)?dismiss|enter/esc\s+dismiss|esc\s+close|enter\s+to\s+confirm|enter\s+confirm|enter\s+select|to\s+navigate|↑/↓\s+navigate",
+        re.I,
+    )
+    hdr_matches = list(header_re.finditer(tail25_above))
+    after_hdr = tail25_above[hdr_matches[-1].start():] if hdr_matches else ""
     if (
         not res["working"]
-        and re.search(r"Out of AI credits|Quota limit reached|Upgrade to keep going", tail15_above)
-        and re.search(r"Add AI credits|Use AI credits|Upgrade your plan|Not now|Wait until quota resets", tail15_above)
-        and re.search(r"esc\s+(?:to\s+)?dismiss|enter/esc\s+dismiss|enter\s+to\s+confirm|enter\s+confirm", tail5_above, re.I)
+        and after_hdr
+        and opt_re.search(after_hdr)
+        and modal_hint_re.search(tail6_above)
+        and not re.search(r"Allow once|Always allow|Do you trust the contents of this", after_hdr, re.I)
     ):
         res["halted"] = True
         res["halt_kind"] = "quota"
         res["limit_options"] = True
-        for ln in reversed(above_footer[-15:]):
+        for ln in reversed(above_footer[-25:]):
             s_ln = ln.strip()
-            if re.search(r"Out of AI credits|Quota limit reached|Upgrade to keep going", s_ln):
+            if header_re.search(s_ln):
                 res["message"] = s_ln[:200]
                 break
-        for ln in reversed(above_footer[-30:]):
-            em = _AGY_ERROR_ID_RE.match(ln.strip())
-            if em:
-                res["error_id"] = f"{em.group(1)}-{em.group(2)}" + (f"-{em.group(3)}" if em.group(3) else "")
-                res["trajectory_id"] = em.group(1)
-                res["error_step"] = int(em.group(2))
-                break
+        for ln in reversed(above_footer[-45:]):
+            s_ln = ln.strip()
+            if not res["error_id"]:
+                em = _AGY_ERROR_ID_RE.match(s_ln)
+                if em:
+                    res["error_id"] = f"{em.group(1)}-{em.group(2)}" + (f"-{em.group(3)}" if em.group(3) else "")
+                    res["trajectory_id"] = em.group(1)
+                    res["error_step"] = int(em.group(2))
+            if not res["resets_in"]:
+                dm = re.search(r"Resets in ([0-9hms.]+)", s_ln)
+                if dm:
+                    res["resets_in"] = parse_go_duration(dm.group(1))
         return res
     if any(tok.lower() in ln.lower() for ln in tail_above_footer for tok in ("esc Close", "Enter to confirm", "esc dismiss", "esc to dismiss", "enter/esc dismiss")):
         return res
