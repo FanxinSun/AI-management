@@ -509,6 +509,41 @@ class ShowReplyTests(unittest.TestCase):
             self.assertEqual(rturns[0][4], "gate")
             self.assertEqual(rturns[0][1], "User Decision Needed (after audit-1)")
 
+    def test_question_aware_eta_promotion_and_value_preservation(self):
+        # Exact screenshot [14/14] reproduction: ETA buried in 2nd sentence's parenthetical
+        q = "eta for uplaod #2?"
+        ans = (
+            "`RN16` on **`ai safety runner` (`pts/9`)** just verified all `25 / 25` SHA-256 pins (`932 MiB` RSS) "
+            "and is actively executing its `CatBoost MultiRMSE` `enc_outer_0` smoke gate (`task-1826` on `4` CPU threads "
+            "with `5m` self-timer `task-1828` armed), so **`ai safety runner`** has zero unblocked non-conflicting tasks "
+            "to add while `RN16` runs. All other seats (**`ai safety audit`**, **`ai safety executor`**, "
+            "**`ai safety modeling executor`**, and **`ai safety GPU lottery runner`**) remain active on the `N2` upgrade "
+            "wave (`~03:29–03:36 CST` ETA for your `N2` upload `yes` gate unchanged)."
+        )
+        abs_txt, is_abbr, _ = sr.build_answer_abstract(ans, question=q)
+        self.assertTrue(is_abbr)
+        first_para = abs_txt.split("\n\n", 1)[0]
+        self.assertIn("03:29–03:36", first_para)
+        self.assertNotIn("…", abs_txt)
+        self.assertNotIn("ai safety GPU lottery runner", abs_txt)
+        self.assertNotIn("task-1826", abs_txt)
+        self.assertEqual(abs_txt.count("("), abs_txt.count(")"))
+
+        # Multi-sentence score/metric reply: preserve scores, ranks, and ~8-10m durations
+        q2 = "how much did N1 score and what's the N2 plan?"
+        ans2 = (
+            "N1 (`RZF46nux`) scored **0.83794494** (`+0.04877` vs `0.78918`, jumping to **Rank #103/313** on the Zindi leaderboard). "
+            "The key 9-column bottleneck is `risk_slow_1s = 0.143931` plus 1s high-visibility blind bleed on short horizons. "
+            "Upgrading N2 across our four parallel workers (finishing in `~8-10m` on local CPU and Colab L4) "
+            "with per-target R6 routing and high-visibility gating before running `Phase A` inspection and asking your separate `yes` gate for N2."
+        )
+        abs2, is_abbr2, _ = sr.build_answer_abstract(ans2, question=q2)
+        self.assertTrue(is_abbr2)
+        self.assertIn("0.83794494", abs2)
+        self.assertIn("~8-10m", abs2)
+        self.assertNotIn("…", abs2)
+        self.assertEqual(abs2.count("("), abs2.count(")"))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

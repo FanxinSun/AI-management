@@ -612,7 +612,7 @@ def detect_user_gate_prompt(answer):
             continue
         if re.match(r"^(?:[-*+]\s+)?IDLE-REASON\b", s, re.I):
             continue
-        cleaned = _strip_long_parens(_clean_abstract_inline(_strip_markdown_noise(s)))
+        cleaned = _strip_long_parens(_clean_abstract_inline(_strip_markdown_noise(s)), preserve_values=False)
         if cleaned:
             kept_lines.append((bool(re.match(r"^#{1,4}\s+", s)), cleaned))
 
@@ -1473,12 +1473,29 @@ def _clean_abstract_inline(s):
     return s
 
 
-def _strip_long_parens(s):
-    """Drop verbose/metadata balanced (...) spans while keeping short ones like (6/6 OK)."""
-    meta_re = re.compile(
-        r"(?:file://|https?://|pts/\d|pid=|step:|0x|[0-9a-f]{8}-[0-9a-f]{4}|;|"
-        r"(?!\d+/\d+(?:\s|$|\W))[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)"
+def _strip_long_parens(s, keep_terms=None, preserve_values=True):
+    """Drop verbose/plumbing (...) spans while preserving times/ETAs, scores/metrics, and short parens."""
+    plumbing_re = re.compile(
+        r"(?:file://|https?://|pts/\d|pid=|step:|0x|[0-9a-f]{8}-[0-9a-f]{4}|"
+        r"sha256\s*=|\btask-\d+\b|;|"
+        r"(?!\d+/\d+(?:\s|$|\W))[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)",
+        re.I,
     )
+    value_time_re = re.compile(
+        r"(?:\b\d{1,2}:\d{2}\b|\b(?:eta|mins?|minutes?|hrs?|hours?|secs?|seconds?|cst|utc|gmt|today|tonight|tomorrow)\b|"
+        r"~\s*\d+(?:[-–]\d+)?\s*(?:m|min|h|hr|s)\b)",
+        re.I,
+    )
+    value_metric_re = re.compile(
+        r"(?:\b0\.\d{3,}\b|\brank\s*#?\d+\b|\+\d+(?:\.\d+)?\s*(?:bps|ranks?)\b|\b(?:cv|lb|rmse|auc|f1|val_?sim|val864|holdout)\b)",
+        re.I,
+    )
+    terms_re = None
+    if keep_terms:
+        pat = "|".join(re.escape(t) for t in sorted(keep_terms, key=len, reverse=True)[:12])
+        if pat:
+            terms_re = re.compile(rf"\b(?:{pat})", re.I)
+
     out = []
     i = 0
     n = len(s)
@@ -1494,10 +1511,21 @@ def _strip_long_parens(s):
                 j += 1
             if depth == 0:
                 inner = s[i + 1 : j - 1]
-                if len(inner) > 18 or meta_re.search(inner):
+                is_plumbing = bool(plumbing_re.search(inner))
+                has_strong_val = bool(preserve_values and (value_time_re.search(inner) or value_metric_re.search(inner)))
+                has_q_term = bool(preserve_values and terms_re and terms_re.search(inner))
+                if len(inner) <= 18 and not is_plumbing:
+                    keep = True
+                elif preserve_values and has_strong_val and not (plumbing_re.search(inner) and not re.search(r"\b\d{1,2}:\d{2}\b|\b0\.\d{3,}\b", inner)):
+                    keep = True
+                elif preserve_values and has_q_term and not is_plumbing and len(inner) <= 72:
+                    keep = True
+                else:
+                    keep = False
+                if keep:
+                    out.append(s[i:j])
                     i = j
                     continue
-                out.append(s[i:j])
                 i = j
                 continue
         out.append(s[i])
@@ -1506,6 +1534,84 @@ def _strip_long_parens(s):
     res = re.sub(r"\s+([,.;:!?])", r"\1", res)
     res = re.sub(r"\s{2,}", " ", res)
     return res.strip()
+
+
+_STOPWORDS = frozenset({
+    "the", "for", "and", "are", "was", "were", "what", "when", "how", "why", "who",
+    "you", "your", "this", "that", "with", "from", "have", "has", "had", "does",
+    "did", "can", "will", "not", "but", "all", "any", "our", "now", "too", "very",
+    "just", "about", "into", "still", "also", "then", "than", "make", "show", "tell",
+})
+_Q_TIME_INTENT_RE = re.compile(r"\b(?:eta|when|time|long|soon|ready|finish|wait|duration|clock)\b", re.I)
+_Q_SCORE_INTENT_RE = re.compile(r"\b(?:score|cv|lb|rank|rmse|auc|loss|accuracy|better|compare|diff|gap|estimate|estimated)\b", re.I)
+_Q_YESNO_INTENT_RE = re.compile(r"\b(?:yes|no|should|better|approve|gate|option|choose|which|why|status|done|ready|pushed|clean|works?)\b", re.I)
+
+
+def _extract_question_terms(question):
+    raw = _clean_abstract_inline(_strip_markdown_noise(str(question or "")))
+    toks = re.findall(r"[A-Za-z0-9_#-]{3,}|[A-Za-z]\d+|#\d+", raw)
+    out = []
+    for t in toks:
+        tl = t.lower()
+        if tl not in _STOPWORDS and tl not in out:
+            out.append(tl)
+    return out
+
+
+def _split_sentences(text):
+    """Split prose text into complete sentences cleanly without breaking decimals or abbreviations."""
+    s = re.sub(r"\s+", " ", str(text or "")).strip()
+    if not s:
+        return []
+    cuts = [0]
+    for m in re.finditer(r"(?:(?<!\.\.)[.!?](?=\s+[A-Z0-9\"'`(\[]|\s*$)|[。！？])", s):
+        prefix = s[:m.start()]
+        if re.search(r"(?:\b\d+|\be\.g|\bi\.e|\bvs|\bDr|\bMr|\bno|\bfig)$", prefix, re.I):
+            continue
+        cuts.append(m.end())
+    if cuts[-1] != len(s):
+        cuts.append(len(s))
+    sents = []
+    for a, b in zip(cuts, cuts[1:]):
+        part = s[a:b].strip()
+        if part:
+            sents.append(part)
+    return sents
+
+
+def _score_relevance(sent, question):
+    """Score how directly a candidate sentence answers the user's question."""
+    if not question or not sent:
+        return 0
+    s = str(sent)
+    sl = s.lower()
+    ql = str(question).lower()
+    score = 0
+
+    for tok in _extract_question_terms(question):
+        if tok in sl:
+            score += 3
+        elif len(tok) >= 5 and tok[:4] in sl:
+            score += 2
+        if tok.startswith("#") and tok[1:].isdigit():
+            n = tok[1:]
+            if re.search(rf"\b(?:n|#){n}\b", sl):
+                score += 4
+        elif re.match(r"^n\d+$", tok) and f"#{tok[1:]}" in sl:
+            score += 4
+
+    if _Q_TIME_INTENT_RE.search(ql):
+        if re.search(r"\b\d{1,2}:\d{2}\b", s):
+            score += 10
+        if re.search(r"\b(?:eta|window|on\s+track|ready|mins?|minutes?|hrs?|hours?)\b|~\s*\d+(?:[-–]\d+)?\s*(?:m|min|h|hr)\b", s, re.I):
+            score += 6
+    if _Q_SCORE_INTENT_RE.search(ql):
+        if re.search(r"\b0\.\d{3,}\b|\+\d+(?:\.\d+)?\s*(?:bps|ranks?)\b|\brank\s*#?\d+\b|#\d{2,}\b|\b(?:cv|lb|rmse)\b", s, re.I):
+            score += 8
+    if _Q_YESNO_INTENT_RE.search(ql):
+        if re.match(r"^(?:yes|no|understood|verified|ready|done|approved|blocked|passed|failed)\b", s, re.I):
+            score += 4
+    return score
 
 
 def _balance_tail(s):
@@ -1527,17 +1633,17 @@ def _balance_tail(s):
     return re.sub(r"(?:\s*(?:->|=>))+$", "", re.sub(r"\s{2,}", " ", s).strip()).rstrip(" ,;:-")
 
 
-def _condense_complete_sentence(text, soft_max=160, hard_max=220):
+def _condense_complete_sentence(text, soft_max=160, hard_max=220, keep_terms=None):
     """Condense text into 1-2 complete sentences or a full clause with zero ellipsis truncation."""
     s = re.sub(r"\s+", " ", _clean_abstract_inline(str(text or ""))).strip()
     if not s:
         return ""
-    s = _strip_long_parens(s)
+    s = _strip_long_parens(s, keep_terms=keep_terms, preserve_values=True)
     if not s:
         return ""
 
     ends = []
-    for m in re.finditer(r"(?:(?<!\.\.)[.!?](?=\s+[A-Z0-9\"'`\[]|\s*$)|[。！？])", s):
+    for m in re.finditer(r"(?:(?<!\.\.)[.!?](?=\s+[A-Z0-9\"'`(\[]|\s*$)|[。！？])", s):
         prefix = s[:m.start()]
         if re.search(r"(?:\b\d+|\be\.g|\bi\.e|\bvs|\bDr|\bMr|\bno|\bfig)$", prefix, re.I):
             continue
@@ -1588,13 +1694,14 @@ def build_question_abstract(question, max_chars=200):
     return _condense_complete_sentence(s, soft_max=140, hard_max=max_chars)
 
 
-def build_answer_abstract(answer, max_bullets=4, max_lead_chars=230, max_bullet_chars=175, max_total_chars=660, must_include=""):
+def build_answer_abstract(answer, question="", max_bullets=4, max_lead_chars=230, max_bullet_chars=175, max_total_chars=660, must_include=""):
     """Condense a verbose markdown reply into (abstract_text, is_abbreviated, orig_chars)."""
     raw = str(answer or "").strip()
     orig_chars = len(raw)
     if not raw:
         return "", False, 0
 
+    q_terms = _extract_question_terms(question)
     raw_lines = raw.splitlines()
     saw_code = any(ln.lstrip().startswith("```") for ln in raw_lines)
     saw_table = any(_TABLE_SEP_RE.match(ln) for ln in raw_lines)
@@ -1663,15 +1770,36 @@ def build_answer_abstract(answer, max_bullets=4, max_lead_chars=230, max_bullet_
         prose_buf.append(s)
     _flush_prose()
 
-    # Lead verdict: first non-heading prose paragraph
-    lead_raw = ""
+    pure_prose = len(sections) == 1 and not sections[0]["heading"] and not sections[0]["items"]
+
+    # Collect candidate sentences across prose and top-level bullets for question-aware ranking
+    first_raw = ""
     lead_loc = None
     for si, sec in enumerate(sections):
         if sec["proses"]:
-            lead_raw = sec["proses"][0]
+            first_raw = sec["proses"][0]
             lead_loc = (si, 0)
             break
-    lead = _condense_complete_sentence(lead_raw, soft_max=170, hard_max=max_lead_chars) if lead_raw else ""
+    first_sents = _split_sentences(first_raw) if first_raw else []
+    first_lead_raw = first_sents[0] if (pure_prose and len(first_sents) > 1) else first_raw
+
+    all_cands = []
+    for si, sec in enumerate(sections):
+        for pi, para in enumerate(sec["proses"]):
+            for ps in _split_sentences(para):
+                all_cands.append((_score_relevance(ps, question), ps))
+        for item in sec["items"]:
+            for it_s in _split_sentences(item):
+                all_cands.append((_score_relevance(it_s, question), it_s))
+
+    best_score, best_raw = max(all_cands, key=lambda x: x[0]) if all_cands else (0, "")
+    first_score = _score_relevance(first_lead_raw, question) if first_lead_raw else 0
+    promoted_best = False
+    if question and best_raw and best_score >= first_score + 6:
+        lead = _condense_complete_sentence(best_raw, soft_max=170, hard_max=max_lead_chars, keep_terms=q_terms)
+        promoted_best = True
+    else:
+        lead = _condense_complete_sentence(first_lead_raw, soft_max=170, hard_max=max_lead_chars, keep_terms=q_terms) if first_lead_raw else ""
 
     def _norm_key(txt):
         return re.sub(r"\W+", "", txt.lower())[:48]
@@ -1703,43 +1831,68 @@ def build_answer_abstract(answer, max_bullets=4, max_lead_chars=230, max_bullet_
         total_chars += len(cand) + 3
         return True
 
-    budget_exhausted = False
-    for si, sec in active_secs:
-        if len(bullets) >= max_bullets or budget_exhausted:
-            break
-        added_here = 0
-        for item in sec["items"]:
-            if len(bullets) >= max_bullets or added_here >= per_sec_cap:
+    if promoted_best and first_lead_raw:
+        first_cand = _condense_complete_sentence(first_lead_raw, soft_max=125, hard_max=max_bullet_chars, keep_terms=q_terms)
+        _try_add_bullet(first_cand)
+
+    if pure_prose:
+        prose_extras = []
+        for si, sec in enumerate(sections):
+            for para in sec["proses"]:
+                for ps in _split_sentences(para):
+                    prose_extras.append((_score_relevance(ps, question), ps))
+        prose_extras.sort(key=lambda x: x[0], reverse=True)
+        for _, ps in prose_extras[:6]:
+            if len(bullets) >= 3:
                 break
-            if _clean_abstract_inline(item).rstrip().endswith(":"):
-                continue
-            cand = _condense_complete_sentence(item, soft_max=125, hard_max=max_bullet_chars)
-            res = _try_add_bullet(cand)
-            if res == "budget_full":
-                budget_exhausted = True
+            cand = _condense_complete_sentence(ps, soft_max=125, hard_max=max_bullet_chars, keep_terms=q_terms)
+            if _try_add_bullet(cand) == "budget_full":
                 break
-            if res:
-                added_here += 1
-        if added_here == 0 and not budget_exhausted:
-            for pi, para in enumerate(sec["proses"]):
-                if lead_loc == (si, pi):
+    else:
+        budget_exhausted = False
+        for si, sec in active_secs:
+            if len(bullets) >= max_bullets or budget_exhausted:
+                break
+            added_here = 0
+            for item in sec["items"]:
+                if len(bullets) >= max_bullets or added_here >= per_sec_cap:
+                    break
+                if _clean_abstract_inline(item).rstrip().endswith(":"):
                     continue
-                prefix = f"{sec['heading']}: " if sec["heading"] else ""
-                cand = _condense_complete_sentence(prefix + para, soft_max=125, hard_max=max_bullet_chars)
+                cand = _condense_complete_sentence(item, soft_max=125, hard_max=max_bullet_chars, keep_terms=q_terms)
                 res = _try_add_bullet(cand)
                 if res == "budget_full":
                     budget_exhausted = True
                     break
                 if res:
                     added_here += 1
-                    if len(bullets) >= max_bullets or added_here >= per_sec_cap:
+            if added_here == 0 and not budget_exhausted:
+                for pi, para in enumerate(sec["proses"]):
+                    if lead_loc == (si, pi) and not promoted_best:
+                        continue
+                    prefix = f"{sec['heading']}: " if sec["heading"] else ""
+                    cand = _condense_complete_sentence(prefix + para, soft_max=125, hard_max=max_bullet_chars, keep_terms=q_terms)
+                    res = _try_add_bullet(cand)
+                    if res == "budget_full":
+                        budget_exhausted = True
                         break
-                if sec["heading"]:
-                    break
+                    if res:
+                        added_here += 1
+                        if len(bullets) >= max_bullets or added_here >= per_sec_cap:
+                            break
+                    if sec["heading"]:
+                        break
+
+    # Ensure best question-answering sentence is never dropped if not promoted to lead
+    if question and not promoted_best and best_raw and best_score >= 6:
+        best_cand = _condense_complete_sentence(best_raw, soft_max=135, hard_max=185, keep_terms=q_terms)
+        best_nk = _norm_key(best_cand) if best_cand else ""
+        if best_cand and best_nk != lead_key and not any(best_nk[:32] == _norm_key(b)[:32] for b in bullets):
+            bullets = ([best_cand] + bullets[: max(0, max_bullets - 1)]) if bullets else [best_cand]
 
     parts = []
     if must_include:
-        must_cand = _condense_complete_sentence(must_include, soft_max=135, hard_max=185)
+        must_cand = _condense_complete_sentence(must_include, soft_max=135, hard_max=185, keep_terms=q_terms)
         must_nk = _norm_key(must_cand) if must_cand else ""
         if must_cand and must_nk != lead_key and not any(must_nk[:32] == _norm_key(b)[:32] for b in bullets):
             if bullets:
@@ -1755,7 +1908,7 @@ def build_answer_abstract(answer, max_bullets=4, max_lead_chars=230, max_bullet_
     if not parts and code_preview:
         parts = ["```", *code_preview, "```"]
     if not parts:
-        fallback = _condense_complete_sentence(cleaned_text, soft_max=170, hard_max=max_lead_chars)
+        fallback = _condense_complete_sentence(cleaned_text, soft_max=170, hard_max=max_lead_chars, keep_terms=q_terms)
         parts = [fallback] if fallback else [raw[:max_lead_chars]]
 
     abstract_text = "\n".join(parts).strip()
@@ -1914,7 +2067,7 @@ def render_entries_ansi(entries, idx, cols, show_all=False, show_full=False, sta
                 out.append(f"  {_BOLD}{ln}{_RESET}")
             out.append("")
             must_inc = detect_user_gate_prompt(raw_a)[2] if kind == "gate" else ""
-            abs_txt, is_abbr, orig_chars = build_answer_abstract(raw_a, must_include=must_inc)
+            abs_txt, is_abbr, orig_chars = build_answer_abstract(raw_a, question=raw_q, must_include=must_inc)
             a_label = " ABSTRACT " if is_abbr else " ANSWER "
             out.append(f"  {_A_BADGE}{a_label}{_RESET}")
             out.extend(_wrap_markdown_lines(abs_txt, cols - 2, show_urls=False))
