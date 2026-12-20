@@ -8,6 +8,12 @@ import subprocess
 import signal
 
 COLOR_FILE = os.path.expanduser("~/.gemini/antigravity-cli/session_color")
+SETTINGS_FILE = os.path.expanduser("~/.gemini/antigravity-cli/settings.json")
+
+# Pure VT mouse-tracking and alternate-scroll DECRST sequence.
+# Intentionally omits ?1049l (exit altscreen), DECSC (\0337), and ?1004l (focus reporting)
+# so live inline agy TUIs experience zero cursor/buffer jumps while releasing leaked mouse capture.
+MOUSE_DECRST = "\033[?1000l\033[?1002l\033[?1003l\033[?1005l\033[?1006l\033[?1015l\033[?1016l\033[?1007l"
 
 COLOR_MAP = {
     "yellow": "\033[1;38;2;0;0;0;48;2;245;158;11m",       # High-contrast pitch black on Amber/Gold
@@ -71,35 +77,89 @@ def agy_ancestor():
             return 0, ""
     return 0, ""
 
-def record_seat_state(data):
+def is_inline_agy_session(pid=0):
+    """Return True unless agy is configured for persistent altscreen or launched as `agy agentview`."""
+    settings_path = os.environ.get("AGY_SETTINGS_FILE") or SETTINGS_FILE
+    try:
+        if os.path.exists(settings_path):
+            with open(settings_path, "r") as f:
+                cfg = json.load(f)
+            if str(cfg.get("altScreenMode") or "").strip().lower() == "always":
+                return False
+    except Exception:
+        pass
+    if pid > 0 and os.path.isdir("/proc/self"):
+        try:
+            with open(f"/proc/{pid}/cmdline", "rb") as f:
+                args = [a.decode("utf-8", "replace") for a in f.read().split(b"\0") if a]
+            for idx, arg in enumerate(args[1:], 1):
+                if arg == "agentview":
+                    return False
+                if arg == "--settings" and idx + 1 < len(args):
+                    try:
+                        inline_cfg = json.loads(args[idx + 1])
+                        if str(inline_cfg.get("altScreenMode") or "").strip().lower() == "always":
+                            return False
+                    except Exception:
+                        pass
+                elif arg.startswith("--settings="):
+                    try:
+                        inline_cfg = json.loads(arg.split("=", 1)[1])
+                        if str(inline_cfg.get("altScreenMode") or "").strip().lower() == "always":
+                            return False
+                    except Exception:
+                        pass
+        except Exception:
+            pass
+    return True
+
+def record_seat_state(data, mode="statusline", tty_dev=None):
     pid, start = agy_ancestor()
     if not pid:
-        return
+        return False
     model = data.get("model", {})
     if isinstance(model, dict):
         model_id, effort = model.get("id") or model.get("display_name") or "", model.get("effort") or ""
     else:
         model_id, effort = str(model or ""), ""
-    rec = {
-        "pid": pid, "start": start,
-        "title": str(data.get("conversation_title") or "").strip(),
-        "state": str(data.get("agent_state") or ""),
-        "model": str(model_id), "effort": str(effort),
-    }
+    state = str(data.get("agent_state") or "")
+    is_working = state in ("working", "running", "thinking")
     path = os.path.join(SEAT_STATE_DIR, f"{pid}.json")
     try:
         with open(path) as f:
             old = json.load(f)
     except Exception:
         old = {}
-    if all(old.get(k) == v for k, v in rec.items()) and time.time() - float(old.get("ts") or 0) < 30:
-        return      # nothing changed and the record is fresh: no write on this refresh
+    same_proc = (old.get("start") == start)
+    mouse_init = bool(old.get("mouse_init")) if same_proc else False
+    mouse_working = old.get("mouse_working") if same_proc else None
+
+    need_mouse_reset = False
+    if mode == "title" and tty_dev and is_inline_agy_session(pid):
+        if not mouse_init or mouse_working is None or bool(mouse_working) != is_working:
+            need_mouse_reset = True
+            if state != "authenticating":
+                mouse_init = True
+                mouse_working = is_working
+
+    rec = {
+        "pid": pid, "start": start,
+        "title": str(data.get("conversation_title") or "").strip(),
+        "state": state,
+        "model": str(model_id), "effort": str(effort),
+        "mouse_init": mouse_init,
+        "mouse_working": mouse_working,
+    }
+    core_keys = ("pid", "start", "title", "state", "model", "effort", "mouse_init", "mouse_working")
+    if not need_mouse_reset and all(old.get(k) == rec[k] for k in core_keys) and time.time() - float(old.get("ts") or 0) < 30:
+        return False    # nothing changed and the record is fresh: no write on this refresh
     rec["ts"] = int(time.time())
     os.makedirs(SEAT_STATE_DIR, exist_ok=True)
     tmp = f"{path}.{os.getpid()}.partial"
     with open(tmp, "w") as f:
         json.dump(rec, f)
     os.replace(tmp, path)
+    return need_mouse_reset
 
 def get_controlling_tty():
     try:
@@ -179,6 +239,53 @@ def daemon_loop(tty_dev, title, pid_file):
         except Exception:
             pass
 
+def fix_mouse_cli(args):
+    """Release leaked VT mouse capture on one TTY (e.g. pts/6) or `--all` live inline agy tabs."""
+    targets = []
+    if not args:
+        tty = get_controlling_tty()
+        if tty:
+            targets.append(tty)
+    elif args[0] == "--all":
+        if os.path.isdir("/proc/self"):
+            for entry in sorted(os.listdir("/proc")):
+                if not entry.isdigit():
+                    continue
+                pid = int(entry)
+                try:
+                    with open(f"/proc/{pid}/stat") as f:
+                        comm = f.read().rsplit(") ", 1)[0].split("(", 1)[1]
+                    if comm != "agy" or not is_inline_agy_session(pid):
+                        continue
+                    tty = subprocess.check_output(
+                        ["ps", "-p", str(pid), "-o", "tty="], stderr=subprocess.DEVNULL
+                    ).decode().strip()
+                    if tty and tty != "?" and not tty.startswith("??"):
+                        dev = f"/dev/{tty}"
+                        if os.path.exists(dev) and dev not in targets:
+                            targets.append(dev)
+                except Exception:
+                    continue
+    else:
+        for raw in args:
+            dev = raw if raw.startswith("/dev/") else f"/dev/{raw}"
+            targets.append(dev)
+
+    if not targets:
+        sys.stderr.write("fix-mouse: no target TTY found\n")
+        return 1
+    rc = 0
+    for dev in targets:
+        try:
+            with open(dev, "w") as tty:
+                tty.write(MOUSE_DECRST)
+                tty.flush()
+            print(f"released mouse capture on {dev}")
+        except Exception as exc:
+            sys.stderr.write(f"fix-mouse: {dev}: {exc}\n")
+            rc = 1
+    return rc
+
 def main():
     if len(sys.argv) > 1 and sys.argv[1] == "__daemon__":
         tty_dev = sys.argv[2]
@@ -186,6 +293,9 @@ def main():
         pid_file = sys.argv[4] if len(sys.argv) > 4 else f"/tmp/agy_anim_{os.path.basename(tty_dev)}.pid"
         daemon_loop(tty_dev, title, pid_file)
         return
+
+    if len(sys.argv) > 1 and sys.argv[1] in ("--fix-mouse", "fix-mouse"):
+        sys.exit(fix_mouse_cli(sys.argv[2:]))
 
     mode = sys.argv[1] if len(sys.argv) > 1 else "statusline"
     try:
@@ -196,8 +306,10 @@ def main():
     except Exception:
         return
 
+    tty_dev = get_controlling_tty() if mode == "title" else None
+    need_mouse_reset = False
     try:
-        record_seat_state(data)
+        need_mouse_reset = bool(record_seat_state(data, mode=mode, tty_dev=tty_dev))
     except Exception:
         pass
 
@@ -208,11 +320,17 @@ def main():
 
     # --- Mode: title (Terminal Tab / Window title) ---
     if mode == "title":
-        tty_dev = get_controlling_tty()
         if is_working:
             start_animator(tty_dev, title)
             text = f"{frame} {title} {frame}" if title else f"{frame} agy {frame}"
             print(text)
+            if need_mouse_reset and tty_dev:
+                try:
+                    with open(tty_dev, "w") as tty:
+                        tty.write(MOUSE_DECRST)
+                        tty.flush()
+                except Exception:
+                    pass
         else:
             stop_animator(tty_dev)
             text = f"⏹️  {title}" if title else "⏹️  agy"
@@ -220,7 +338,8 @@ def main():
             if tty_dev:
                 try:
                     with open(tty_dev, "w") as tty:
-                        tty.write(f"\033]0;{text}\007\033]1;{text}\007\033]2;{text}\007")
+                        prefix = MOUSE_DECRST if need_mouse_reset else ""
+                        tty.write(f"{prefix}\033]0;{text}\007\033]1;{text}\007\033]2;{text}\007")
                         tty.flush()
                 except Exception:
                     pass

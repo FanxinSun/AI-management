@@ -211,6 +211,27 @@ In `%LOCALAPPDATA%\Packages\Microsoft.WindowsTerminal_8wekyb3d8bbwe\LocalState\s
 
 ### Live recovery without restarting Windows Terminal or WSL
 If a Windows input hook or tab mode wedges again:
-1. Restart only `PowerToys.KeyboardManagerEngine` to reset stuck Windows keyboard/scroll hooks without touching Windows Terminal or WSL.
-2. Reset terminal modes in-place on a wedged bash tab (`printf '\e[?1006l\e[?1015l\e[?1003l\e[?1002l\e[?1000l\e[?1004l\e[?1007l\e7\e[?1049l' > /dev/tty`).
-3. Use Windows Terminal's **Mark Mode (`Ctrl+Shift+M`)** to freeze the viewport when reading a tab with live output streaming underneath.
+1. Release leaked VT mouse capture on one live `agy` tab or all inline `agy` tabs without touching screen buffers, cursor position, or focus reporting:
+   ```bash
+   ~/.gemini/antigravity-cli/statusline.py --fix-mouse pts/6
+   ~/.gemini/antigravity-cli/statusline.py --fix-mouse --all
+   ```
+2. Restart only `PowerToys.KeyboardManagerEngine` to reset stuck Windows keyboard/scroll hooks without touching Windows Terminal or WSL.
+3. Reset terminal modes in-place on a wedged plain bash tab (`printf '\e[?1006l\e[?1015l\e[?1003l\e[?1002l\e[?1000l\e[?1004l\e[?1007l\e7\e[?1049l' > /dev/tty`; omit `\e7\e[?1049l` on a live inline `agy` TUI).
+4. Use Windows Terminal's **Mark Mode (`Ctrl+Shift+M`)** to freeze the viewport when reading a tab with live output streaming underneath.
+
+---
+
+## 8. 2026-12-20 Update: Automatic Inline Mouse-Capture Self-Heal (`MOUSE_DECRST`)
+
+### Root cause in `agy 1.6.1`
+By default (`"altScreenMode"` unset / `"default"`), `agy 1.6.1` runs conversations in `inline` mode (`InlineStrategy`, `MouseMode == 0`), delegating mouse drag-selection and mouse-wheel scrollback to Windows Terminal. However:
+1. On startup (`r.lastView == nil`, `r.view.MouseMode == 0`), `tea.(*cursedRenderer).flush` skips emitting DECRST (`\033[?1002l\033[?1003l\033[?1006l`), so any VT mouse tracking left enabled on the tab by an earlier crashed/killed TUI stays active indefinitely.
+2. Every 2 seconds, `tea.(*googleCursedRenderer).reassertInputModes` re-asserts `\033[?1002h\033[?1003h\033[?1006h` when `MouseMode != 0`, but emits no mouse DECRST when `MouseMode == 0` (and never resets `?1000l` or `?1007l`). When mouse tracking remains active on an inline tab, Windows Terminal forwards mouse drags and wheel ticks as SGR mouse packets that `InlineStrategy` drops (`"can't select, can't scroll"`).
+
+### Safeguard in `statusline.py`
+In `title` mode on inline `agy` sessions (`altScreenMode != "always"` and not `agy agentview`), `statusline.py` now emits:
+```text
+\033[?1000l\033[?1002l\033[?1003l\033[?1005l\033[?1006l\033[?1015l\033[?1016l\033[?1007l
+```
+to the controlling PTY on session startup and on `working <-> idle` turn transitions (tracked via `mouse_init` and `mouse_working` in `~/.ai-management/seat-lock/agy/<pid>.json`), plus on-demand via `statusline.py --fix-mouse [pts/N|--all]`. Steady `idle -> idle` refreshes emit no mouse sequences, preserving full mouse support inside `/diff`, `/artifact`, and `Alt+[` Agent View.
