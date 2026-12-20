@@ -50,6 +50,7 @@ def strip_ansi(s):
 # shows here at once, while the command line and the transcript still name the old model.
 SEAT_STATE_DIR = os.path.join(
     os.environ.get("AI_MGMT_SEAT_LOCK_DIR") or os.path.expanduser("~/.ai-management/seat-lock"), "agy")
+SHOWREPLY_BIN = os.path.expanduser("~/.local/bin/showreply")
 
 def agy_ancestor():
     """(pid, start) of the agy process this status line belongs to, or (0, "")."""
@@ -131,6 +132,7 @@ def record_seat_state(data, mode="statusline", tty_dev=None):
     except Exception:
         old = {}
     same_proc = (old.get("start") == start)
+    old_was_working = (old.get("state") in ("working", "running", "thinking")) if same_proc else False
     mouse_init = bool(old.get("mouse_init")) if same_proc else False
     mouse_working = old.get("mouse_working") if same_proc else None
 
@@ -159,6 +161,25 @@ def record_seat_state(data, mode="statusline", tty_dev=None):
     with open(tmp, "w") as f:
         json.dump(rec, f)
     os.replace(tmp, path)
+    if (
+        mode == "title"
+        and same_proc
+        and old_was_working
+        and not is_working
+        and state != "authenticating"
+        and os.environ.get("AI_MGMT_SHOWREPLY_OFF") != "1"
+        and os.path.isfile(SHOWREPLY_BIN)
+    ):
+        try:
+            subprocess.Popen(
+                [SHOWREPLY_BIN, "--sync-pid", str(pid)],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+        except Exception:
+            pass
     return need_mouse_reset
 
 def get_controlling_tty():

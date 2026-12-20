@@ -682,7 +682,8 @@ def extract_agy_turns(transcript_path, conv_id="", last_user_input="", limit=1, 
         return []
 
     turns = []
-    min_k = 0 if backfill else max(0, len(final_indices) - max(1, limit))
+    min_k = 0 if backfill else max(0, len(final_indices) - 4)
+    sys_skips = 0
     for k in range(len(final_indices) - 1, min_k - 1, -1):
         end_idx = final_indices[k]
         prev_idx = final_indices[k - 1] if k > 0 else -1
@@ -699,8 +700,10 @@ def extract_agy_turns(transcript_path, conv_id="", last_user_input="", limit=1, 
                 dq = extract_direct_user_text(raw_c)
                 if dq:
                     span_inputs.append(dq)
-        if not span_inputs and k == len(final_indices) - 1 and last_user_input:
+        has_user_input_in_span = bool(raw_inputs)
+        if not has_user_input_in_span and prev_idx == -1 and last_user_input:
             raw_inputs.append(last_user_input)
+            has_user_input_in_span = True
             dq = extract_direct_user_text(last_user_input)
             if dq:
                 span_inputs.append(dq)
@@ -715,11 +718,22 @@ def extract_agy_turns(transcript_path, conv_id="", last_user_input="", limit=1, 
             question = "\n\n".join(span_inputs)
         else:
             is_gate, gate_label, _ = detect_user_gate_prompt(answer)
-            if not is_gate:
+            if is_gate:
+                kind = "gate"
+                sender = _extract_bridge_sender(raw_inputs)
+                question = f"{gate_label} (after {sender})" if sender else gate_label
+            elif has_user_input_in_span:
+                # Never walk past a non-gate bridge-only turn in live mode
+                if not backfill:
+                    break
                 continue
-            kind = "gate"
-            sender = _extract_bridge_sender(raw_inputs)
-            question = f"{gate_label} (after {sender})" if sender else gate_label
+            else:
+                # SYSTEM_MESSAGE-only continuation (e.g. background task wakeup); inspect preceding turn
+                if not backfill:
+                    sys_skips += 1
+                    if sys_skips > 3:
+                        break
+                continue
 
         si = resp.get("step_index")
         cid = conv_id or os.path.basename(os.path.dirname(os.path.dirname(os.path.dirname(transcript_path))))
@@ -1171,6 +1185,7 @@ def record_and_ensure(
     conv_id="",
     force_open=False,
     open_pane_now=True,
+    open_only_if_new=False,
     pane_size=DEFAULT_PANE_SIZE,
     keep_focus=False,
     start_full=False,
@@ -1187,7 +1202,7 @@ def record_and_ensure(
 
     with open(paths["lock"], "a", encoding="utf-8") as lock_fh:
         fcntl.flock(lock_fh, fcntl.LOCK_EX)
-        _append_entries(paths["log"], entries)
+        added = _append_entries(paths["log"], entries)
 
         if force_open and os.path.exists(paths["mute"]):
             try:
@@ -1197,6 +1212,8 @@ def record_and_ensure(
 
         if not open_pane_now:
             return {"ok": True, "action": "recorded", "log": paths["log"]}
+        if open_only_if_new and added == 0:
+            return {"ok": True, "action": "already_recorded", "log": paths["log"]}
         if os.path.exists(paths["mute"]):
             return {"ok": True, "action": "muted", "log": paths["log"]}
         if is_live_pane(paths["pid"]):
@@ -1290,7 +1307,14 @@ def on_stop(brand, pid, session_name="", data=None, transcript_path="", rollout_
         }
         for tid_val, q, a, ts_val, kind_val in turns
     ]
-    return record_and_ensure(entries, brand=brand, pid=pid, session_name=session_name, conv_id=conv_id)
+    return record_and_ensure(
+        entries,
+        brand=brand,
+        pid=pid,
+        session_name=session_name,
+        conv_id=conv_id,
+        open_only_if_new=True,
+    )
 
 
 # --- Agent/session auto-discovery for manual CLI calls (`showreply --backfill N`) ---
@@ -2271,6 +2295,7 @@ def run_pane(log_path, pid_file, ready_file="", mute_file="", show_full=False):
 def main(argv=None):
     p = argparse.ArgumentParser(description="Direct-answer live Windows Terminal sidebar")
     p.add_argument("--target-pid", type=int, default=None, help="Target agent/session PID")
+    p.add_argument("--sync-pid", type=int, default=None, help="Non-interactive live sync for target PID (opens only on new Q&A/gate)")
     p.add_argument("--backfill", type=int, default=5, help="Number of recent direct Q&A turns to load when opening (default: 5)")
     p.add_argument("--size", default=DEFAULT_PANE_SIZE, help="Pane width fraction (default: 0.42)")
     p.add_argument("--full", action="store_true", help="Start in full-answer view instead of abstract view")
@@ -2289,6 +2314,21 @@ def main(argv=None):
 
     if args.pane:
         run_pane(args.log, args.pid_file, ready_file=args.ready_file, mute_file=args.mute_file, show_full=args.full)
+        return 0
+
+    if args.sync_pid is not None:
+        brand, sess_pid, title, conv_id, tp = _detect_caller_session(target_pid=args.sync_pid)
+        res = None
+        if brand and tp and os.path.isfile(tp):
+            res = on_stop(
+                brand,
+                sess_pid,
+                session_name=title,
+                transcript_path=tp if brand != "codex" else "",
+                rollout_path=tp if brand == "codex" else "",
+                conv_id=conv_id,
+            )
+        print(json.dumps(res or {"ok": True, "action": "noop"}, ensure_ascii=False))
         return 0
 
     interop_sock, wt_session = find_tab_interop(start_pid=args.target_pid)

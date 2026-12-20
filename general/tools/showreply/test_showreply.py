@@ -544,6 +544,58 @@ class ShowReplyTests(unittest.TestCase):
         self.assertNotIn("…", abs2)
         self.assertEqual(abs2.count("("), abs2.count(")"))
 
+    def test_system_wakeup_multi_response_attribution_and_open_only_if_new(self):
+        with tempfile.TemporaryDirectory() as td:
+            log_dir = os.path.join(td, "conv-bg", ".system_generated", "logs")
+            os.makedirs(log_dir)
+            tp = os.path.join(log_dir, "transcript.jsonl")
+            rows = [
+                {"step_index": 7444, "type": "USER_INPUT", "content": "<USER_REQUEST>\nhow long should I wait?\n</USER_REQUEST>"},
+                {"step_index": 7470, "type": "GENERIC", "content": "Tool is running as background task-7470"},
+                {"step_index": 7471, "type": "PLANNER_RESPONSE", "content": "About 2-3 minutes (~04:17-04:18 CST) remain until verification finishes.", "created_at": "2026-12-20T20:17:55Z"},
+                {"step_index": 7472, "type": "SYSTEM_MESSAGE", "content": "<SYSTEM_MESSAGE>task-7470 finished</SYSTEM_MESSAGE>"},
+                {"step_index": 7479, "type": "PLANNER_RESPONSE", "tool_calls": [{"name": "run_command", "args": {}}]},
+                {"step_index": 7481, "type": "PLANNER_RESPONSE", "content": "HANDOVER_AU77 is confirmed WORKING on ai safety audit.", "created_at": "2026-12-20T20:22:40Z"},
+            ]
+            with open(tp, "w", encoding="utf-8") as f:
+                for r in rows:
+                    f.write(json.dumps(r) + "\n")
+
+            # Live Stop at step 7481 with last_user_input="how long should I wait?":
+            # MUST recover real answer step=7471 and NOT misattribute step=7481!
+            turns = sr.extract_agy_turns(tp, conv_id="conv-bg", last_user_input="how long should I wait?", limit=1, backfill=False, include_kind=True)
+            self.assertEqual(len(turns), 1)
+            self.assertEqual(turns[0][0], "agy:conv-bg:step:7471")
+            self.assertEqual(turns[0][1], "how long should I wait?")
+            self.assertIn("About 2-3 minutes", turns[0][2])
+            self.assertEqual(turns[0][4], "direct")
+
+            # Later bridge-only turn must NOT walk back past bridge USER_INPUT to step 7471
+            with open(tp, "a", encoding="utf-8") as f:
+                f.write(json.dumps({"step_index": 7482, "type": "USER_INPUT", "content": "[from ai-safety-executor] [EX1-35B] running"}) + "\n")
+                f.write(json.dumps({"step_index": 7485, "type": "PLANNER_RESPONSE", "content": "Recorded EX1-35B progress.", "created_at": "2026-12-20T20:23:30Z"}) + "\n")
+            turns2 = sr.extract_agy_turns(tp, conv_id="conv-bg", last_user_input="[from ai-safety-executor] [EX1-35B] running", limit=1, backfill=False, include_kind=True)
+            self.assertEqual(turns2, [])
+
+            # open_only_if_new=True must NOT reopen closed pane when entry is already recorded
+            entry = {
+                "id": "agy:conv-bg:step:7471",
+                "ts": "2026-12-20T20:17:55Z",
+                "brand": "agy",
+                "session": "ai safety MoC-T",
+                "kind": "direct",
+                "question": "how long should I wait?",
+                "answer": "About 2-3 minutes (~04:17-04:18 CST) remain until verification finishes.",
+            }
+            with mock.patch.object(sr, "find_tab_interop", return_value=("/run/WSL/1_interop", "sess-bg")), \
+                 mock.patch.object(sr, "is_live_pane", return_value=False), \
+                 mock.patch.object(sr, "_run_ps_helper") as ps_mock:
+                r1 = sr.record_and_ensure([entry], brand="agy", pid=222, open_pane_now=False, state_dir=td)
+                self.assertEqual(r1["action"], "recorded")
+                r2 = sr.record_and_ensure([entry], brand="agy", pid=222, open_pane_now=True, open_only_if_new=True, state_dir=td)
+                self.assertEqual(r2["action"], "already_recorded")
+                ps_mock.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
