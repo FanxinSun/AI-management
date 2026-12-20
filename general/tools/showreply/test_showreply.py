@@ -48,6 +48,7 @@ class ShowReplyTests(unittest.TestCase):
 
         # System prefixes
         self.assertEqual(sr.extract_direct_user_text("# AGENTS.md instructions for /tmp/foo\n..."), "")
+        self.assertEqual(sr.extract_direct_user_text("# AGENTS.md instructions\nfoo"), "")
         self.assertEqual(sr.extract_direct_user_text("Stop hook feedback:\n[follow-through] keep going"), "")
         self.assertEqual(sr.extract_direct_user_text("<environment_context>\n<cwd>/tmp</cwd>\n</environment_context>"), "")
 
@@ -318,6 +319,72 @@ class ShowReplyTests(unittest.TestCase):
                 saved = json.loads(lf.read().splitlines()[0])
             self.assertEqual(saved["question"], "status?")
             self.assertEqual(saved["answer"], "3 jobs running, 0 failures.")
+
+    def test_seat_lock_hook_codex_integration_and_live_discovery(self):
+        with tempfile.TemporaryDirectory() as td:
+            tid = "01a27acf-c6ae-7f10-8713-8733a7656394"
+            rp = os.path.join(td, "sessions", "2026", "12", "21", f"rollout-2026-12-21T01-00-00-{tid}.jsonl")
+            os.makedirs(os.path.dirname(rp), exist_ok=True)
+            rows = [
+                {"type": "response_item", "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "# AGENTS.md instructions\n<INSTRUCTIONS>ignored</INSTRUCTIONS>"}]}},
+                {"type": "response_item", "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "Which fold won?"}]}},
+                {"type": "response_item", "ordinal": 10, "timestamp": "2026-12-21T01:05:00Z", "payload": {"type": "message", "role": "assistant", "phase": "final_answer", "content": [{"type": "output_text", "text": "Fold 4 won by +0.015."}]}},
+            ]
+            with open(rp, "w", encoding="utf-8") as f:
+                for r in rows:
+                    f.write(json.dumps(r) + "\n")
+
+            show_dir = os.path.join(td, "showreply-out")
+            os.makedirs(show_dir, exist_ok=True)
+            me = sl.Named(5151, "codex", "ai safety Strategic MoC")
+            me.conv = tid
+            data = {"hook_event_name": "Stop", "session_id": tid, "stop_hook_active": False}
+
+            with mock.patch.dict(os.environ, {"AI_MGMT_SHOWREPLY_DIR": show_dir}, clear=False), \
+                 mock.patch.object(sl, "rollout_paths", return_value=[rp]), \
+                 mock.patch.object(sl, "_turn_rows_codex", return_value=("Fold 4 won by +0.015.", False)), \
+                 mock.patch.object(sl, "codex_last_input", return_value="Which fold won?"), \
+                 mock.patch.object(sl, "defy_reason", return_value=None), \
+                 mock.patch.object(sl, "offer_reason", return_value=None), \
+                 mock.patch.object(sl, "stop_reason", return_value=None), \
+                 mock.patch.object(sl, "phantom_timer_reason", return_value=None):
+                out = sl.hook_codex(data, me=me)
+                self.assertIsNone(out)
+
+            jsonl_files = [f for f in os.listdir(show_dir) if f.endswith(".jsonl")]
+            self.assertEqual(len(jsonl_files), 1)
+            with open(os.path.join(show_dir, jsonl_files[0]), encoding="utf-8") as lf:
+                saved = json.loads(lf.read().splitlines()[0])
+            self.assertEqual(saved["brand"], "codex")
+            self.assertEqual(saved["question"], "Which fold won?")
+            self.assertEqual(saved["answer"], "Fold 4 won by +0.015.")
+
+            # Verify _detect_caller_session reads live/codex-<pid>.json + session_index.jsonl and live/claude-<pid>.json
+            seat_dir = os.path.join(td, "seat-lock")
+            os.makedirs(os.path.join(seat_dir, "live"), exist_ok=True)
+            with open(os.path.join(seat_dir, "live", "codex-5151.json"), "w", encoding="utf-8") as f:
+                json.dump({"pid": 5151, "thread": tid}, f)
+            with open(os.path.join(td, "session_index.jsonl"), "w", encoding="utf-8") as f:
+                f.write(json.dumps({"id": tid, "thread_name": "ai safety Strategic MoC"}) + "\n")
+
+            with mock.patch.dict(os.environ, {"AI_MGMT_SEAT_LOCK_DIR": seat_dir}, clear=False), \
+                 mock.patch.object(sr, "CODEX_HOME", td), \
+                 mock.patch.object(sr, "_proc_stat", return_value=("codex", 1, 100)):
+                res = sr._detect_caller_session(target_pid=5151)
+            self.assertEqual(res, ("codex", 5151, "ai safety Strategic MoC", tid, rp))
+
+            claude_dir = os.path.join(td, "claude-proj")
+            os.makedirs(claude_dir, exist_ok=True)
+            csid = "cl-sess-123"
+            cp = os.path.join(claude_dir, f"{csid}.jsonl")
+            open(cp, "w", encoding="utf-8").close()
+            with open(os.path.join(seat_dir, "live", "claude-6161.json"), "w", encoding="utf-8") as f:
+                json.dump({"pid": 6161, "session": csid, "name": "e1 Committee"}, f)
+            with mock.patch.dict(os.environ, {"AI_MGMT_SEAT_LOCK_DIR": seat_dir}, clear=False), \
+                 mock.patch.object(sr, "_proc_stat", return_value=("claude", 1, 100)), \
+                 mock.patch.object(sr.glob, "glob", return_value=[cp]):
+                cres = sr._detect_caller_session(target_pid=6161)
+            self.assertEqual(cres, ("claude", 6161, "e1 Committee", csid, cp))
 
 
 if __name__ == "__main__":

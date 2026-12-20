@@ -75,7 +75,7 @@ _USER_REQ_RE = re.compile(r"<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>", re.S)
 _BRIDGE_LINE_RE = re.compile(r"^\s*\[from\s+[^\]\n]+\]", re.I)
 _PIPE_LINE_RE = re.compile(r"^\s*\[(?:DOWNLOAD|PIPELINE)\b[^\]\n]*\]")
 _SYSTEM_PREFIXES = (
-    "# AGENTS.md instructions for ",
+    "# AGENTS.md instructions",
     "Stop hook feedback:",
     "Caveat:",
     "[Request interrupted",
@@ -715,8 +715,20 @@ def _resolve_codex_tui_pid():
     if len(cands) == 1:
         return cands[0]
     if len(cands) > 1:
-        want_cwd = ""
         tid = os.environ.get("CODEX_THREAD_ID", "")
+        if tid:
+            seat_dir = os.path.expanduser(os.environ.get("AI_MGMT_SEAT_LOCK_DIR") or "~/.ai-management/seat-lock")
+            for pid in cands:
+                lf = os.path.join(seat_dir, "live", f"codex-{pid}.json")
+                if os.path.isfile(lf):
+                    try:
+                        with open(lf, "r", encoding="utf-8") as fh:
+                            hb = json.load(fh)
+                        if str(hb.get("thread") or "") == tid:
+                            return pid
+                    except Exception:
+                        pass
+        want_cwd = ""
         db_path = os.path.join(CODEX_HOME, "state_5.sqlite")
         if tid and os.path.isfile(db_path):
             try:
@@ -1081,24 +1093,61 @@ def on_stop(brand, pid, session_name="", data=None, transcript_path="", rollout_
 
 # --- Agent/session auto-discovery for manual CLI calls (`showreply --backfill N`) ---
 
+def _codex_title_for_thread(thread_id):
+    title = ""
+    if not thread_id:
+        return title
+    idx_path = os.path.join(CODEX_HOME, "session_index.jsonl")
+    if os.path.isfile(idx_path):
+        try:
+            with open(idx_path, "r", encoding="utf-8", errors="replace") as fh:
+                for line in fh:
+                    if thread_id not in line:
+                        continue
+                    try:
+                        row = json.loads(line)
+                    except ValueError:
+                        continue
+                    if row.get("id") == thread_id and row.get("thread_name"):
+                        title = str(row["thread_name"])
+        except OSError:
+            pass
+    if not title:
+        db_path = os.path.join(CODEX_HOME, "state_5.sqlite")
+        if os.path.isfile(db_path):
+            try:
+                row = sqlite3.connect(db_path).execute("SELECT title FROM threads WHERE id=?", (thread_id,)).fetchone()
+                if row and row[0]:
+                    title = str(row[0])
+            except Exception:
+                pass
+    return title
+
+
 def _detect_caller_session(target_pid=None):
     """Best-effort (brand, pid, title, conv_id, transcript_path) for the caller or target PID."""
     cur = target_pid if target_pid is not None else os.getpid()
     found_pid = 0
     found_brand = ""
+    found_tty = 0
     for _ in range(10):
         try:
-            comm, ppid, _ = _proc_stat(cur)
+            comm, ppid, tty_nr = _proc_stat(cur)
         except OSError:
             break
         base = os.path.basename(comm)
         if base in ("agy", "claude", "codex", "codex-cli"):
             found_pid = cur
             found_brand = "codex" if base.startswith("codex") else base
+            found_tty = tty_nr
             break
         if ppid <= 1:
             break
         cur = ppid
+    if found_brand == "codex" and found_tty == 0 and target_pid is None:
+        tui_pid = _resolve_codex_tui_pid()
+        if tui_pid:
+            found_pid = tui_pid
     if not found_pid:
         return "", target_pid or 0, "", "", ""
 
@@ -1130,28 +1179,54 @@ def _detect_caller_session(target_pid=None):
                 except OSError:
                     pass
     elif found_brand == "codex":
-        hb_dir = os.path.join(seat_dir, "heartbeat", "codex")
-        hb_file = os.path.join(hb_dir, f"{found_pid}.json")
-        if os.path.isfile(hb_file):
-            try:
-                hb = json.loads(open(hb_file, "r", encoding="utf-8").read())
-                conv_id = str(hb.get("thread") or "")
-                title = str(hb.get("name") or "")
-            except Exception:
-                pass
+        for hb_file in (
+            os.path.join(seat_dir, "live", f"codex-{found_pid}.json"),
+            os.path.join(seat_dir, "heartbeat", "codex", f"{found_pid}.json"),
+        ):
+            if os.path.isfile(hb_file):
+                try:
+                    with open(hb_file, "r", encoding="utf-8") as fh:
+                        hb = json.load(fh)
+                    conv_id = conv_id or str(hb.get("thread") or "")
+                    title = title or str(hb.get("name") or "")
+                except Exception:
+                    pass
+        if not conv_id and target_pid is None:
+            conv_id = os.environ.get("CODEX_THREAD_ID", "")
+        if not conv_id:
+            db_path = os.path.join(CODEX_HOME, "state_5.sqlite")
+            if os.path.isfile(db_path):
+                try:
+                    proc_cwd = os.readlink(f"/proc/{found_pid}/cwd")
+                    row = sqlite3.connect(db_path).execute(
+                        "SELECT id, title FROM threads WHERE cwd=? AND archived=0 ORDER BY updated_at DESC LIMIT 1",
+                        (proc_cwd,),
+                    ).fetchone()
+                    if row:
+                        conv_id = str(row[0] or "")
+                        if not title and row[1]:
+                            title = str(row[1])
+                except Exception:
+                    pass
+        if conv_id and not title:
+            title = _codex_title_for_thread(conv_id)
         if conv_id:
             cands = sorted(glob.glob(os.path.join(CODEX_HOME, "sessions", "*", "*", "*", f"rollout-*-{conv_id}.jsonl")), reverse=True)
             if cands:
                 tp = cands[0]
     elif found_brand == "claude":
-        hb_file = os.path.join(seat_dir, "heartbeat", "claude", f"{found_pid}.json")
-        if os.path.isfile(hb_file):
-            try:
-                hb = json.loads(open(hb_file, "r", encoding="utf-8").read())
-                conv_id = str(hb.get("session") or "")
-                title = str(hb.get("name") or "")
-            except Exception:
-                pass
+        for hb_file in (
+            os.path.join(seat_dir, "live", f"claude-{found_pid}.json"),
+            os.path.join(seat_dir, "heartbeat", "claude", f"{found_pid}.json"),
+        ):
+            if os.path.isfile(hb_file):
+                try:
+                    with open(hb_file, "r", encoding="utf-8") as fh:
+                        hb = json.load(fh)
+                    conv_id = conv_id or str(hb.get("session") or "")
+                    title = title or str(hb.get("name") or "")
+                except Exception:
+                    pass
         if conv_id:
             cands = glob.glob(os.path.join(os.path.expanduser("~/.claude/projects"), "*", f"{conv_id}.jsonl"))
             if cands:
