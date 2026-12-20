@@ -36,3 +36,60 @@ for dir in "${TARGETS[@]}"; do
   diff -u "$SRC_SKILL" "$dir/SKILL.md"
 done
 echo "verified: binary and ${#TARGETS[@]} SKILL.md targets match source"
+
+# Upsert hidden 22pt Windows Terminal sidebar profile ("Direct Answers") when settings.json exists.
+SHOWREPLY_FONT_SIZE="${SHOWREPLY_FONT_SIZE:-22}"
+python3 - "$SHOWREPLY_FONT_SIZE" <<'PY'
+import glob
+import json
+import os
+import shutil
+import sys
+
+font_size = int(sys.argv[1])
+guid = "{b7b6c4a0-9e4e-4c6d-a1a7-5a0e7e5b0d01}"
+paths = sorted(
+    set(
+        glob.glob("/mnt/c/Users/*/AppData/Local/Packages/Microsoft.WindowsTerminal*/LocalState/settings.json")
+    )
+)
+if not paths:
+    print("info: no Windows Terminal settings.json found; skipping WT profile setup")
+    raise SystemExit(0)
+
+for sp in paths:
+    bak = sp + ".bak-showreply"
+    if not os.path.exists(bak):
+        shutil.copy2(sp, bak)
+    with open(sp, "r", encoding="utf-8") as fh:
+        data = json.load(fh)
+    schemes = {s.get("name") for s in (data.get("schemes") or []) if isinstance(s, dict)}
+    profiles = data.setdefault("profiles", {})
+    plist = profiles.setdefault("list", [])
+
+    prof = {
+        "background": "#000000",
+        "font": {"size": font_size},
+        "foreground": "#FFFFFF",
+        "guid": guid,
+        "hidden": True,
+        "name": "Direct Answers",
+        "padding": "10, 8, 10, 8",
+    }
+    if "Tango Dark 2" in schemes:
+        prof["colorScheme"] = "Tango Dark 2"
+
+    idx = next((i for i, p in enumerate(plist) if isinstance(p, dict) and str(p.get("guid") or "").lower() == guid), None)
+    if idx is None:
+        plist.append(prof)
+    else:
+        plist[idx] = prof
+
+    tmp = f"{sp}.{os.getpid()}.partial"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(data, fh, indent=4, ensure_ascii=False)
+    with open(tmp, "r", encoding="utf-8") as fh:
+        json.load(fh)
+    os.replace(tmp, sp)
+    print(f"updated WT profile 'Direct Answers' (font.size={font_size}, hidden=true) in {sp}")
+PY

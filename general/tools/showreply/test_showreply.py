@@ -191,6 +191,76 @@ class ShowReplyTests(unittest.TestCase):
             self.assertIn("Opt A or B?", ansi)
             self.assertIn("Muted q?", ansi)
 
+    def test_abstract_summarization_render_and_wt_profile(self):
+        # Short answer passes through without abbreviation
+        short_abs, is_abbr, orig_len = sr.build_answer_abstract("Yes, **3** jobs passed on `node-01`.")
+        self.assertFalse(is_abbr)
+        self.assertIn("Yes, **3** jobs passed", short_abs)
+        self.assertGreater(orig_len, 0)
+
+        # Long structured answer with links, tables, headings, code block -> condensed abstract
+        long_ans = (
+            "`Paper Topics` finished the read-only sweep in [SWEEP_REPORT.md](file:///mnt/d/paper-topics/SWEEP_REPORT.md) "
+            "across 36 verified files with zero source mutations.\n\n"
+            "---\n\n"
+            "## 1. Open Decisions (`E38`)\n\n"
+            "1. **`e2-sld-handedness` (`E2` — ready to draft):** Unblinded Step 9–10 analysis passed all checks and sits ready for paper writing.\n"
+            "2. **`e11-delphi` (`E11` — paused on M4):** Has 2 static-fit bugs needing user routing.\n"
+            "3. **Extra third item:** Should not overcrowd the first section when later sections exist.\n\n"
+            "## 2. Inventory Table (`E21`)\n\n"
+            "| Brand | Count |\n"
+            "|---|---|\n"
+            "| Claude | 20 |\n"
+            "| agy | 927 |\n\n"
+            "All SHA-256 digests matched across the backup store and primary logs.\n\n"
+            "```bash\nsha256sum -c SHA256SUMS\n```\n"
+        )
+        abs_txt, is_abbr2, orig_len2 = sr.build_answer_abstract(long_ans)
+        self.assertTrue(is_abbr2)
+        self.assertGreater(orig_len2, 700)
+        self.assertLess(len(abs_txt), 900)
+        self.assertNotIn("file:///", abs_txt)
+        self.assertNotIn("|---|", abs_txt)
+        self.assertIn("Paper Topics", abs_txt)
+
+        # Pure code-block answer -> compact code preview
+        code_only = "```python\nline1()\nline2()\nline3()\nline4()\n```"
+        code_abs, code_abbr, _ = sr.build_answer_abstract(code_only)
+        self.assertTrue(code_abbr)
+        self.assertIn("line1()", code_abs)
+        self.assertNotIn("line4()", code_abs)
+
+        # Render abstract vs full on narrow 48-col pane with zero mouse/altscreen escapes
+        ent = {
+            "id": "agy:x:step:1",
+            "ts": "2026-12-21T00:05:00+08:00",
+            "brand": "agy",
+            "session": "test-moc",
+            "kind": "direct",
+            "question": "Please summarize everything across all folders and tell me the key blockers and inventory counts?",
+            "answer": long_ans,
+        }
+        abs_screen = sr.render_entries_ansi([ent], idx=0, cols=48, show_all=False, show_full=False)
+        self.assertIn("ABS]", abs_screen)
+        self.assertIn("press [f] for full", abs_screen)
+        full_screen = sr.render_entries_ansi([ent], idx=0, cols=80, show_all=False, show_full=True)
+        self.assertIn("FULL]", full_screen)
+        self.assertIn("file:///mnt/d/paper-topics/SWEEP_REPORT.md", full_screen)
+        full_narrow = sr.render_entries_ansi([ent], idx=0, cols=48, show_all=False, show_full=True)
+        for scr in (abs_screen, full_screen, full_narrow):
+            for forbidden in ("?1000h", "?1002h", "?1003h", "?1005h", "?1006h", "?1015h", "?1016h", "?1049h"):
+                self.assertNotIn(forbidden, scr)
+
+        # WT profile lookup against temp settings.json
+        with tempfile.TemporaryDirectory() as td:
+            sp = os.path.join(td, "settings.json")
+            with open(sp, "w", encoding="utf-8") as fh:
+                json.dump({"profiles": {"list": [{"name": "PowerShell", "guid": "{111}"}]}}, fh)
+            self.assertFalse(sr._wt_profile_exists(settings_paths=[sp]))
+            with open(sp, "w", encoding="utf-8") as fh:
+                json.dump({"profiles": {"list": [{"name": "Direct Answers", "guid": sr.WT_PROFILE_GUID, "font": {"size": 16}}]}}, fh)
+            self.assertTrue(sr._wt_profile_exists(settings_paths=[sp]))
+
     def test_seat_lock_hook_agy_integration(self):
         with tempfile.TemporaryDirectory() as td:
             cid = "12345678-1234-1234-1234-123456789abc"

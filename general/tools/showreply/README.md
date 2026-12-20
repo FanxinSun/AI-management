@@ -14,7 +14,10 @@ Automatically mirrors a session's final answer to any **direct user prompt** int
 3. **Automatic Stop-hook push (`seat_lock.py`):**
    - Wired into `general/tools/seat-lock/seat_lock.py` (`notify_showreply`) whenever a `Stop` hook in `agy`, Claude Code, or Codex completes cleanly (`return None` / `{}`).
    - Disable per-shell or temporarily with `AI_MGMT_SHOWREPLY_OFF=1`.
-4. **Fail-closed Windows Terminal sidebar (`--pane`):**
+4. **Concise Abstract by default + larger font (`22pt`):**
+   - Long or structured answers are automatically summarized into a short lead verdict + up to 4 key bullets (`build_answer_abstract`), stripping table grids, fenced code dumps, and long `file:///` paths so answers fit cleanly at `22pt` without scrolling. Full text stays in `<tab-key>.jsonl` for `[f]` (toggle Full/Abstract) and `[c]` (Copy full answer).
+   - `install-showreply.sh` registers a hidden `"Direct Answers"` Windows Terminal profile (`font.size: 22`, matching the terminal's comfortable zoomed size; customizable via `SHOWREPLY_FONT_SIZE=<N>`), which `showreply` passes via `wt.exe split-pane -p "Direct Answers"`.
+5. **Fail-closed Windows Terminal sidebar (`--pane`):**
    - Reuses the `SetConsoleTitleW` marker + UI Automation `(HWND, tab_index)` handshake to split only the owning tab (`wt.exe -w 0 focus-tab -t <idx> ; split-pane -V -s 0.42 ... ; move-focus left`), keeping focus on the left conversation pane and restoring any other active foreground window.
    - Once open, subsequent answers append to `~/.ai-management/direct-answers/<tab-key>.jsonl` and refresh inside the live pane within `0.25 s` with zero focus changes or extra splits.
    - Runs purely on the main screen buffer with **zero** VT mouse-tracking (`?1000h`..`?1006h`) and **zero** altscreen (`?1049h`) escape sequences so native Windows Terminal mouse drag-selection and wheel scrollback always work.
@@ -23,9 +26,10 @@ Automatically mirrors a session's final answer to any **direct user prompt** int
 
 - `p` / `Left`: previous direct Q&A entry
 - `n` / `Right`: next direct Q&A entry
+- `f`: toggle Abstract view vs Full untruncated view (pass `--full` to start in full view)
 - `g` / `Home` and `G` / `End`: jump to first / latest entry
-- `a`: toggle single-entry view vs full history view
-- `c`: copy current answer to Windows clipboard (`clip.exe`)
+- `a`: toggle single-entry view vs history view
+- `c`: copy current **full** answer to Windows clipboard (`clip.exe`)
 - `m`: mute auto-opening for this tab and close the pane (re-enable anytime with `showreply --unmute`)
 - `q` / `Esc` / `Ctrl+C`: close the pane (will re-open automatically on the next direct user Q&A)
 
