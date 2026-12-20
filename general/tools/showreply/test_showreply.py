@@ -221,7 +221,28 @@ class ShowReplyTests(unittest.TestCase):
         self.assertLess(len(abs_txt), 900)
         self.assertNotIn("file:///", abs_txt)
         self.assertNotIn("|---|", abs_txt)
+        self.assertNotIn("…", abs_txt)
+        self.assertNotIn("...", abs_txt)
+        self.assertEqual(abs_txt.count("("), abs_txt.count(")"))
+        self.assertTrue(abs_txt.endswith((".", "!", "?")))
         self.assertIn("Paper Topics", abs_txt)
+
+        # Nested metadata parens + long run-on bullet + short ratio (6/6 OK) preservation (>420 chars -> summarized)
+        nested_ans = (
+            "Picked **`e11-delphi`** as the lead candidate (independent Gemini Carbon (High) review from /tmp/run, "
+            "which checked every file; see log) for immediate submission.\n\n"
+            "- **Verification (`6/6 OK`):** All unit tests (6/6 OK) and seat checks passed after editing, "
+            "covering every branch cleanly while leaving upstream repositories untouched across four parallel runs "
+            "and confirming full parity across every target binary and skill installation path.\n"
+            "- **Next step:** Run the isolated smoke check across all four configured targets and archive "
+            "the resulting digests cleanly before tagging.\n"
+        )
+        nested_abs, _, _ = sr.build_answer_abstract(nested_ans)
+        self.assertNotIn("…", nested_abs)
+        self.assertNotIn("...", nested_abs)
+        self.assertNotIn("Gemini Carbon", nested_abs)
+        self.assertIn("(6/6 OK)", nested_abs)
+        self.assertEqual(nested_abs.count("("), nested_abs.count(")"))
 
         # Pure code-block answer -> compact code preview
         code_only = "```python\nline1()\nline2()\nline3()\nline4()\n```"
@@ -237,12 +258,16 @@ class ShowReplyTests(unittest.TestCase):
             "brand": "agy",
             "session": "test-moc",
             "kind": "direct",
-            "question": "Please summarize everything across all folders and tell me the key blockers and inventory counts?",
+            "question": "Please summarize everything across all folders and tell me the key blockers and inventory counts? Also mention any extra steps needed for verification.",
             "answer": long_ans,
         }
+        q_abs = sr.build_question_abstract(ent["question"])
+        self.assertNotIn("…", q_abs)
+        self.assertNotIn("...", q_abs)
         abs_screen = sr.render_entries_ansi([ent], idx=0, cols=48, show_all=False, show_full=False)
         self.assertIn("ABS]", abs_screen)
         self.assertIn("press [f] for full", abs_screen)
+        self.assertNotIn("…", abs_screen)
         full_screen = sr.render_entries_ansi([ent], idx=0, cols=80, show_all=False, show_full=True)
         self.assertIn("FULL]", full_screen)
         self.assertIn("file:///mnt/d/paper-topics/SWEEP_REPORT.md", full_screen)

@@ -1174,7 +1174,10 @@ def _strip_markdown_noise(text):
         if uri.startswith("file:///"):
             tail = uri.rsplit("/", 1)[-1].split("#", 1)[0]
             return tail or "file"
-        return uri if len(uri) <= 45 else uri[:42] + "…"
+        if len(uri) <= 45:
+            return uri
+        hm = re.match(r"https?://([^/?#\s]+)", uri)
+        return hm.group(1) if hm else uri
 
     out_lines = []
     for raw in str(text or "").splitlines():
@@ -1186,50 +1189,129 @@ def _strip_markdown_noise(text):
 
 
 def _clean_abstract_inline(s):
-    """Strip inline **bold** and `code` markdown markers without mangling path globs like /**."""
-    s = re.sub(r"(?<!/)\*\*(\S[^*\n]*?\S|\S)\*\*", r"\1", s)
+    """Strip inline `code` and **bold** markers cleanly, preserving path globs like /**."""
     s = re.sub(r"`([^`]+)`", r"\1", s)
+    for _ in range(2):
+        s = re.sub(r"(?<!/)\*\*(\S[^*\n]*?\S|\S)\*\*", r"\1", s)
     return s
 
 
-def _truncate_sentence(text, max_chars):
-    """Condense text onto one line and cut cleanly at sentence or word boundary."""
-    s = re.sub(r"\s+", " ", _clean_abstract_inline(str(text or ""))).strip()
-    if not s or len(s) <= max_chars:
-        return s
-    min_pos = int(max_chars * 0.45)
-    best_end = -1
-    for m in re.finditer(r"(?:(?<!\.\.)[.!?](?=\s|$)|[。；])", s[:max_chars]):
-        end_idx = m.end()
-        if end_idx >= min_pos:
-            prefix = s[:m.start()]
-            if re.search(r"(?:\b\d+|\be\.g|\bi\.e|\bvs|\bDr|\bMr)$", prefix, re.I):
+def _strip_long_parens(s):
+    """Drop verbose/metadata balanced (...) spans while keeping short ones like (6/6 OK)."""
+    meta_re = re.compile(
+        r"(?:file://|https?://|pts/\d|pid=|step:|0x|[0-9a-f]{8}-[0-9a-f]{4}|;|"
+        r"(?!\d+/\d+(?:\s|$|\W))[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)"
+    )
+    out = []
+    i = 0
+    n = len(s)
+    while i < n:
+        if s[i] == "(":
+            depth = 1
+            j = i + 1
+            while j < n and depth > 0:
+                if s[j] == "(":
+                    depth += 1
+                elif s[j] == ")":
+                    depth -= 1
+                j += 1
+            if depth == 0:
+                inner = s[i + 1 : j - 1]
+                if len(inner) > 18 or meta_re.search(inner):
+                    i = j
+                    continue
+                out.append(s[i:j])
+                i = j
                 continue
-            best_end = end_idx
-    if best_end > 0:
-        return s[:best_end].strip()
-    cut = s[: max(10, max_chars - 1)]
-    sp = cut.rfind(" ")
-    if sp >= min_pos:
-        cut = cut[:sp]
-    cut = cut.rstrip(" ,;:-(\\`*.")
-    return cut + "…"
+        out.append(s[i])
+        i += 1
+    res = "".join(out)
+    res = re.sub(r"\s+([,.;:!?])", r"\1", res)
+    res = re.sub(r"\s{2,}", " ", res)
+    return res.strip()
 
 
-def build_question_abstract(question, max_chars=95):
-    """Return a clean, single-line question abstract up to max_chars."""
+def _balance_tail(s):
+    """Remove any unclosed '(' or trailing split quote left by a sentence/clause cut."""
+    stack = []
+    for i, ch in enumerate(s):
+        if ch == "(":
+            stack.append(i)
+        elif ch == ")" and stack:
+            stack.pop()
+    if stack:
+        s = re.sub(r"(?:\s*(?:->|=>))+$", "", s[:stack[0]].rstrip(" ,;:-")).rstrip(" ,;:-")
+    if s.count('"') % 2 == 1:
+        pos = s.rfind('"')
+        if len(s) - pos <= 35:
+            s = re.sub(r"(?:\s*(?:->|=>))+$", "", s[:pos].rstrip(" ,;:-")).rstrip(" ,;:-")
+        else:
+            s = s[:pos] + s[pos + 1:]
+    return re.sub(r"(?:\s*(?:->|=>))+$", "", re.sub(r"\s{2,}", " ", s).strip()).rstrip(" ,;:-")
+
+
+def _condense_complete_sentence(text, soft_max=160, hard_max=220):
+    """Condense text into 1-2 complete sentences or a full clause with zero ellipsis truncation."""
+    s = re.sub(r"\s+", " ", _clean_abstract_inline(str(text or ""))).strip()
+    if not s:
+        return ""
+    s = _strip_long_parens(s)
+    if not s:
+        return ""
+
+    ends = []
+    for m in re.finditer(r"(?:(?<!\.\.)[.!?](?=\s+[A-Z0-9\"'`\[]|\s*$)|[。！？])", s):
+        prefix = s[:m.start()]
+        if re.search(r"(?:\b\d+|\be\.g|\bi\.e|\bvs|\bDr|\bMr|\bno|\bfig)$", prefix, re.I):
+            continue
+        ends.append(m.end())
+
+    if ends:
+        chosen = ends[0]
+        if chosen < 70 and len(ends) > 1 and ends[1] <= soft_max:
+            chosen = ends[1]
+        if chosen <= hard_max:
+            cand = _balance_tail(s[:chosen].strip())
+            if cand and not cand.endswith((".", "!", "?", "。", "！", "？")):
+                cand += "."
+            return cand
+
+    if len(s) <= hard_max:
+        cand = _balance_tail(s)
+        return cand
+
+    # Cut cleanly at a major clause boundary without emitting any ellipsis
+    for pat in (
+        r";\s+",
+        r"\s+—\s+",
+        r"\s+--\s+",
+        r",\s+(?:which|where|while|including|with|and|so|because|leaving|keeping)\b",
+    ):
+        matches = [m.start() for m in re.finditer(pat, s[:hard_max], re.I) if m.start() >= 60]
+        if matches:
+            cut = _balance_tail(s[:matches[-1]].rstrip(" ,;:-"))
+            return cut if cut.endswith((".", "!", "?", "。", "！", "？")) else cut + "."
+
+    commas = [m.start() for m in re.finditer(r",\s+", s[:hard_max]) if m.start() >= 60]
+    if commas:
+        cut = _balance_tail(s[:commas[-1]].rstrip(" ,;:-"))
+        return cut if cut.endswith((".", "!", "?", "。", "！", "？")) else cut + "."
+
+    sp = s[:hard_max].rfind(" ")
+    cut = _balance_tail((s[:sp] if sp >= 60 else s[:hard_max]).rstrip(" ,;:-"))
+    return cut if cut.endswith((".", "!", "?", "。", "！", "？")) else cut + "."
+
+
+def build_question_abstract(question, max_chars=200):
+    """Return a clean question abstract as complete text without ellipsis truncation."""
     cleaned = _clean_abstract_inline(_strip_markdown_noise(question))
     s = re.sub(r"\s+", " ", cleaned).strip()
     if not s or len(s) <= max_chars:
         return s
-    cut = s[: max(10, max_chars - 1)]
-    sp = cut.rfind(" ")
-    if sp >= int(max_chars * 0.5):
-        cut = cut[:sp]
-    return cut.rstrip(" ,;:-.") + "…"
+    return _condense_complete_sentence(s, soft_max=140, hard_max=max_chars)
 
 
-def build_answer_abstract(answer, max_bullets=4, max_lead_chars=165, max_bullet_chars=95):
+def build_answer_abstract(answer, max_bullets=4, max_lead_chars=230, max_bullet_chars=175, max_total_chars=660):
     """Condense a verbose markdown reply into (abstract_text, is_abbreviated, orig_chars)."""
     raw = str(answer or "").strip()
     orig_chars = len(raw)
@@ -1312,7 +1394,7 @@ def build_answer_abstract(answer, max_bullets=4, max_lead_chars=165, max_bullet_
             lead_raw = sec["proses"][0]
             lead_loc = (si, 0)
             break
-    lead = _truncate_sentence(lead_raw, max_lead_chars) if lead_raw else ""
+    lead = _condense_complete_sentence(lead_raw, soft_max=170, hard_max=max_lead_chars) if lead_raw else ""
 
     def _norm_key(txt):
         return re.sub(r"\W+", "", txt.lower())[:48]
@@ -1328,8 +1410,25 @@ def build_answer_abstract(answer, max_bullets=4, max_lead_chars=165, max_bullet_
 
     bullets = []
     seen_keys = {lead_key} if lead_key else set()
+    total_chars = len(lead)
+
+    def _try_add_bullet(cand):
+        nonlocal total_chars
+        if not cand:
+            return False
+        nk = _norm_key(cand)
+        if nk in seen_keys:
+            return False
+        if len(bullets) >= 2 and total_chars + len(cand) > max_total_chars:
+            return "budget_full"
+        bullets.append(cand)
+        seen_keys.add(nk)
+        total_chars += len(cand) + 3
+        return True
+
+    budget_exhausted = False
     for si, sec in active_secs:
-        if len(bullets) >= max_bullets:
+        if len(bullets) >= max_bullets or budget_exhausted:
             break
         added_here = 0
         for item in sec["items"]:
@@ -1337,22 +1436,24 @@ def build_answer_abstract(answer, max_bullets=4, max_lead_chars=165, max_bullet_
                 break
             if _clean_abstract_inline(item).rstrip().endswith(":"):
                 continue
-            cand = _truncate_sentence(item, max_bullet_chars)
-            nk = _norm_key(cand)
-            if cand and nk not in seen_keys:
-                bullets.append(cand)
-                seen_keys.add(nk)
+            cand = _condense_complete_sentence(item, soft_max=125, hard_max=max_bullet_chars)
+            res = _try_add_bullet(cand)
+            if res == "budget_full":
+                budget_exhausted = True
+                break
+            if res:
                 added_here += 1
-        if added_here == 0:
+        if added_here == 0 and not budget_exhausted:
             for pi, para in enumerate(sec["proses"]):
                 if lead_loc == (si, pi):
                     continue
                 prefix = f"{sec['heading']}: " if sec["heading"] else ""
-                cand = _truncate_sentence(prefix + para, max_bullet_chars)
-                nk = _norm_key(cand)
-                if cand and nk not in seen_keys:
-                    bullets.append(cand)
-                    seen_keys.add(nk)
+                cand = _condense_complete_sentence(prefix + para, soft_max=125, hard_max=max_bullet_chars)
+                res = _try_add_bullet(cand)
+                if res == "budget_full":
+                    budget_exhausted = True
+                    break
+                if res:
                     added_here += 1
                     if len(bullets) >= max_bullets or added_here >= per_sec_cap:
                         break
@@ -1369,7 +1470,7 @@ def build_answer_abstract(answer, max_bullets=4, max_lead_chars=165, max_bullet_
     if not parts and code_preview:
         parts = ["```", *code_preview, "```"]
     if not parts:
-        fallback = _truncate_sentence(cleaned_text, max_lead_chars)
+        fallback = _condense_complete_sentence(cleaned_text, soft_max=170, hard_max=max_lead_chars)
         parts = [fallback] if fallback else [raw[:max_lead_chars]]
 
     abstract_text = "\n".join(parts).strip()
