@@ -507,8 +507,167 @@ def _resolve_agy_full_content(transcript_path, step_index, fallback_content):
     return fallback_content
 
 
-def extract_agy_turns(transcript_path, conv_id="", last_user_input="", limit=1, backfill=False):
-    """Return oldest-to-newest list of (id, question, answer, ts) for direct agy Q&A turns."""
+def _extract_bridge_sender(raw_inputs):
+    """Return unique [from <sender>] tag(s) from bridge inputs (excluding trivial wrapper)."""
+    senders = []
+    for raw in raw_inputs:
+        for m in re.finditer(r"^\s*\[from\s+([^\]\n]+)\]", str(raw or ""), re.M | re.I):
+            tag = m.group(1).strip()
+            if tag.lower() == "agy-auto-resume":
+                continue
+            if tag not in senders:
+                senders.append(tag)
+    if len(senders) > 1:
+        senders = [s for s in senders if not s.lower().startswith("user@")] or senders
+    return ", ".join(senders[:2])
+
+
+_GATE_FUTURE_RE = re.compile(
+    r"\b(?:"
+    r"i\s+will|we\s+will|"
+    r"will\s+(?:then\s+)?(?:ask|request|pin|present|prompt|seek)|"
+    r"standing\s+by\s+to|"
+    r"ready\s+to\s+(?:pin|ask)|"
+    r"as\s+soon\s+as|"
+    r"once\s+[^.!?\n]{1,70}\s+(?:returns?|finishes?|completes?|clears?|passes?)|"
+    r"upon\s+[^.!?\n]{1,40}\s+return"
+    r")\b",
+    re.I,
+)
+_GATE_NEGATED_RE = re.compile(
+    r"\b(?:no|zero|none)\s+(?:open\s+)?user\s+(?:gate|decision|approval)s?\b|"
+    r"\buser\s+(?:gate|decision|approval)s?\s*[:/—-]\s*(?:none|0|n/a|clear)\b|"
+    r"\bnot\s+asking\s+for\b|"
+    r"\bno\s+(?:approval|action|decision)\s+(?:needed|required)\b",
+    re.I,
+)
+_GATE_IMPERATIVE_RE = re.compile(
+    r"\b(?:"
+    r"please\s+(?:confirm|approve|reply|choose|decide|pick|select|tell\s+me|let\s+me\s+know|review\s+and\s+approve)|"
+    r"reply\s+(?:with\s+)?[\"']?yes[\"']?|"
+    r"say\s+[\"']?yes[\"']?(?:\s+to\b)?|"
+    r"type\s+[\"']?yes[\"']?(?:\s+to\b)?|"
+    r"confirm\s+(?:if|whether|to)\s+(?:upload|submit|push|delete|proceed|run|spend)|"
+    r"choose\s+(?:between\s+)?(?:option\s+[a-z1-9]|small|medium|large)|"
+    r"pick\s+(?:option\s+[a-z1-9]|one)"
+    r")\b",
+    re.I,
+)
+_GATE_PRESENT_ASK_RE = re.compile(
+    r"\b(?:needs?|requires?|awaiting|waiting\s+(?:for|on)|requesting|asking\s+for)\s+your\s+"
+    r"(?:explicit\s+)?(?:yes|approval|permission|decision|confirmation|choice|go-ahead|sign-off|input|word)\b",
+    re.I,
+)
+_GATE_HEADING_RE = re.compile(
+    r"(?:^|\s)(?:#{1,4}\s+)?(?:actionable\s+open\s+)?"
+    r"(?:user\s+gate|user\s+decision|decision\s+needed|approval\s+needed|"
+    r"approval\s+required|confirmation\s+needed|action\s+needed)\b(?:\s*[:—-]|$)",
+    re.I,
+)
+_GATE_QUESTION_KW_RE = re.compile(
+    r"\b(?:"
+    r"approve|approval|permission|confirm|upload|submit|push|delete|remove|spend|budget|pay|"
+    r"option\s+[ab12]|prefer|choose|decide|"
+    r"which\s+(?:scale|option|one|approach|route|path)|"
+    r"small\s*(?:/|,)\s*medium\s*(?:/|,?\s*or)\s*large|"
+    r"do\s+you\s+(?:approve|want|prefer)|would\s+you\s+like|"
+    r"shall\s+(?:i|we)\s+(?:upload|submit|push|delete|proceed)|"
+    r"proceed\s+with|go\s+ahead\s+with"
+    r")\b",
+    re.I,
+)
+
+
+def _classify_gate_label(text):
+    t = text.lower()
+    if re.search(r"\b(?:upload|submit|submission|attach|kaggle|zindi)\b", t):
+        return "User Gate: Upload / Submit Approval"
+    if re.search(r"\b(?:git\s+push|push\s+(?:to|origin|main|branch|commit)|pushing)\b", t):
+        return "User Gate: Git Push Approval"
+    if re.search(r"\b(?:delet\w*|erase\w*|wip(?:e|es|ed|ing)|purg\w*|rm\s+-)", t):
+        return "User Gate: Deletion Approval"
+    if re.search(r"\b(?:budget|spend|billing|paid|payment|credit|upgrade|gpu\s+hours|cost)\b", t):
+        return "User Gate: Budget / Paid Approval"
+    if re.search(r"\b(?:email|tweet|post|comment|outbound|under\s+(?:the\s+|your\s+)?name)\b", t):
+        return "User Gate: Outbound Text Approval"
+    if re.search(r"\b(?:protected|unblind|blinded)\b", t):
+        return "User Gate: Protected Data Approval"
+    if re.search(r"\b(?:option\s+[a-z1-9]|small|medium|large|choose|decide|decision|prefer|which\s+scale)\b", t):
+        return "User Decision Needed"
+    return "User Gate / Decision Needed"
+
+
+def detect_user_gate_prompt(answer):
+    """Return (is_gate, label, ask_sentence) if an agent reply actively asks the user for a gate/decision."""
+    raw = str(answer or "").strip()
+    if not raw:
+        return False, "", ""
+
+    # Strip fenced code blocks and non-ask quote/table/IDLE-REASON lines
+    no_code = re.sub(r"```[\s\S]*?```", "\n", raw)
+    kept_lines = []
+    for ln in no_code.splitlines():
+        s = ln.strip()
+        if not s or s.startswith(">") or (s.startswith("|") and "|" in s[1:]):
+            continue
+        if re.match(r"^(?:[-*+]\s+)?IDLE-REASON\b", s, re.I):
+            continue
+        cleaned = _strip_long_parens(_clean_abstract_inline(_strip_markdown_noise(s)))
+        if cleaned:
+            kept_lines.append((bool(re.match(r"^#{1,4}\s+", s)), cleaned))
+
+    if not kept_lines:
+        return False, "", ""
+
+    non_heading_asks = []
+    heading_asks = []
+    for idx, (is_heading, ln_txt) in enumerate(kept_lines):
+        # Split line into sentences
+        parts = [p.strip() for p in re.split(r"(?<=[.!?。！？])\s+", ln_txt) if p.strip()]
+        if not parts:
+            parts = [ln_txt]
+        for sent in parts:
+            if _GATE_NEGATED_RE.search(sent) or _GATE_FUTURE_RE.search(sent):
+                continue
+            matched = False
+            score = 0
+            if _GATE_IMPERATIVE_RE.search(sent):
+                matched = True
+                score = 3
+            elif _GATE_PRESENT_ASK_RE.search(sent):
+                matched = True
+                score = 3
+            elif sent.endswith("?") and _GATE_QUESTION_KW_RE.search(sent):
+                matched = True
+                score = 2
+            elif _GATE_HEADING_RE.search(sent):
+                # Skip a heading immediately followed by "None" / "0" / "No open"
+                nxt = kept_lines[idx + 1][1] if idx + 1 < len(kept_lines) else ""
+                if not re.match(r"^(?:none|0|n/a|clear|no\s+open)\b", nxt, re.I):
+                    matched = True
+                    score = 1
+            if matched:
+                if is_heading or score == 1:
+                    heading_asks.append((score, sent))
+                else:
+                    non_heading_asks.append((score, sent))
+
+    if not non_heading_asks and not heading_asks:
+        return False, "", ""
+
+    if non_heading_asks:
+        non_heading_asks.sort(key=lambda x: x[0], reverse=True)
+        ask_sentence = non_heading_asks[0][1]
+    else:
+        ask_sentence = re.sub(r"^#{1,4}\s+", "", heading_asks[0][1]).strip()
+
+    all_ask_text = " ".join(s for _, s in (non_heading_asks or heading_asks))
+    label = _classify_gate_label(all_ask_text)
+    return True, label, ask_sentence
+
+
+def extract_agy_turns(transcript_path, conv_id="", last_user_input="", limit=1, backfill=False, include_kind=False):
+    """Return oldest-to-newest list of direct/user-gate agy Q&A turns."""
     rows = _read_agy_rows_for_turn(transcript_path) if (not backfill and limit == 1) else _tail_jsonl_rows(transcript_path, max_bytes=MAX_TAIL_WINDOW)
     if not rows:
         return []
@@ -528,30 +687,45 @@ def extract_agy_turns(transcript_path, conv_id="", last_user_input="", limit=1, 
         end_idx = final_indices[k]
         prev_idx = final_indices[k - 1] if k > 0 else -1
         span_inputs = []
+        raw_inputs = []
         for idx in range(prev_idx + 1, end_idx):
             r = rows[idx]
             if r.get("type") == "CHECKPOINT":
                 span_inputs = []
+                raw_inputs = []
             elif r.get("type") == "USER_INPUT":
-                dq = extract_direct_user_text(r.get("content"))
+                raw_c = r.get("content")
+                raw_inputs.append(raw_c)
+                dq = extract_direct_user_text(raw_c)
                 if dq:
                     span_inputs.append(dq)
         if not span_inputs and k == len(final_indices) - 1 and last_user_input:
+            raw_inputs.append(last_user_input)
             dq = extract_direct_user_text(last_user_input)
             if dq:
                 span_inputs.append(dq)
-        if not span_inputs:
-            continue
+
         resp = rows[end_idx]
         answer = resp["content"].strip()
         if "content" in (resp.get("truncated_fields") or []):
             answer = _resolve_agy_full_content(transcript_path, resp.get("step_index"), answer)
-        question = "\n\n".join(span_inputs)
+
+        if span_inputs:
+            kind = "direct"
+            question = "\n\n".join(span_inputs)
+        else:
+            is_gate, gate_label, _ = detect_user_gate_prompt(answer)
+            if not is_gate:
+                continue
+            kind = "gate"
+            sender = _extract_bridge_sender(raw_inputs)
+            question = f"{gate_label} (after {sender})" if sender else gate_label
+
         si = resp.get("step_index")
         cid = conv_id or os.path.basename(os.path.dirname(os.path.dirname(os.path.dirname(transcript_path))))
         dedup_id = f"agy:{cid}:step:{si}" if si is not None else "agy:" + hashlib.sha256((question + "\0" + answer).encode()).hexdigest()[:16]
         ts = str(resp.get("created_at") or resp.get("timestamp") or "")
-        turns.append((dedup_id, question, answer, ts))
+        turns.append((dedup_id, question, answer, ts, kind) if include_kind else (dedup_id, question, answer, ts))
         if len(turns) >= max(1, limit):
             break
     turns.reverse()
@@ -582,8 +756,8 @@ def _claude_assistant_text(row):
     return content.strip() if isinstance(content, str) else ""
 
 
-def extract_claude_turns(transcript_path, session_id="", last_user_input="", limit=1, backfill=False):
-    """Return oldest-to-newest list of (id, question, answer, ts) for direct Claude Code turns."""
+def extract_claude_turns(transcript_path, session_id="", last_user_input="", limit=1, backfill=False, include_kind=False):
+    """Return oldest-to-newest list of direct/user-gate Claude Code turns."""
     rows = _tail_jsonl_rows(transcript_path, max_bytes=TAIL_WINDOW if (not backfill and limit == 1) else MAX_TAIL_WINDOW)
     if not rows:
         return []
@@ -596,24 +770,38 @@ def extract_claude_turns(transcript_path, session_id="", last_user_input="", lim
         end_idx = final_indices[k]
         prev_idx = final_indices[k - 1] if k > 0 else -1
         span_inputs = []
+        raw_inputs = []
         for idx in range(prev_idx + 1, end_idx):
-            dq = extract_direct_user_text(_claude_user_text(rows[idx]))
+            raw_c = _claude_user_text(rows[idx])
+            if raw_c:
+                raw_inputs.append(raw_c)
+            dq = extract_direct_user_text(raw_c)
             if dq:
                 span_inputs.append(dq)
         if not span_inputs and k == len(final_indices) - 1 and last_user_input:
+            raw_inputs.append(last_user_input)
             dq = extract_direct_user_text(last_user_input)
             if dq:
                 span_inputs.append(dq)
-        if not span_inputs:
-            continue
+
         resp = rows[end_idx]
         answer = _claude_assistant_text(resp)
-        question = "\n\n".join(span_inputs)
+        if span_inputs:
+            kind = "direct"
+            question = "\n\n".join(span_inputs)
+        else:
+            is_gate, gate_label, _ = detect_user_gate_prompt(answer)
+            if not is_gate:
+                continue
+            kind = "gate"
+            sender = _extract_bridge_sender(raw_inputs)
+            question = f"{gate_label} (after {sender})" if sender else gate_label
+
         uuid_key = resp.get("uuid") or (resp.get("message") or {}).get("id")
         sid = session_id or os.path.splitext(os.path.basename(transcript_path))[0]
         dedup_id = f"claude:{sid}:{uuid_key}" if uuid_key else "claude:" + hashlib.sha256((question + "\0" + answer).encode()).hexdigest()[:16]
         ts = str(resp.get("timestamp") or "")
-        turns.append((dedup_id, question, answer, ts))
+        turns.append((dedup_id, question, answer, ts, kind) if include_kind else (dedup_id, question, answer, ts))
         if len(turns) >= max(1, limit):
             break
     turns.reverse()
@@ -637,8 +825,8 @@ def _codex_msg_text(row, want_role):
     return "\n".join(parts).strip()
 
 
-def extract_codex_turns(rollout_path, thread_id="", last_user_input="", limit=1, backfill=False):
-    """Return oldest-to-newest list of (id, question, answer, ts) for direct Codex turns."""
+def extract_codex_turns(rollout_path, thread_id="", last_user_input="", limit=1, backfill=False, include_kind=False):
+    """Return oldest-to-newest list of direct/user-gate Codex turns."""
     rows = _tail_jsonl_rows(rollout_path, max_bytes=TAIL_WINDOW if (not backfill and limit == 1) else MAX_TAIL_WINDOW)
     if not rows:
         return []
@@ -651,25 +839,39 @@ def extract_codex_turns(rollout_path, thread_id="", last_user_input="", limit=1,
         end_idx = final_indices[k]
         prev_idx = final_indices[k - 1] if k > 0 else -1
         span_inputs = []
+        raw_inputs = []
         for idx in range(prev_idx + 1, end_idx):
-            dq = extract_direct_user_text(_codex_msg_text(rows[idx], "user"))
+            raw_c = _codex_msg_text(rows[idx], "user")
+            if raw_c:
+                raw_inputs.append(raw_c)
+            dq = extract_direct_user_text(raw_c)
             if dq:
                 span_inputs.append(dq)
         if not span_inputs and k == len(final_indices) - 1 and last_user_input:
+            raw_inputs.append(last_user_input)
             dq = extract_direct_user_text(last_user_input)
             if dq:
                 span_inputs.append(dq)
-        if not span_inputs:
-            continue
+
         resp = rows[end_idx]
         answer = _codex_msg_text(resp, "assistant")
-        question = "\n\n".join(span_inputs)
+        if span_inputs:
+            kind = "direct"
+            question = "\n\n".join(span_inputs)
+        else:
+            is_gate, gate_label, _ = detect_user_gate_prompt(answer)
+            if not is_gate:
+                continue
+            kind = "gate"
+            sender = _extract_bridge_sender(raw_inputs)
+            question = f"{gate_label} (after {sender})" if sender else gate_label
+
         p = resp.get("payload") or {}
         mid = p.get("id") or resp.get("ordinal") or resp.get("timestamp")
         tid = thread_id or os.path.basename(rollout_path)
         dedup_id = f"codex:{tid}:{mid}" if mid is not None else "codex:" + hashlib.sha256((question + "\0" + answer).encode()).hexdigest()[:16]
         ts = str(resp.get("timestamp") or "")
-        turns.append((dedup_id, question, answer, ts))
+        turns.append((dedup_id, question, answer, ts, kind) if include_kind else (dedup_id, question, answer, ts))
         if len(turns) >= max(1, limit):
             break
     turns.reverse()
@@ -1063,15 +1265,15 @@ def on_stop(brand, pid, session_name="", data=None, transcript_path="", rollout_
     if brand == "agy":
         tp = transcript_path or str(data.get("transcriptPath") or "")
         cid = conv_id or str(data.get("conversationId") or "")
-        turns = extract_agy_turns(tp, conv_id=cid, last_user_input=last_inp, limit=1)
+        turns = extract_agy_turns(tp, conv_id=cid, last_user_input=last_inp, limit=1, include_kind=True)
     elif brand == "claude":
         tp = transcript_path or str(data.get("transcript_path") or "")
         sid = conv_id or str(data.get("session_id") or "")
-        turns = extract_claude_turns(tp, session_id=sid, last_user_input=last_inp, limit=1)
+        turns = extract_claude_turns(tp, session_id=sid, last_user_input=last_inp, limit=1, include_kind=True)
     elif brand == "codex":
         rp = rollout_path or str(data.get("transcript_path") or "")
         tid = conv_id or str(data.get("session_id") or os.environ.get("CODEX_THREAD_ID") or "")
-        turns = extract_codex_turns(rp, thread_id=tid, last_user_input=last_inp, limit=1)
+        turns = extract_codex_turns(rp, thread_id=tid, last_user_input=last_inp, limit=1, include_kind=True)
     else:
         return None
     if not turns:
@@ -1082,11 +1284,11 @@ def on_stop(brand, pid, session_name="", data=None, transcript_path="", rollout_
             "ts": ts_val or datetime.datetime.now().astimezone().isoformat(timespec="seconds"),
             "brand": brand,
             "session": session_name or f"{brand}:{pid}",
-            "kind": "direct",
+            "kind": kind_val,
             "question": q,
             "answer": a,
         }
-        for tid_val, q, a, ts_val in turns
+        for tid_val, q, a, ts_val, kind_val in turns
     ]
     return record_and_ensure(entries, brand=brand, pid=pid, session_name=session_name, conv_id=conv_id)
 
@@ -1386,7 +1588,7 @@ def build_question_abstract(question, max_chars=200):
     return _condense_complete_sentence(s, soft_max=140, hard_max=max_chars)
 
 
-def build_answer_abstract(answer, max_bullets=4, max_lead_chars=230, max_bullet_chars=175, max_total_chars=660):
+def build_answer_abstract(answer, max_bullets=4, max_lead_chars=230, max_bullet_chars=175, max_total_chars=660, must_include=""):
     """Condense a verbose markdown reply into (abstract_text, is_abbreviated, orig_chars)."""
     raw = str(answer or "").strip()
     orig_chars = len(raw)
@@ -1536,6 +1738,14 @@ def build_answer_abstract(answer, max_bullets=4, max_lead_chars=230, max_bullet_
                     break
 
     parts = []
+    if must_include:
+        must_cand = _condense_complete_sentence(must_include, soft_max=135, hard_max=185)
+        must_nk = _norm_key(must_cand) if must_cand else ""
+        if must_cand and must_nk != lead_key and not any(must_nk[:32] == _norm_key(b)[:32] for b in bullets):
+            if bullets:
+                bullets = [must_cand] + bullets[: max(0, max_bullets - 1)]
+            else:
+                bullets = [must_cand]
     if lead:
         parts.append(lead)
     if bullets:
@@ -1564,6 +1774,7 @@ _HDR_BG = "\033[1;38;2;241;245;249;48;2;30;41;59m"
 _Q_BADGE = "\033[1;38;2;0;0;0;48;2;245;158;11m"
 _A_BADGE = "\033[1;38;2;0;0;0;48;2;34;197;94m"
 _P_BADGE = "\033[1;38;2;255;255;255;48;2;37;99;235m"
+_G_BADGE = "\033[1;38;2;255;255;255;48;2;220;38;38m"
 _DIM = "\033[38;2;148;163;184m"
 _BOLD = "\033[1;38;2;248;250;252m"
 _CODE = "\033[38;2;125;211;252m"
@@ -1681,12 +1892,12 @@ def render_entries_ansi(entries, idx, cols, show_all=False, show_full=False, sta
     for k, ent in enumerate(to_show):
         kind = ent.get("kind") or "direct"
         e_ts = _fmt_ts(ent.get("ts") or "")
-        badge = _P_BADGE if kind == "pin" else _Q_BADGE
+        badge = _P_BADGE if kind == "pin" else (_G_BADGE if kind == "gate" else _Q_BADGE)
         raw_q = str(ent.get("question") or "").strip()
         raw_a = str(ent.get("answer") or "")
 
         if show_full:
-            q_label = " PINNED " if kind == "pin" else " QUESTION "
+            q_label = " PINNED " if kind == "pin" else (" USER GATE " if kind == "gate" else " QUESTION ")
             hdr_suffix = f"#{entries.index(ent) + 1} {e_ts}".strip() if show_all else e_ts
             out.append(f"  {badge}{q_label}{_RESET} {_DIM}{hdr_suffix}{_RESET}".rstrip())
             for ln in (textwrap.wrap(raw_q, width=max(24, cols - 4)) or [""]):
@@ -1695,14 +1906,15 @@ def render_entries_ansi(entries, idx, cols, show_all=False, show_full=False, sta
             out.append(f"  {_A_BADGE} FULL ANSWER {_RESET}")
             out.extend(_wrap_markdown_lines(raw_a, cols - 2, show_urls=True))
         else:
-            q_label = " PINNED " if kind == "pin" else " Q: "
+            q_label = " PINNED " if kind == "pin" else (" USER GATE " if kind == "gate" else " Q: ")
             hdr_suffix = f"#{entries.index(ent) + 1} {e_ts}".strip() if show_all else e_ts
             out.append(f"  {badge}{q_label}{_RESET} {_DIM}{hdr_suffix}{_RESET}".rstrip())
-            q_abs = raw_q if kind == "pin" else build_question_abstract(raw_q)
+            q_abs = raw_q if kind in ("pin", "gate") else build_question_abstract(raw_q)
             for ln in (textwrap.wrap(q_abs, width=max(24, cols - 4)) or [""]):
                 out.append(f"  {_BOLD}{ln}{_RESET}")
             out.append("")
-            abs_txt, is_abbr, orig_chars = build_answer_abstract(raw_a)
+            must_inc = detect_user_gate_prompt(raw_a)[2] if kind == "gate" else ""
+            abs_txt, is_abbr, orig_chars = build_answer_abstract(raw_a, must_include=must_inc)
             a_label = " ABSTRACT " if is_abbr else " ANSWER "
             out.append(f"  {_A_BADGE}{a_label}{_RESET}")
             out.extend(_wrap_markdown_lines(abs_txt, cols - 2, show_urls=False))
@@ -1965,20 +2177,20 @@ def main(argv=None):
         })
     elif tp and os.path.isfile(tp) and args.backfill > 0:
         if brand == "agy":
-            turns = extract_agy_turns(tp, conv_id=conv_id, limit=args.backfill, backfill=True)
+            turns = extract_agy_turns(tp, conv_id=conv_id, limit=args.backfill, backfill=True, include_kind=True)
         elif brand == "claude":
-            turns = extract_claude_turns(tp, session_id=conv_id, limit=args.backfill, backfill=True)
+            turns = extract_claude_turns(tp, session_id=conv_id, limit=args.backfill, backfill=True, include_kind=True)
         elif brand == "codex":
-            turns = extract_codex_turns(tp, thread_id=conv_id, limit=args.backfill, backfill=True)
+            turns = extract_codex_turns(tp, thread_id=conv_id, limit=args.backfill, backfill=True, include_kind=True)
         else:
             turns = []
-        for tid_val, q, a, ts_val in turns:
+        for tid_val, q, a, ts_val, kind_val in turns:
             entries.append({
                 "id": tid_val,
                 "ts": ts_val or datetime.datetime.now().astimezone().isoformat(timespec="seconds"),
                 "brand": brand,
                 "session": title or f"{brand}:{sess_pid}",
-                "kind": "direct",
+                "kind": kind_val,
                 "question": q,
                 "answer": a,
             })

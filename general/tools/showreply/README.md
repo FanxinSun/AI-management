@@ -4,10 +4,10 @@ Automatically mirrors a session's final answer to any **direct user prompt** int
 
 ## How It Works
 
-1. **Direct-vs-bridge isolation (`extract_direct_user_text`):**
-   - Strips `<USER_REQUEST>`, `<ADDITIONAL_METADATA>`, `<SYSTEM_MESSAGE>`, `<CONTEXT_SUMMARY>`, `<environment_context>`, and harness prefixes (`# AGENTS.md instructions for `, `Stop hook feedback:`, `Caveat:`, `[Request interrupted`).
+1. **Direct-vs-bridge isolation & User-Gate detection (`extract_direct_user_text`, `detect_user_gate_prompt`):**
+   - Strips `<USER_REQUEST>`, `<ADDITIONAL_METADATA>`, `<SYSTEM_MESSAGE>`, `<CONTEXT_SUMMARY>`, `<environment_context>`, and harness prefixes (`# AGENTS.md instructions`, `Stop hook feedback:`, `Caveat:`, `[Request interrupted`).
    - Drops `[from <sender>]` bridge lines (`send_to_tty`, `agy-auto-resume`), `[DOWNLOAD ...]` / `[PIPELINE ...]` lines, and bare no-text slash commands (`/model`, `/rename ...`, etc.).
-   - If no direct user text remains in the turn (pure bridge/inter-agent traffic), the turn is ignored so the sidebar stays clean.
+   - If no direct user text remains in the turn (pure bridge/inter-agent traffic), the turn is ignored unless the agent reply actively asks the user for a **User Gate, approval, or decision** (upload/submit, push, deletion, budget, outbound text, choice/scale decision), in which case it is highlighted with a `USER GATE` badge and its ask sentence is surfaced in the abstract. Routine status/future-deferred mentions remain ignored.
 2. **Untruncated transcript extraction:**
    - **agy:** Reads `transcript.jsonl` and automatically looks up sibling `transcript_full.jsonl` when `truncated_fields` contains `"content"`. Collects queued direct user prompts across the turn span.
    - **Claude Code & Codex:** Reads the session JSONL / rollout JSONL (skipping tool-only intermediate blocks and Codex `commentary` phase messages).

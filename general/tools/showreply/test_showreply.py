@@ -386,6 +386,129 @@ class ShowReplyTests(unittest.TestCase):
                 cres = sr._detect_caller_session(target_pid=6161)
             self.assertEqual(cres, ("claude", 6161, "e1 Committee", csid, cp))
 
+    def test_user_gate_detection_and_bridge_capture(self):
+        # True positives across gate categories
+        tp_cases = [
+            (
+                "`AU74B` passed `558/558` checksums and Phase A inspection cleanly.\n\n"
+                "Please reply `yes` to upload `sub_final.csv` to Zindi (`SHA-256: abc123`).",
+                "User Gate: Upload / Submit Approval",
+            ),
+            (
+                "All local commits are verified. Waiting for your explicit approval to push `main` to `origin/main`.",
+                "User Gate: Git Push Approval",
+            ),
+            (
+                "Disk cleanup staging is ready. Do you approve deleting the 12 old scratch checkpoints?",
+                "User Gate: Deletion Approval",
+            ),
+            (
+                "Colab T4 quota exhausted. Reply `yes` if you approve upgrading to paid compute credits.",
+                "User Gate: Budget / Paid Approval",
+            ),
+            (
+                "Project start check (E40): should this project start from `small`, `medium`, or `large`?",
+                "User Decision Needed",
+            ),
+            (
+                "**Decision needed:** choose **Option A** (keep 5 folds) or **Option B** (switch to 10 folds).",
+                "User Decision Needed",
+            ),
+        ]
+        for txt, expected_label in tp_cases:
+            ok, label, ask = sr.detect_user_gate_prompt(txt)
+            self.assertTrue(ok, f"expected gate true positive for: {txt}")
+            self.assertEqual(label, expected_label)
+            self.assertTrue(bool(ask))
+
+        # False positives MUST stay ignored on bridge-only status turns
+        fp_cases = [
+            "Noted AU67 pass.",
+            "As soon as AU74B returns in under a minute, I will ask for your yes to upload the CSV.",
+            "Standing by to pin your upload confirmation prompt immediately upon AU74B return.",
+            "IDLE-REASON [ai-safety-executor]: awaiting user gate for Submission #2",
+            "> Open User Decisions / Gates: None (external uploads remain frozen).",
+            "AU74B verified 11/11 pins (awaiting user gate for Submission #2), while EX2-17 continues running.",
+            "## User Decision Needed\n\nNone — all gates are clear.",
+        ]
+        for txt in fp_cases:
+            ok, label, _ = sr.detect_user_gate_prompt(txt)
+            self.assertFalse(ok, f"expected gate false positive guard for: {txt} (got {label})")
+
+        with tempfile.TemporaryDirectory() as td:
+            # 1) agy bridge turn with truncated transcript + transcript_full gate ask -> captured as kind="gate"
+            log_dir = os.path.join(td, "agy-c", ".system_generated", "logs")
+            os.makedirs(log_dir)
+            compact_p = os.path.join(log_dir, "transcript.jsonl")
+            full_p = os.path.join(log_dir, "transcript_full.jsonl")
+            crows = [
+                {"step_index": 1, "type": "USER_INPUT", "content": "[from ai-safety-audit] [AU74B] Complete: PASS"},
+                {"step_index": 2, "type": "PLANNER_RESPONSE", "content": "AU74B completed Phase A.", "truncated_fields": ["content"], "created_at": "2026-12-21T02:05:00Z"},
+            ]
+            frows = [
+                crows[0],
+                {
+                    "step_index": 2,
+                    "type": "PLANNER_RESPONSE",
+                    "content": (
+                        "AU74B passed all checks (558/558 SHA-256 verified, Phase A clean).\n\n"
+                        "- **Cold seal:** All 14 members matched.\n"
+                        "- **Score:** 0.833675 Dual-CV verified.\n\n"
+                        "Please reply `yes` to upload `sub_optionb.csv` to Zindi (`SHA-256: deadbeef`)."
+                    ),
+                    "created_at": "2026-12-21T02:05:00Z",
+                },
+            ]
+            with open(compact_p, "w", encoding="utf-8") as f:
+                for r in crows:
+                    f.write(json.dumps(r) + "\n")
+            with open(full_p, "w", encoding="utf-8") as f:
+                for r in frows:
+                    f.write(json.dumps(r) + "\n")
+
+            aturns = sr.extract_agy_turns(compact_p, conv_id="agy-c", limit=1, include_kind=True)
+            self.assertEqual(len(aturns), 1)
+            self.assertEqual(aturns[0][4], "gate")
+            self.assertEqual(aturns[0][1], "User Gate: Upload / Submit Approval (after ai-safety-audit)")
+
+            # Render gate abstract -> USER GATE badge + surfaced ask sentence + zero ellipsis + zero mouse escapes
+            ent = {
+                "id": aturns[0][0],
+                "ts": aturns[0][3],
+                "brand": "agy",
+                "session": "ai safety MoC-T",
+                "kind": "gate",
+                "question": aturns[0][1],
+                "answer": aturns[0][2],
+            }
+            screen = sr.render_entries_ansi([ent], idx=0, cols=51, show_all=False, show_full=False)
+            plain_screen = sr._ANSI_RE.sub("", screen)
+            self.assertIn("USER GATE", plain_screen)
+            self.assertIn("reply yes to upload", plain_screen)
+            self.assertNotIn("…", plain_screen)
+            for forbidden in ("?1000h", "?1002h", "?1003h", "?1005h", "?1006h", "?1015h", "?1016h", "?1049h"):
+                self.assertNotIn(forbidden, screen)
+
+            # 2) Claude Code bridge-triggered gate turn
+            cpath = os.path.join(td, "cl-gate.jsonl")
+            with open(cpath, "w", encoding="utf-8") as f:
+                f.write(json.dumps({"type": "user", "message": {"role": "user", "content": "[from worker-1] done"}}) + "\n")
+                f.write(json.dumps({"type": "assistant", "uuid": "cg1", "timestamp": "2026-12-21T02:06:00Z", "message": {"role": "assistant", "content": [{"type": "text", "text": "Worker 1 finished. Please approve pushing `main` to `origin/main`."}]}}) + "\n")
+            cturns = sr.extract_claude_turns(cpath, session_id="cl-gate", limit=1, include_kind=True)
+            self.assertEqual(len(cturns), 1)
+            self.assertEqual(cturns[0][4], "gate")
+            self.assertEqual(cturns[0][1], "User Gate: Git Push Approval (after worker-1)")
+
+            # 3) Codex bridge-triggered gate turn
+            rpath = os.path.join(td, "cd-gate.jsonl")
+            with open(rpath, "w", encoding="utf-8") as f:
+                f.write(json.dumps({"type": "response_item", "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "[from audit-1] PASS"}]}}) + "\n")
+                f.write(json.dumps({"type": "response_item", "ordinal": 99, "timestamp": "2026-12-21T02:07:00Z", "payload": {"type": "message", "role": "assistant", "phase": "final_answer", "content": [{"type": "output_text", "text": "Audit passed. Should we proceed with Option A or Option B?"}]}}) + "\n")
+            rturns = sr.extract_codex_turns(rpath, thread_id="th-g", limit=1, include_kind=True)
+            self.assertEqual(len(rturns), 1)
+            self.assertEqual(rturns[0][4], "gate")
+            self.assertEqual(rturns[0][1], "User Decision Needed (after audit-1)")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

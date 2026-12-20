@@ -7,7 +7,7 @@ description: Open, backfill, or pin answers to direct user questions in a persis
 
 Use `~/.local/bin/showreply` when you want to view, backfill, mute, unmute, or explicitly pin a direct user question/decision note in the persistent side pane beside a session's Windows Terminal tab.
 
-Routine answers to direct user prompts in `agy`, Claude Code, and Codex are already pushed automatically on `Stop` via `seat_lock.py` (`notify_showreply`). By default, the sidebar uses the `22pt` `"Direct Answers"` Windows Terminal profile (`SHOWREPLY_FONT_SIZE` in `install-showreply.sh`) and displays a concise lead + key-bullets abstract (`[f]` toggles Full view; `[c]` copies the full answer).
+Routine answers to direct user prompts — plus bridge-triggered turns where an agent asks for a **User Gate, approval, or decision** — in `agy`, Claude Code, and Codex are pushed automatically on `Stop` via `seat_lock.py` (`notify_showreply`). By default, the sidebar uses the `22pt` `"Direct Answers"` Windows Terminal profile (`SHOWREPLY_FONT_SIZE` in `install-showreply.sh`) and displays a concise complete-sentence abstract (`[f]` toggles Full view; `[c]` copies the full answer).
 
 ## Commands
 
