@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """codex_auto_resume.py - Token-free, low-CPU quota auto-resume and transient-error self-recovery watcher for Codex and agy sessions.
 
-Codex (Linux/WSL only, it reads /proc): monitors active OpenAI Codex CLI sessions. When a session halts
+Codex (macOS and Linux/WSL): monitors active OpenAI Codex CLI sessions. When a session halts
 due to hitting the 5-hour quota limit (or weekly limit), this tool parses the exact reset timestamp,
 waits until quota resets, and automatically injects a resume instruction via send_to_tty.sh.
 
@@ -27,6 +27,8 @@ from __future__ import annotations
 import argparse
 import datetime
 import glob
+import functools
+import importlib.util
 import json
 import os
 import re
@@ -171,8 +173,42 @@ def get_registered_bridge_sessions() -> dict:
     return reg
 
 
+@functools.lru_cache(maxsize=1)
+def _seat_engine():
+    # Same engine as the bridge, including managed-daemon writer ownership.
+    path = Path(__file__).resolve().parent.parent / "seat-lock/seat_lock.py"
+    if not path.is_file():
+        path = (Path.home() / ".local/bin/seat-lock").resolve()
+    spec = importlib.util.spec_from_file_location("resume_seat_lock", path)
+    if not spec or not spec.loader:
+        raise ImportError(str(path))
+    engine = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(engine)
+    return engine
+
+
+def _mac_codex_processes(engine):
+    snapshot = {}
+    rows = []
+    for pid, kind in engine.all_agents():
+        if kind != "codex":
+            continue
+        tty = engine.proc_tty(pid)
+        if not tty:
+            continue
+        tid = engine.codex_thread(pid, snapshot)
+        rows.append(dict(pid=pid, tty=tty, cwd="", name="", cmdline=[], cmd_str="", bound_thread=tid))
+    return rows
+
+
 def find_codex_processes() -> list:
-    """Finds running Codex TUI processes from /proc."""
+    """Find interactive clients, never backend app servers."""
+    if sys.platform == "darwin":
+        try:
+            return _mac_codex_processes(_seat_engine())
+        except (OSError, ImportError, subprocess.SubprocessError) as e:
+            log_event(f"Codex process discovery failed: {e}")
+            return []
     procs = []
     reg_sessions = get_registered_bridge_sessions()
 
@@ -233,6 +269,17 @@ def _parse_iso_ts(ts_str) -> int:
 def parse_reset_time_from_text(text: str, anchor_ts: int | float | None = None, now_dt: datetime.datetime | None = None) -> int:
     """Extracts a 'try again at HH:MM AM/PM' or '0% left · resets at HH:MM' timestamp as epoch seconds."""
     if not text:
+        return 0
+    # A weekly limit includes a calendar date, sometimes split across TUI lines.
+    text = " ".join(text.split())
+    dated = re.search(r"try again at ([A-Za-z]+) (\d{1,2})(?:st|nd|rd|th)?,? (\d{4}) (\d{1,2}:\d{2})\s*([AP]M)", text, re.I)
+    if dated:
+        stamp = " ".join(dated.groups())
+        for fmt in ("%b %d %Y %I:%M %p", "%B %d %Y %I:%M %p"):
+            try:
+                return int(datetime.datetime.strptime(stamp, fmt).timestamp())
+            except ValueError:
+                pass
         return 0
     m = re.search(
         r"(?:try again at|0%\s+left\s+·\s+resets\s+at)\s+([0-9]{1,2}:[0-9]{2}(?:\s*[AP]M)?)",
@@ -317,7 +364,7 @@ def get_thread_info_for_proc(proc: dict) -> dict:
 
     # 1. Check if thread ID is in command line: codex resume <id>
     resume_match = re.search(r"resume\s+([0-9a-fA-F-]{36})", cmd_str)
-    thread_id = resume_match.group(1) if resume_match else ""
+    thread_id = proc.get("bound_thread", resume_match.group(1) if resume_match else "")
 
     # 2. Query state_5.sqlite
     if db_path.exists() and sqlite3 is not None:
@@ -328,7 +375,7 @@ def get_thread_info_for_proc(proc: dict) -> dict:
             if thread_id:
                 cur.execute("SELECT id, rollout_path, title, cwd FROM threads WHERE id=?", (thread_id,))
                 row = cur.fetchone()
-            elif cwd:
+            elif cwd and "bound_thread" not in proc:
                 # Match by CWD, order by updated_at descending
                 cur.execute("SELECT id, rollout_path, title, cwd FROM threads WHERE cwd=? ORDER BY updated_at DESC LIMIT 1", (cwd,))
                 row = cur.fetchone()
@@ -337,6 +384,7 @@ def get_thread_info_for_proc(proc: dict) -> dict:
                 res["thread_id"] = row[0]
                 res["rollout_path"] = row[1]
                 res["title"] = row[2] or ""
+                res["cwd"] = row[3] or ""
             con.close()
         except Exception:
             pass
@@ -350,10 +398,18 @@ def get_thread_info_for_proc(proc: dict) -> dict:
         active_limit_error = None
         try:
             with open(rpath, "r", errors="ignore") as f:
+                if "bound_thread" in proc:
+                    # Large research transcripts must not be rescanned from byte 0.
+                    start = max(0, os.fstat(f.fileno()).st_size - 2 * 1024 * 1024)
+                    if start:
+                        f.seek(start)
+                        f.readline()
                 for line in f:
                     if not (
                         '"token_count"' in line
                         or '"task_started"' in line
+                        or '"turn_aborted"' in line
+                        or '"user_message"' in line
                         or '"task_complete"' in line
                         or '"error"' in line
                     ):
@@ -377,7 +433,7 @@ def get_thread_info_for_proc(proc: dict) -> dict:
                                 latest_codex_tc = p
                                 if rl.get("rate_limit_reached_type") is None:
                                     latest_reached_type = None
-                    elif pt == "task_started":
+                    elif pt in ("task_started", "turn_aborted", "user_message"):
                         active_limit_error = None
                     elif pt in ("task_complete", "error"):
                         err = p.get("error") if pt == "task_complete" else p
@@ -402,6 +458,9 @@ def get_thread_info_for_proc(proc: dict) -> dict:
             sec = rl.get("secondary") or {}
             if isinstance(pri, dict):
                 res["primary_used_percent"] = float(pri.get("used_percent") or 0.0)
+                if pri.get("window_minutes") == 10080:
+                    sec = pri
+                    res["primary_used_percent"] = 0.0
                 res["resets_at"] = int(pri.get("resets_at") or 0)
             if isinstance(sec, dict):
                 res["secondary_used_percent"] = float(sec.get("used_percent") or 0.0)
@@ -451,7 +510,7 @@ def inspect_screen_for_limits(target: str, now_dt: datetime.datetime | None = No
             or re.search(r"(?m)^\s*•\s+\S", after_banner)
             or re.search(r"(?m)^\s*[›>]\s+(?!Ask\s+Codex\s+to\s+do\s+anything\b)\S+", after_banner)
         )
-        has_try_again = bool(re.search(r"try\s+again\s+at\s+([0-9]{1,2}:[0-9]{2}(?:\s*[AP]M)?)", after_banner, re.IGNORECASE))
+        has_try_again = bool(parse_reset_time_from_text(after_banner, now_dt=now_dt))
         if not post_turn_activity and has_try_again:
             has_limit_banner = True
             tail_for_time = after_banner
@@ -478,7 +537,7 @@ def get_session_records() -> list:
         rec = {
             "pid": p["pid"],
             "tty": p["tty"],
-            "cwd": p["cwd"],
+            "cwd": info.get("cwd") or p["cwd"],
             "name": p["name"],
             "target": target_name,
             "thread_id": info["thread_id"],
@@ -498,11 +557,31 @@ def get_session_records() -> list:
         if active_err and active_err.get("resets_at"):
             rec["resets_at"] = active_err["resets_at"]
 
+        if "bound_thread" in p:
+            # Only a failed final turn authorizes a retry. A percentage, an old
+            # banner or another tab in this directory is insufficient.
+            rec["mac_bound"] = True
+            if not rec["thread_id"]:
+                rec["status"] = "UNBOUND"
+            elif active_err:
+                reset = active_err.get("resets_at") or 0
+                rec["rate_limited"] = True
+                rec["resets_at"] = reset
+                rec["seconds_remaining"] = max(0, int(reset - now))
+                rec["status"] = ("RESET_UNKNOWN" if not reset else
+                                 "RATE_LIMITED" if reset + RESET_SETTLE > now else
+                                 "STALE" if now - reset > 86400 else "READY_TO_RESUME")
+            else:
+                rec["status"] = "OK"
+                rec["resets_at"] = 0
+            records.append(rec)
+            continue
+
         # Validate resets_at:
         # - For active rollout limit error (final turn failed on quota), allow up to 24h past reset so delayed/post-reboot recovery still works.
         # - Otherwise (rollout token_count only), discard historical timestamps > 5m in the past.
         max_past_age = 24 * 3600 if active_err else 300
-        if rec["resets_at"] and (now - max_past_age <= rec["resets_at"] <= now + 6 * 3600):
+        if rec["resets_at"] and (now - max_past_age <= rec["resets_at"] <= now + 8 * 86400):
             rem = rec["resets_at"] - now
             rec["seconds_remaining"] = max(0, int(rem))
         elif rec["resets_at"] and rec["resets_at"] < now - max_past_age:
@@ -1659,8 +1738,8 @@ def cmd_status(recover_transient: bool = True):
 def resume_session(target: str, pid: int, reason: str = "quota reset") -> bool:
     send_cmd = find_send_to_tty()
     msg = (
-        "[from codex-auto-resume] Your 5-hour usage limit has reset. "
-        "Resume execution from where you stopped under the active handover. "
+        "[from codex-auto-resume] Retry after a quota interruption. "
+        "Check for superseding orders and existing jobs first. Resume only outstanding authorized work. "
         "Check for any half-made edits in the files you were writing when interrupted, "
         "fix or report them, and proceed with the remaining tasks."
     )
@@ -1672,6 +1751,38 @@ def resume_session(target: str, pid: int, reason: str = "quota reset") -> bool:
     except Exception as e:
         log_event(f"Failed to resume {target}: {e}")
         return False
+
+
+def _live_codex_limits():
+    """Read only quota counters from the existing local daemon, never auth data."""
+    path = Path(__file__).resolve().parents[2] / "codex/custom-build/session-helpers/live_rpc.py"
+    if not path.is_file():
+        path = Path.home() / ".local/lib/codex-session-helpers/live_rpc.py"
+    try:
+        spec = importlib.util.spec_from_file_location("resume_rpc", path)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        rpc = mod.LiveRPC(home=CODEX_HOME)
+        try:
+            result = rpc.call("account/rateLimits/read", {})
+            return (result.get("rateLimitsByLimitId") or {}).get("codex") or {}
+        finally:
+            rpc.close()
+    except Exception:
+        return {}  # daemon unavailable: retain the original scheduled retry
+
+
+def _new_week_available(limits, old_reset):
+    """A different, later weekly window with capacity can supersede an old dated halt."""
+    windows = [limits.get(k) for k in ("primary", "secondary") if limits.get(k)]
+    if limits.get("rateLimitReachedType") or not windows:
+        return False
+    if not all(isinstance(w, dict) and isinstance(w.get("usedPercent"), (float, int))
+               and 0 <= w["usedPercent"] < 100 for w in windows):
+        return False
+    return any(w.get("windowDurationMins") == 10080
+               and isinstance(w.get("resetsAt"), (int, float))
+               and w["resetsAt"] > old_reset + 600 for w in windows)
 
 
 def cmd_check(recover_transient: bool = True) -> int:
@@ -1705,6 +1816,7 @@ def cmd_check(recover_transient: bool = True) -> int:
     if state_changed:
         save_state(state)
 
+    live_limits = None
     for r in records:
         t_key = f"{r['target']}:{r['pid']}"
         tid = r.get("thread_id") or ""
@@ -1718,7 +1830,18 @@ def cmd_check(recover_transient: bool = True) -> int:
                 (s_data.get("resumed_for_reset") == resets_at)
                 or (bool(th_key) and th_data.get("resumed_for_reset") == resets_at)
             )
-            if resets_at and now < (resets_at + 15):
+            # An early attempt can still hit the old limit. Preserve the
+            # scheduled retry and suppress repeat early sends across restarts.
+            tried_early = th_data.get("early_for_reset") == resets_at
+            early = False
+            err = r.get("active_limit_error") or {}
+            if (r.get("mac_bound") and not already_resumed and not tried_early and resets_at > now
+                    and err.get("error_ts") and resets_at - err["error_ts"] > 6 * 3600
+                    and now - err["error_ts"] > 60):
+                if live_limits is None:
+                    live_limits = _live_codex_limits()
+                early = _new_week_available(live_limits, resets_at)
+            if not early and resets_at and now < (resets_at + 15):
                 # Active rate limit waiting (covers both pre-reset and 15s post-reset settle buffer)
                 if not already_resumed:
                     any_waiting = True
@@ -1728,6 +1851,8 @@ def cmd_check(recover_transient: bool = True) -> int:
                             "target": r["target"],
                             "pid": r["pid"],
                         }
+                        if tried_early:
+                            entry["early_for_reset"] = resets_at
                         if tid:
                             entry["thread_id"] = tid
                         state[t_key] = entry
@@ -1736,14 +1861,21 @@ def cmd_check(recover_transient: bool = True) -> int:
                         save_state(state)
                         rem = max(0, int(resets_at - now))
                         log_event(f"Session {r['target']} (pid {r['pid']}) entered rate-limit. Resets in {format_countdown(rem)}")
-            elif resets_at and now >= (resets_at + 15):
+            elif early or (resets_at and now >= (resets_at + 15)):
                 was_waiting = (
                     (s_data.get("waiting_for_reset") == resets_at)
                     or (bool(th_key) and th_data.get("waiting_for_reset") == resets_at)
                 )
                 untracked_active_halt = bool(r.get("active_limit_error") or r.get("screen_limited")) and (now - resets_at <= 12 * 3600)
-                if not already_resumed and (was_waiting or untracked_active_halt):
-                    success = resume_session(r["target"], r["pid"], reason=f"quota reset at {datetime.datetime.fromtimestamp(resets_at)}")
+                if not already_resumed and (early or was_waiting or untracked_active_halt):
+                    if r.get("mac_bound"):
+                        if (not early and r["status"] != "READY_TO_RESUME") or _seat_engine().codex_thread(r["pid"]) != tid:
+                            continue
+                        current = get_thread_info_for_proc(dict(bound_thread=tid, cwd="", cmd_str=""))
+                        if current["active_limit_error"] != r["active_limit_error"]:
+                            continue
+                    reason = "new weekly quota available" if early else f"quota reset at {datetime.datetime.fromtimestamp(resets_at)}"
+                    success = resume_session(r["target"], r["pid"], reason=reason)
                     if success:
                         entry = {
                             "resumed_for_reset": resets_at,
@@ -1751,6 +1883,9 @@ def cmd_check(recover_transient: bool = True) -> int:
                             "target": r["target"],
                             "pid": r["pid"],
                         }
+                        if early:
+                            entry["early_for_reset"] = entry.pop("resumed_for_reset")
+                            entry["waiting_for_reset"] = resets_at
                         if tid:
                             entry["thread_id"] = tid
                         state[t_key] = entry
@@ -1765,7 +1900,8 @@ def cmd_check(recover_transient: bool = True) -> int:
             if t_key in state:
                 state.pop(t_key, None)
                 changed = True
-            if th_key and th_key in state:
+            # Keep only the early-attempt guard while the retry is in flight.
+            if th_key and th_key in state and (th_data.get("early_for_reset") or 0) <= now:
                 state.pop(th_key, None)
                 changed = True
             if changed:

@@ -2,6 +2,7 @@
 """Unit tests for codex_auto_resume.py."""
 
 import unittest
+from unittest.mock import Mock, patch
 from pathlib import Path
 import tempfile
 import json
@@ -21,6 +22,83 @@ car.fetch_agy_usage = lambda: None
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
 
 class TestCodexAutoResume(unittest.TestCase):
+    def test_dated_weekly_reset(self):
+        stamp = datetime.datetime(2026, 12, 22, 5, 25)
+        text = "You’ve hit your usage limit. Try again at Dec 22nd,\n2026 5:25 AM."
+        self.assertEqual(car.parse_reset_time_from_text(text), int(stamp.timestamp()))
+        self.assertEqual(car.parse_reset_time_from_text("Try again at Feb 31st, 2026 5:25 AM"), 0)
+
+    def test_mac_pid_binding(self):
+        engine = Mock()
+        engine.all_agents.return_value = [(1, "codex"), (2, "agy"), (3, "codex")]
+        engine.proc_tty.side_effect = ["ttys008", "ttys009"]
+        engine.codex_thread.side_effect = ["first", "second"]
+        rows = car._mac_codex_processes(engine)
+        self.assertEqual([(p["pid"], p["bound_thread"]) for p in rows], [(1, "first"), (3, "second")])
+
+    def test_mac_same_directory_and_stale_limit(self):
+        with tempfile.TemporaryDirectory() as temp, patch.object(car, "CODEX_HOME", Path(temp)):
+            base = Path(temp)
+            reset = int(datetime.datetime(2026, 12, 22, 5, 25).timestamp())
+            err = {"message": "You’ve hit your usage limit. Try again at Dec 22nd, 2026 5:25 AM."}
+            with car.sqlite3.connect(base / "state_5.sqlite") as db:
+                db.execute("CREATE TABLE threads(id, rollout_path, title, cwd, updated_at)")
+                for i, name in enumerate(["first", "second"]):
+                    path = base / name
+                    rows = [{"type": "task_complete", "error": err, "completed_at": reset-90000}]
+                    if i:
+                        rows.extend([{"type": "task_started"}, {"type": "turn_aborted"}])
+                    path.write_text("".join(json.dumps({"payload": row}) + "\n" for row in rows))
+                    db.execute("INSERT INTO threads VALUES (?,?,?,?,?)", (name, str(path), name, temp, i))
+            items = [dict(bound_thread=t, cmd_str="", cwd=temp, pid=i+1, tty="t", name="")
+                     for i, t in enumerate(["first", "second", ""])]
+            with patch.object(car, "find_codex_processes", return_value=items), patch.object(car.time, "time", return_value=reset-86000):
+                records = car.get_session_records()
+            self.assertEqual([r["status"] for r in records], ["RATE_LIMITED", "OK", "UNBOUND"])
+            self.assertEqual(records[0]["seconds_remaining"], 86000)
+
+    def test_new_week_requires_live_capacity(self):
+        weekly = dict(windowDurationMins=10080, resetsAt=50000, usedPercent=1)
+        self.assertTrue(car._new_week_available(dict(primary=weekly), 40000))
+        self.assertFalse(car._new_week_available(dict(primary=weekly), 50000))
+        self.assertFalse(car._new_week_available(dict(primary=weekly, secondary=dict(usedPercent=100)), 40000))
+        self.assertFalse(car._new_week_available({}, 40000))
+
+    @patch.object(car, "log_event", lambda *_: None)
+    def test_mac_new_window_resumes_once_only_for_matching_thread(self):
+        engine = Mock()
+        engine.codex_thread.return_value = "A"
+        err = dict(error_ts=100, resets_at=90000)
+        row = dict(mac_bound=True, target="codex:42", pid=42, thread_id="A", rate_limited=True,
+                   active_limit_error=err, resets_at=90000, status="RATE_LIMITED")
+        limits = dict(primary=dict(windowDurationMins=10080, resetsAt=250000, usedPercent=1))
+        with tempfile.TemporaryDirectory() as d, patch.object(car, "STATE_FILE", Path(d)/"state.json"), patch.object(
+                car, "get_session_records", return_value=[row]), patch.object(car, "_seat_engine", return_value=engine), patch.object(
+                car, "_live_codex_limits", return_value=limits), patch.object(car.time, "time", return_value=2000), patch.object(
+                car, "get_thread_info_for_proc", return_value=dict(active_limit_error=err)), patch.object(
+                car, "resume_session", return_value=True) as send:
+            engine.codex_thread.return_value = "B"
+            car.cmd_check()
+            send.assert_not_called()
+            engine.codex_thread.return_value = "A"
+            car.cmd_check()
+            car.cmd_check()
+            send.assert_called_once()
+            # The retry starts, then the same quota failure recurs. Another
+            # poll must wait until the original reset, even on a new PID.
+            row["rate_limited"] = False
+            car.cmd_check()
+            row.update(rate_limited=True, pid=43, target="codex:43")
+            car.cmd_check()
+            car.cmd_check()
+            send.assert_called_once()
+            row["status"] = "READY_TO_RESUME"
+            with patch.object(car.time, "time", return_value=90020):
+                car.cmd_check()
+                car.cmd_check()
+            self.assertEqual(send.call_count, 2)
+            self.assertEqual(send.call_args.args, ("codex:43", 43))
+
     def test_format_countdown(self):
         self.assertEqual(car.format_countdown(0), "00:00:00")
         self.assertEqual(car.format_countdown(-10), "00:00:00")
