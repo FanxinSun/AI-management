@@ -1,0 +1,228 @@
+#!/usr/bin/env python3
+"""Offline unit & integration tests for general/tools/showreply/showreply and seat_lock.py hook."""
+import importlib.machinery
+import importlib.util
+import json
+import os
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
+SHOWREPLY_PATH = os.path.join(REPO, "general", "tools", "showreply", "showreply")
+SEAT_LOCK_PATH = os.path.join(REPO, "general", "tools", "seat-lock", "seat_lock.py")
+
+
+def load_module(name, path):
+    loader = importlib.machinery.SourceFileLoader(name, path)
+    spec = importlib.util.spec_from_loader(name, loader)
+    mod = importlib.util.module_from_spec(spec)
+    loader.exec_module(mod)
+    return mod
+
+
+sr = load_module("showreply_mod", SHOWREPLY_PATH)
+sl = load_module("seat_lock_mod", SEAT_LOCK_PATH)
+
+
+class ShowReplyTests(unittest.TestCase):
+    def test_extract_direct_user_text_filtering(self):
+        # Pure direct question with AGY wrappers
+        raw_agy = (
+            "<USER_REQUEST>\nwhy retire it? compliance violation?\n</USER_REQUEST>\n"
+            "<ADDITIONAL_METADATA>\nThe current local time is: 2026-12-20T23:16:47+08:00.\n</ADDITIONAL_METADATA>"
+        )
+        self.assertEqual(sr.extract_direct_user_text(raw_agy), "why retire it? compliance violation?")
+
+        # Pure worker bridge message
+        self.assertEqual(sr.extract_direct_user_text("[from ai-safety-audit] [AU66] Complete: PASS"), "")
+        self.assertEqual(
+            sr.extract_direct_user_text(
+                "[from user@not a tty] [from agy-auto-resume] Your quota reset at 22:51."
+            ),
+            "",
+        )
+        self.assertEqual(sr.extract_direct_user_text("[DOWNLOAD set1] complete 10/10"), "")
+        self.assertEqual(sr.extract_direct_user_text("[PIPELINE chunk-02] verified"), "")
+
+        # System prefixes
+        self.assertEqual(sr.extract_direct_user_text("# AGENTS.md instructions for /tmp/foo\n..."), "")
+        self.assertEqual(sr.extract_direct_user_text("Stop hook feedback:\n[follow-through] keep going"), "")
+        self.assertEqual(sr.extract_direct_user_text("<environment_context>\n<cwd>/tmp</cwd>\n</environment_context>"), "")
+
+        # Bare slash commands vs command with text
+        self.assertEqual(sr.extract_direct_user_text("/model gemini-4-neon-high"), "")
+        self.assertEqual(sr.extract_direct_user_text("/rename ai safety MoC-T"), "")
+        self.assertEqual(sr.extract_direct_user_text("/goal improve local dual CV score"), "/goal improve local dual CV score")
+
+        # Mixed queued batch containing bridge line + direct question
+        mixed = (
+            "<USER_REQUEST>\n"
+            "[from ai-safety-executor] [EX1-32 status] progress 50%\n"
+            "[from ai-safety-gpu-runner] [RN2-08] ready\n"
+            "what is the user gate here?\n"
+            "</USER_REQUEST>"
+        )
+        self.assertEqual(sr.extract_direct_user_text(mixed), "what is the user gate here?")
+
+    def test_extract_agy_turns_truncation_and_interleaved_bridge(self):
+        with tempfile.TemporaryDirectory() as td:
+            log_dir = os.path.join(td, "conv-123", ".system_generated", "logs")
+            os.makedirs(log_dir)
+            compact_path = os.path.join(log_dir, "transcript.jsonl")
+            full_path = os.path.join(log_dir, "transcript_full.jsonl")
+
+            compact_rows = [
+                # Turn 1: bridge-only -> must be ignored
+                {"step_index": 1, "type": "USER_INPUT", "content": "[from ai-safety-audit] [AU50] Complete: PASS"},
+                {"step_index": 2, "type": "PLANNER_RESPONSE", "content": "Recorded AU50 pass."},
+                # Turn 2: direct user question + queued bridge before final truncated response
+                {"step_index": 3, "type": "USER_INPUT", "content": "<USER_REQUEST>\nso what again?\n</USER_REQUEST>"},
+                {"step_index": 4, "type": "PLANNER_RESPONSE", "tool_calls": [{"name": "run_command", "args": {}}]},
+                {"step_index": 5, "type": "GENERIC", "status": "DONE", "content": "ok"},
+                {"step_index": 6, "type": "USER_INPUT", "content": "[from ai-safety-runner] [RN13] running"},
+                {
+                    "step_index": 7,
+                    "type": "PLANNER_RESPONSE",
+                    "content": "Truncated prefix...",
+                    "truncated_fields": ["content"],
+                    "created_at": "2026-12-20T15:35:34Z",
+                },
+            ]
+            full_rows = list(compact_rows[:-1]) + [
+                {
+                    "step_index": 7,
+                    "type": "PLANNER_RESPONSE",
+                    "content": "Full untruncated explanation: **User gate** means explicit yes required.",
+                    "created_at": "2026-12-20T15:35:34Z",
+                }
+            ]
+            with open(compact_path, "w", encoding="utf-8") as f:
+                for r in compact_rows:
+                    f.write(json.dumps(r) + "\n")
+            with open(full_path, "w", encoding="utf-8") as f:
+                for r in full_rows:
+                    f.write(json.dumps(r) + "\n")
+
+            turns = sr.extract_agy_turns(compact_path, conv_id="conv-123", limit=5)
+            self.assertEqual(len(turns), 1)
+            tid, q, a, _ = turns[0]
+            self.assertEqual(tid, "agy:conv-123:step:7")
+            self.assertEqual(q, "so what again?")
+            self.assertIn("Full untruncated explanation:", a)
+
+    def test_extract_claude_and_codex_turns(self):
+        with tempfile.TemporaryDirectory() as td:
+            cpath = os.path.join(td, "sess.jsonl")
+            crows = [
+                {"type": "user", "message": {"role": "user", "content": "[from worker] done"}},
+                {"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "Ack worker."}]}},
+                {"type": "user", "message": {"role": "user", "content": "Which fold improved most?"}},
+                {"type": "assistant", "message": {"role": "assistant", "content": [{"type": "tool_use", "name": "Bash"}]}},
+                {"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "content": "Fold 3: +0.012"}]}},
+                {"type": "assistant", "uuid": "u-99", "timestamp": "2026-12-20T15:00:00Z", "message": {"role": "assistant", "content": [{"type": "text", "text": "Fold 3 improved by +0.012."}]}},
+            ]
+            with open(cpath, "w", encoding="utf-8") as f:
+                for r in crows:
+                    f.write(json.dumps(r) + "\n")
+            cturns = sr.extract_claude_turns(cpath, session_id="sess", limit=5)
+            self.assertEqual(len(cturns), 1)
+            self.assertEqual(cturns[0][:3], ("claude:sess:u-99", "Which fold improved most?", "Fold 3 improved by +0.012."))
+
+            rpath = os.path.join(td, "rollout.jsonl")
+            rrows = [
+                {"type": "response_item", "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "<environment_context><cwd>/tmp</cwd></environment_context>"}]}},
+                {"type": "response_item", "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "Compare V4 vs V5."}]}},
+                {"type": "response_item", "payload": {"type": "message", "role": "assistant", "phase": "commentary", "content": [{"type": "output_text", "text": "Checking files..."}]}},
+                {"type": "response_item", "ordinal": 42, "timestamp": "2026-12-20T15:05:00Z", "payload": {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "V5 beats V4 by +0.008 CV."}]}},
+            ]
+            with open(rpath, "w", encoding="utf-8") as f:
+                for r in rrows:
+                    f.write(json.dumps(r) + "\n")
+            rturns = sr.extract_codex_turns(rpath, thread_id="th-1", limit=5)
+            self.assertEqual(len(rturns), 1)
+            self.assertEqual(rturns[0][:3], ("codex:th-1:42", "Compare V4 vs V5.", "V5 beats V4 by +0.008 CV."))
+
+    def test_record_dedup_mute_live_pane_and_ansi_safety(self):
+        with tempfile.TemporaryDirectory() as td:
+            entry = {
+                "id": "agy:c1:step:10",
+                "ts": "2026-12-20T23:30:00+08:00",
+                "brand": "agy",
+                "session": "test-moc",
+                "kind": "direct",
+                "question": "Opt A or B?",
+                "answer": "**No compliance issue.** Check `status.py` and [report](file:///tmp/r.md).",
+            }
+            # 1) Live pane already running -> zero PS / split calls, single append even on duplicate push
+            with mock.patch.object(sr, "find_tab_interop", return_value=("/run/WSL/1_interop", "sess-uuid-1")), \
+                 mock.patch.object(sr, "is_live_pane", return_value=True), \
+                 mock.patch.object(sr, "_run_ps_helper") as ps_mock:
+                res1 = sr.record_and_ensure([entry], brand="agy", pid=111, session_name="test-moc", state_dir=td)
+                res2 = sr.record_and_ensure([entry], brand="agy", pid=111, session_name="test-moc", state_dir=td)
+                self.assertEqual(res1["action"], "updated_live_pane")
+                self.assertEqual(res2["action"], "updated_live_pane")
+                ps_mock.assert_not_called()
+                with open(res1["log"], encoding="utf-8") as lf:
+                    lines = lf.read().splitlines()
+                self.assertEqual(len(lines), 1)
+
+            # 2) Muted tab -> appends to log, does not open pane unless force_open=True
+            mute_path = sr._tab_paths("wt_sess-uuid-1", state_dir=td)["mute"]
+            with open(mute_path, "w", encoding="utf-8") as f:
+                f.write("1\n")
+            entry2 = dict(entry, id="agy:c1:step:11", question="Muted q?")
+            with mock.patch.object(sr, "find_tab_interop", return_value=("/run/WSL/1_interop", "sess-uuid-1")), \
+                 mock.patch.object(sr, "is_live_pane", return_value=False), \
+                 mock.patch.object(sr, "_run_ps_helper") as ps_mock:
+                res3 = sr.record_and_ensure([entry2], brand="agy", pid=111, session_name="test-moc", state_dir=td)
+                self.assertEqual(res3["action"], "muted")
+                ps_mock.assert_not_called()
+                with open(res3["log"], encoding="utf-8") as lf:
+                    lines = lf.read().splitlines()
+                self.assertEqual(len(lines), 2)
+
+            # 3) Render check: must NEVER emit VT mouse tracking or altscreen sequences
+            ansi = sr.render_entries_ansi([entry, entry2], idx=1, cols=72, show_all=True)
+            for forbidden in ("?1000h", "?1002h", "?1003h", "?1005h", "?1006h", "?1015h", "?1016h", "?1049h"):
+                self.assertNotIn(forbidden, ansi)
+            self.assertIn("Opt A or B?", ansi)
+            self.assertIn("Muted q?", ansi)
+
+    def test_seat_lock_hook_agy_integration(self):
+        with tempfile.TemporaryDirectory() as td:
+            cid = "12345678-1234-1234-1234-123456789abc"
+            tp = os.path.join(td, "transcript.jsonl")
+            rows = [
+                {"step_index": 1, "type": "USER_INPUT", "content": "<USER_REQUEST>\nstatus?\n</USER_REQUEST>"},
+                {"step_index": 2, "type": "PLANNER_RESPONSE", "content": "3 jobs running, 0 failures.", "created_at": "2026-12-20T15:40:00Z"},
+            ]
+            with open(tp, "w", encoding="utf-8") as f:
+                for r in rows:
+                    f.write(json.dumps(r) + "\n")
+
+            me = sl.Named(4242, "agy", "ai safety MoC-T")
+            me.conv = cid
+            data = {"conversationId": cid, "transcriptPath": tp, "terminationReason": "NO_TOOL_CALL"}
+
+            with mock.patch.dict(os.environ, {"AI_MGMT_SHOWREPLY_DIR": td}, clear=False), \
+                 mock.patch.object(sl, "stop_reason", return_value=None), \
+                 mock.patch.object(sl, "agy_request_stop", return_value=None), \
+                 mock.patch.object(sl, "offer_reason", return_value=None), \
+                 mock.patch.object(sl, "phantom_timer_reason", return_value=None):
+                # hook_agy returns None (lets Stop finish) and records into showreply log
+                out = sl.hook_agy("stop", data, me=me)
+                self.assertIsNone(out)
+            log_file = os.path.join(td, "agy_4242.jsonl")
+            # Either wt_<session>.jsonl (when WT_SESSION is inherited) or agy_4242.jsonl was written
+            jsonl_files = [f for f in os.listdir(td) if f.endswith(".jsonl") and f != "transcript.jsonl"]
+            self.assertEqual(len(jsonl_files), 1)
+            with open(os.path.join(td, jsonl_files[0]), encoding="utf-8") as lf:
+                saved = json.loads(lf.read().splitlines()[0])
+            self.assertEqual(saved["question"], "status?")
+            self.assertEqual(saved["answer"], "3 jobs running, 0 failures.")
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

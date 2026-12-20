@@ -96,6 +96,8 @@ See the [team seat rule](general/rules/team-seat-locks/The_Team_Seat_Lock_Rule.m
   Pre-flight checker for handovers, sub-plans, review replies, and statistical scripts: catches placeholder `"contract is exact"` specs lacking CLI flags, retired paths, `(Recommended)` picker approval patterns, Addendum/header drift, `1 - cdf` float64 tail cancellation (any distribution), hardcoded `python3.<N>` site-packages paths, `.splitlines()`, and plan files outside the layout of the Project Planning Rule (`--plan-layout`). Since 2026-12-07 also the form of handovers and reports under [The User's Words Rule](general/rules/user-words/The_Users_Words_Rule.md) (`USER_WORDS_MISSING`, `BEYOND_WORDS_MISSING`, `USER_QUOTE_NOT_FOUND`, `USER_CLAIM_UNQUOTED`, `BEYOND_HANDOVER_MISSING`, `USER_WORDS_NONE`), and `--gate-message` for the bridge's handover gate. <!-- handover-lint: allow -->
 * **[Figure Side-Pane Viewer (`showfig`)](general/tools/showfig/README.md)**  
   Displays saved `.png`/`.jpg` figures in a Windows Terminal Sixel side pane (`--here`, `--inline`, `--sixel` fallbacks; `Pillow` + `NumPy`), installed via [`install-showfig.sh`](general/tools/showfig/install-showfig.sh) to `~/.local/bin/showfig` and all agent skill directories (Claude Code, Codex, `agy`, `~/.agents/skills`).
+* **[Direct-Answer Sidebar (`showreply`)](general/tools/showreply/README.md)**  
+  Automatically mirrors answers to direct human user prompts into a live-updating Windows Terminal right-hand side pane (filtering out `[from <sender>]` inter-agent bridge traffic, without VT mouse capture or focus stealing), wired into `seat_lock.py` `Stop` hooks and installed via [`install-showreply.sh`](general/tools/showreply/install-showreply.sh) to `~/.local/bin/showreply` and all agent skill directories.
 * **[Colab → Drive Remote Fetcher (`colab-drive-fetch`)](general/tools/colab-drive-fetch/README.md)**  
   Breaks multi-TB URL manifests into `<= 650 GiB` daily batches (`plan`) and executes resumable remote downloads inside a Colab CPU VM straight to `gdrive:` (`run` / `status`) with SHA-256 + `rclone lsjson` checks and rolling 24 h quota tracking, installed via [`install-colab-drive-fetch.sh`](general/tools/colab-drive-fetch/install-colab-drive-fetch.sh) to `~/.local/bin/colab-drive-fetch` and all agent skill directories.
 
@@ -260,7 +262,8 @@ If Buy Me a Coffee is not convenient, [Alipay](assets/alipay.jpg) is also availa
 │   │   ├── colab-drive-fetch/         # colab_drive_fetch.py, vm_worker.py, SKILL.md, README.md, installer, tests
 │   │   ├── handover-lint/             # check_spec.py, README.md
 │   │   ├── seat-lock/                 # seat_lock.py, seat-tiers.tsv, install-seat-lock.sh, verify_doc_claims.py
-│   │   └── showfig/                   # showfig, SKILL.md, README.md, install-showfig.sh
+│   │   ├── showfig/                   # showfig, SKILL.md, README.md, install-showfig.sh
+│   │   └── showreply/                 # showreply, SKILL.md, README.md, install-showreply.sh, test_showreply.py
 │   └── guides/
 │       ├── agent-control-macos/       # How_to_Control_Agent_Sessions_macOS.md
 │       ├── agent-control-wsl/         # How_to_Control_Agent_Sessions_WSL.md

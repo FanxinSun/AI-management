@@ -1,0 +1,1514 @@
+#!/usr/bin/env python3
+"""showreply - auto-updating Windows Terminal sidebar for answers to direct user questions.
+
+Keeps answers to direct human prompts visible and browsable in a side pane beside the
+tab without VT mouse-capture, altscreen, keyboard focus-steal, or [from <sender>]
+inter-agent bridge noise.
+
+Usage:
+  showreply [--backfill N] [--target-pid PID] [--size FRAC] [--focus]
+  showreply --pin TITLE MESSAGE [--target-pid PID] [--size FRAC] [--focus]
+  showreply --locate [--target-pid PID]
+  showreply --mute | --unmute | --close [--target-pid PID]
+  showreply --pane --log FILE --pid-file FILE [--ready-file FILE] [--mute-file FILE]
+"""
+import argparse
+import base64
+import datetime
+import fcntl
+import glob
+import hashlib
+import json
+import os
+import re
+import select
+import shutil
+import signal
+import sqlite3
+import struct
+import subprocess
+import sys
+import tempfile
+import termios
+import textwrap
+import time
+import tty
+import uuid
+
+DEFAULT_PANE_SIZE = os.environ.get("SHOWREPLY_PANE_SIZE", "0.42")
+STATE_DIR = os.path.expanduser(
+    os.environ.get("AI_MGMT_SHOWREPLY_DIR") or "~/.ai-management/direct-answers"
+)
+CODEX_HOME = os.path.expanduser(os.environ.get("CODEX_HOME") or "~/.codex")
+WSL_DISTRO = os.environ.get("WSL_DISTRO_NAME", "Ubuntu")
+WT = shutil.which("wt.exe") or "/mnt/c/Users/ROG/AppData/Local/Microsoft/WindowsApps/wt.exe"
+POWERSHELL = shutil.which("powershell.exe") or "/mnt/c/WINDOWS/System32/WindowsPowerShell/v1.0/powershell.exe"
+CLIP_EXE = shutil.which("clip.exe") or "/mnt/c/Windows/System32/clip.exe"
+SELF = os.path.realpath(__file__)
+
+TAIL_WINDOW = 512 * 1024
+MAX_TAIL_WINDOW = 4 * 1024 * 1024
+
+_WRAPPER_TAGS = (
+    "ADDITIONAL_METADATA",
+    "CONTEXT_SUMMARY",
+    "SYSTEM_MESSAGE",
+    "USER_SETTINGS_CHANGE",
+    "INSTRUCTIONS",
+    "environment_context",
+    "user_instructions",
+    "permissions instructions",
+    "skills_instructions",
+    "collaboration_mode",
+    "system-reminder",
+    "task-notification",
+    "local-command-caveat",
+    "local-command-stdout",
+)
+_STRIP_XML_RE = re.compile(
+    r"<(?P<tag>" + "|".join(re.escape(t) for t in _WRAPPER_TAGS) + r")(?:\s[^>]*)?>.*?</(?P=tag)>",
+    re.S | re.I,
+)
+_USER_REQ_RE = re.compile(r"<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>", re.S)
+_BRIDGE_LINE_RE = re.compile(r"^\s*\[from\s+[^\]\n]+\]", re.I)
+_PIPE_LINE_RE = re.compile(r"^\s*\[(?:DOWNLOAD|PIPELINE)\b[^\]\n]*\]")
+_SYSTEM_PREFIXES = (
+    "# AGENTS.md instructions for ",
+    "Stop hook feedback:",
+    "Caveat:",
+    "[Request interrupted",
+)
+_SLASH_ONLY_RE = re.compile(r"^\s*/([A-Za-z][\w:-]*)(?:\s+(.*))?$", re.S)
+_CONTROL_SLASH = frozenset({"rename", "model", "color", "effort", "clear", "compact", "exit", "quit", "usage", "status", "diff", "resume", "help", "credits"})
+_ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
+
+PS_HELPER = r'''
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+Add-Type -TypeDefinition @"
+using System;
+using System.Text;
+using System.Runtime.InteropServices;
+
+public static class WtReplyApi {
+  [DllImport("kernel32.dll")] public static extern bool FreeConsole();
+  [DllImport("kernel32.dll", SetLastError=true)] public static extern bool AttachConsole(uint pid);
+  [DllImport("kernel32.dll", CharSet=CharSet.Unicode)] public static extern uint GetConsoleTitleW(StringBuilder sb, uint n);
+  [DllImport("kernel32.dll", SetLastError=true, CharSet=CharSet.Unicode)] public static extern bool SetConsoleTitleW(string title);
+  [DllImport("kernel32.dll")] public static extern uint GetCurrentThreadId();
+  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, IntPtr lpdwProcessId);
+  [DllImport("user32.dll")] public static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);
+  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
+  [DllImport("user32.dll")] public static extern bool BringWindowToTop(IntPtr hWnd);
+  [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+  [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hWnd);
+  [DllImport("user32.dll")] public static extern void SwitchToThisWindow(IntPtr hWnd, bool fAltTab);
+  [DllImport("user32.dll")] public static extern bool AllowSetForegroundWindow(int dwProcessId);
+  [DllImport("user32.dll")] public static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
+
+  public static bool ForceForeground(IntPtr target) {
+    if (target == IntPtr.Zero) return false;
+    if (IsIconic(target)) ShowWindow(target, 9);
+    AllowSetForegroundWindow(-1);
+    IntPtr fg = GetForegroundWindow();
+    if (fg == target) return true;
+    uint curTid = GetCurrentThreadId();
+    uint fgTid = (fg != IntPtr.Zero) ? GetWindowThreadProcessId(fg, IntPtr.Zero) : 0;
+    uint tgtTid = GetWindowThreadProcessId(target, IntPtr.Zero);
+    bool a1 = false, a2 = false;
+    try {
+      if (fgTid != 0 && fgTid != curTid) a1 = AttachThreadInput(curTid, fgTid, true);
+      if (tgtTid != 0 && tgtTid != curTid) a2 = AttachThreadInput(curTid, tgtTid, true);
+      BringWindowToTop(target);
+      SetForegroundWindow(target);
+    } finally {
+      if (a2) AttachThreadInput(curTid, tgtTid, false);
+      if (a1) AttachThreadInput(curTid, fgTid, false);
+    }
+    if (GetForegroundWindow() == target) return true;
+    keybd_event(0x12, 0, 0, UIntPtr.Zero);
+    keybd_event(0x12, 0, 2, UIntPtr.Zero);
+    SwitchToThisWindow(target, true);
+    SetForegroundWindow(target);
+    return GetForegroundWindow() == target;
+  }
+}
+"@
+
+function Strip-Spinner([string]$s) {
+  if (-not $s) { return "" }
+  $t = $s -replace '[\u2800-\u28FF\u23F9\uFE0F\u2733]', ''
+  return $t.Trim()
+}
+
+function Quote-Arg([string]$a) {
+  if ($a -eq '') { return '""' }
+  if ($a -notmatch '[\s"]') { return $a }
+  $sb = New-Object System.Text.StringBuilder
+  [void]$sb.Append('"')
+  $bs = 0
+  foreach ($ch in $a.ToCharArray()) {
+    if ($ch -eq '\') {
+      $bs++
+    } elseif ($ch -eq '"') {
+      [void]$sb.Append(('\' * ($bs * 2 + 1)))
+      [void]$sb.Append('"')
+      $bs = 0
+    } else {
+      if ($bs -gt 0) { [void]$sb.Append(('\' * $bs)); $bs = 0 }
+      [void]$sb.Append($ch)
+    }
+  }
+  if ($bs -gt 0) { [void]$sb.Append(('\' * ($bs * 2))) }
+  [void]$sb.Append('"')
+  return $sb.ToString()
+}
+
+$action = $env:SHOWREPLY_PS_ACTION
+if ($action -eq "restore") {
+  $prevHwnd = [IntPtr]([int64]$env:SHOWREPLY_PREV_HWND)
+  if ($prevHwnd -ne [IntPtr]::Zero) {
+    [WtReplyApi]::ForceForeground($prevHwnd) | Out-Null
+  }
+  Write-Output '{"ok":true,"action":"restore"}'
+  exit 0
+}
+
+$curPid = $PID
+$wslPid = 0
+for ($depth = 0; $depth -lt 8 -and $curPid -gt 0; $depth++) {
+  $proc = Get-CimInstance Win32_Process -Filter ("ProcessId=" + $curPid)
+  if (-not $proc) { break }
+  if ($depth -gt 0 -and $proc.Name -match '^wsl(\.exe)?$') {
+    $wslPid = [uint32]$proc.ProcessId
+    break
+  }
+  $curPid = [int]$proc.ParentProcessId
+}
+if ($wslPid -eq 0) {
+  Write-Output '{"ok":false,"error":"no wsl.exe ancestor found for caller interop"}'
+  exit 1
+}
+
+[WtReplyApi]::FreeConsole() | Out-Null
+if (-not [WtReplyApi]::AttachConsole($wslPid)) {
+  Write-Output ('{"ok":false,"error":"AttachConsole(' + $wslPid + ') failed"}')
+  exit 1
+}
+
+$sb = New-Object System.Text.StringBuilder 1024
+[WtReplyApi]::GetConsoleTitleW($sb, 1024) | Out-Null
+$origTitle = $sb.ToString()
+
+$root = [System.Windows.Automation.AutomationElement]::RootElement
+$winCond = New-Object System.Windows.Automation.PropertyCondition(
+  [System.Windows.Automation.AutomationElement]::ClassNameProperty,
+  "CASCADIA_HOSTING_WINDOW_CLASS"
+)
+$tabCond = New-Object System.Windows.Automation.PropertyCondition(
+  [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+  [System.Windows.Automation.ControlType]::TabItem
+)
+
+$marker = "__SHOWREPLY_" + [Guid]::NewGuid().ToString("N").Substring(0, 10) + "__"
+$targetWin = $null
+$targetTab = $null
+$targetHwnd = [IntPtr]::Zero
+$targetTabIdx = -1
+$matchMethod = ""
+
+try {
+  for ($attempt = 0; $attempt -lt 4 -and -not $targetTab; $attempt++) {
+    [WtReplyApi]::SetConsoleTitleW($marker) | Out-Null
+    foreach ($delayMs in @(45, 75, 110)) {
+      Start-Sleep -Milliseconds $delayMs
+      $wins = $root.FindAll([System.Windows.Automation.TreeScope]::Children, $winCond)
+      foreach ($w in $wins) {
+        $tabs = $w.FindAll([System.Windows.Automation.TreeScope]::Descendants, $tabCond)
+        for ($ti = 0; $ti -lt $tabs.Count; $ti++) {
+          $t = $tabs.Item($ti)
+          if ($t.Current.Name -eq $marker) {
+            $targetWin = $w
+            $targetTab = $t
+            $targetHwnd = [IntPtr]([int64]$w.Current.NativeWindowHandle)
+            $targetTabIdx = $ti
+            $matchMethod = "title_marker"
+            break
+          }
+        }
+        if ($targetTab) { break }
+      }
+      if ($targetTab) { break }
+    }
+  }
+} finally {
+  [WtReplyApi]::SetConsoleTitleW($origTitle) | Out-Null
+}
+
+if (-not $targetTab -and $origTitle) {
+  $cleanOrig = Strip-Spinner $origTitle
+  $exactMatches = @()
+  $cleanMatches = @()
+  $wins = $root.FindAll([System.Windows.Automation.TreeScope]::Children, $winCond)
+  foreach ($w in $wins) {
+    $tabs = $w.FindAll([System.Windows.Automation.TreeScope]::Descendants, $tabCond)
+    for ($ti = 0; $ti -lt $tabs.Count; $ti++) {
+      $t = $tabs.Item($ti)
+      $tn = $t.Current.Name
+      if ($tn -eq $origTitle) {
+        $exactMatches += ,@($w, $t, $ti)
+      } elseif ($cleanOrig -and (Strip-Spinner $tn) -eq $cleanOrig) {
+        $cleanMatches += ,@($w, $t, $ti)
+      }
+    }
+  }
+  $chosen = $null
+  if ($exactMatches.Count -eq 1) {
+    $chosen = $exactMatches[0]
+    $matchMethod = "unique_exact_title"
+  } elseif ($exactMatches.Count -eq 0 -and $cleanMatches.Count -eq 1) {
+    $chosen = $cleanMatches[0]
+    $matchMethod = "unique_clean_title"
+  }
+  if ($chosen) {
+    $targetWin = $chosen[0]
+    $targetTab = $chosen[1]
+    $targetHwnd = [IntPtr]([int64]$targetWin.Current.NativeWindowHandle)
+    $targetTabIdx = [int]$chosen[2]
+  }
+}
+
+if (-not $targetTab) {
+  $errObj = @{
+    ok = $false
+    error = "could not uniquely locate caller Windows Terminal tab (refusing blind -w 0 split)"
+    orig_title = $origTitle
+    wsl_pid = $wslPid
+  }
+  Write-Output ($errObj | ConvertTo-Json -Compress)
+  exit 1
+}
+
+$wasSelected = $false
+try {
+  $wasSelected = [bool]$targetTab.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Current.IsSelected
+} catch {}
+
+if ($action -eq "locate") {
+  $res = @{
+    ok = $true
+    action = "locate"
+    hwnd = [int64]$targetHwnd
+    tab_index = $targetTabIdx
+    tab_title = $origTitle
+    was_selected = $wasSelected
+    match_method = $matchMethod
+    foreground_hwnd = [int64]([WtReplyApi]::GetForegroundWindow())
+  }
+  Write-Output ($res | ConvertTo-Json -Compress)
+  exit 0
+}
+
+$prevFg = [WtReplyApi]::GetForegroundWindow()
+try {
+  $targetTab.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+} catch {}
+
+$focused = $false
+for ($tryFg = 0; $tryFg -lt 6; $tryFg++) {
+  [WtReplyApi]::ForceForeground($targetHwnd) | Out-Null
+  try { $targetWin.SetFocus() } catch {}
+  Start-Sleep -Milliseconds 90
+  $selNow = $false
+  try {
+    $selNow = [bool]$targetTab.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Current.IsSelected
+  } catch {}
+  if ([WtReplyApi]::GetForegroundWindow() -eq $targetHwnd -and $selNow) {
+    $focused = $true
+    break
+  }
+  try {
+    $targetTab.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+  } catch {}
+}
+
+if (-not $focused) {
+  $errObj = @{
+    ok = $false
+    error = "fail-closed: target window/tab did not gain verified focus; refusing to call wt.exe -w 0"
+    target_hwnd = [int64]$targetHwnd
+    foreground_hwnd = [int64]([WtReplyApi]::GetForegroundWindow())
+    tab_index = $targetTabIdx
+    tab_title = $origTitle
+  }
+  Write-Output ($errObj | ConvertTo-Json -Compress)
+  exit 1
+}
+
+$payloadJson = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String($env:SHOWREPLY_PAYLOAD_B64))
+$payload = $payloadJson | ConvertFrom-Json
+
+$wtArgs = @(
+  "-w", "0",
+  "focus-tab", "-t", [string]$targetTabIdx,
+  ";",
+  "split-pane", "-V", "-s", [string]$payload.pane_size,
+  "--title", [string]$payload.title,
+  "wsl.exe", "-d", [string]$payload.distro,
+  "--", [string]$payload.self_path, "--pane",
+  "--log", [string]$payload.log_file,
+  "--pid-file", [string]$payload.pid_file,
+  "--mute-file", [string]$payload.mute_file
+)
+if ($payload.ready_file) {
+  $wtArgs += @("--ready-file", [string]$payload.ready_file)
+}
+$wtArgs += @(";", "move-focus", "left")
+
+$argLine = ($wtArgs | ForEach-Object { Quote-Arg $_ }) -join ' '
+$psi = New-Object System.Diagnostics.ProcessStartInfo
+$psi.FileName = [string]$payload.wt_win
+$psi.Arguments = $argLine
+$psi.UseShellExecute = $false
+$psi.RedirectStandardOutput = $true
+$psi.RedirectStandardError = $true
+$psi.CreateNoWindow = $true
+
+$proc = [System.Diagnostics.Process]::Start($psi)
+if (-not $proc.WaitForExit(15000)) {
+  try { $proc.Kill() } catch {}
+  Write-Output '{"ok":false,"error":"wt.exe timed out after 15s"}'
+  exit 1
+}
+
+$out = @{
+  ok = ($proc.ExitCode -eq 0)
+  action = "split"
+  wt_exit = $proc.ExitCode
+  hwnd = [int64]$targetHwnd
+  prev_hwnd = [int64]$prevFg
+  tab_index = $targetTabIdx
+  tab_title = $origTitle
+  match_method = $matchMethod
+  wt_stderr = $proc.StandardError.ReadToEnd().Trim()
+}
+Write-Output ($out | ConvertTo-Json -Compress)
+if ($proc.ExitCode -ne 0) { exit 1 }
+exit 0
+'''
+
+
+# --- Direct human input extraction & classification ---
+
+def extract_direct_user_text(raw):
+    """Return stripped direct human user text, or '' for bridge/automated/bare-slash input."""
+    text = str(raw or "").strip()
+    if not text:
+        return ""
+    m = _USER_REQ_RE.search(text)
+    if m:
+        text = m.group(1)
+    text = _STRIP_XML_RE.sub("", text).strip()
+    if not text:
+        return ""
+    if any(text.lstrip().startswith(p) for p in _SYSTEM_PREFIXES):
+        return ""
+    kept = []
+    for line in text.splitlines():
+        s = line.strip()
+        if not s:
+            if kept and kept[-1] != "":
+                kept.append("")
+            continue
+        if _BRIDGE_LINE_RE.match(s) or _PIPE_LINE_RE.match(s):
+            continue
+        if any(s.startswith(p) for p in _SYSTEM_PREFIXES):
+            continue
+        kept.append(line.rstrip())
+    while kept and kept[-1] == "":
+        kept.pop()
+    cleaned = "\n".join(kept).strip()
+    if not cleaned:
+        return ""
+    sm = _SLASH_ONLY_RE.match(cleaned)
+    if sm:
+        cmd = sm.group(1).lower()
+        rest = (sm.group(2) or "").strip()
+        if cmd in _CONTROL_SLASH or len(rest.split()) < 3:
+            return ""
+    return cleaned
+
+
+def _tail_jsonl_rows(path, max_bytes=TAIL_WINDOW):
+    """Read decoded JSON objects from the tail of a JSONL file."""
+    rows = []
+    if not path or not os.path.isfile(path):
+        return rows
+    try:
+        with open(path, "rb") as f:
+            size = f.seek(0, 2)
+            start = max(0, size - max_bytes)
+            f.seek(start)
+            if start > 0:
+                f.readline()
+            for raw in f:
+                try:
+                    obj = json.loads(raw)
+                except (ValueError, UnicodeError):
+                    continue
+                if isinstance(obj, dict):
+                    rows.append(obj)
+    except OSError:
+        pass
+    return rows
+
+
+def _read_agy_rows_for_turn(path):
+    """Read enough of transcript.jsonl to include the start of the latest completed turn."""
+    if not path or not os.path.isfile(path):
+        return []
+    win = TAIL_WINDOW
+    while True:
+        rows = _tail_jsonl_rows(path, max_bytes=win)
+        size = os.path.getsize(path)
+        has_user = any(r.get("type") == "USER_INPUT" for r in rows)
+        if has_user or win >= MAX_TAIL_WINDOW or win >= size:
+            return rows
+        win = min(MAX_TAIL_WINDOW, win * 2)
+
+
+def _resolve_agy_full_content(transcript_path, step_index, fallback_content):
+    """Recover untruncated PLANNER_RESPONSE content from sibling transcript_full.jsonl."""
+    if not transcript_path or step_index is None:
+        return fallback_content
+    full_path = os.path.join(os.path.dirname(transcript_path), "transcript_full.jsonl")
+    if not os.path.isfile(full_path):
+        return fallback_content
+    for win in (TAIL_WINDOW, MAX_TAIL_WINDOW, os.path.getsize(full_path) + 1):
+        for row in reversed(_tail_jsonl_rows(full_path, max_bytes=win)):
+            if row.get("step_index") == step_index and row.get("type") == "PLANNER_RESPONSE":
+                c = row.get("content")
+                if isinstance(c, str) and c.strip():
+                    return c.strip()
+        if win >= os.path.getsize(full_path):
+            break
+    return fallback_content
+
+
+def extract_agy_turns(transcript_path, conv_id="", last_user_input="", limit=1):
+    """Return oldest-to-newest list of (id, question, answer, ts) for direct agy Q&A turns."""
+    rows = _read_agy_rows_for_turn(transcript_path) if limit == 1 else _tail_jsonl_rows(transcript_path, max_bytes=MAX_TAIL_WINDOW)
+    if not rows:
+        return []
+    final_indices = [
+        idx for idx, r in enumerate(rows)
+        if r.get("type") == "PLANNER_RESPONSE"
+        and not r.get("tool_calls")
+        and isinstance(r.get("content"), str)
+        and r["content"].strip()
+    ]
+    if not final_indices:
+        return []
+
+    turns = []
+    start_pos = max(0, len(final_indices) - max(1, limit))
+    for k in range(start_pos, len(final_indices)):
+        end_idx = final_indices[k]
+        prev_idx = final_indices[k - 1] if k > 0 else -1
+        span_inputs = []
+        for idx in range(prev_idx + 1, end_idx):
+            r = rows[idx]
+            if r.get("type") == "CHECKPOINT":
+                span_inputs = []
+            elif r.get("type") == "USER_INPUT":
+                dq = extract_direct_user_text(r.get("content"))
+                if dq:
+                    span_inputs.append(dq)
+        if not span_inputs and k == len(final_indices) - 1 and last_user_input:
+            dq = extract_direct_user_text(last_user_input)
+            if dq:
+                span_inputs.append(dq)
+        if not span_inputs:
+            continue
+        resp = rows[end_idx]
+        answer = resp["content"].strip()
+        if "content" in (resp.get("truncated_fields") or []):
+            answer = _resolve_agy_full_content(transcript_path, resp.get("step_index"), answer)
+        question = "\n\n".join(span_inputs)
+        si = resp.get("step_index")
+        cid = conv_id or os.path.basename(os.path.dirname(os.path.dirname(os.path.dirname(transcript_path))))
+        dedup_id = f"agy:{cid}:step:{si}" if si is not None else "agy:" + hashlib.sha256((question + "\0" + answer).encode()).hexdigest()[:16]
+        ts = str(resp.get("created_at") or resp.get("timestamp") or "")
+        turns.append((dedup_id, question, answer, ts))
+    return turns[-limit:]
+
+
+def _claude_user_text(row):
+    if not isinstance(row, dict) or row.get("type") != "user" or row.get("isSidechain") or row.get("isMeta"):
+        return ""
+    content = (row.get("message") or {}).get("content")
+    if isinstance(content, list):
+        if any(isinstance(c, dict) and c.get("type") == "tool_result" for c in content):
+            return ""
+        content = "\n".join(str(c.get("text", "")) for c in content if isinstance(c, dict) and c.get("type") in ("text", "input_text"))
+    return content if isinstance(content, str) else ""
+
+
+def _claude_assistant_text(row):
+    if not isinstance(row, dict) or row.get("type") != "assistant" or row.get("isSidechain") or row.get("isMeta"):
+        return ""
+    content = (row.get("message") or {}).get("content")
+    if isinstance(content, list):
+        # Skip tool-only planning blocks when trailing final prose exists later
+        if any(isinstance(c, dict) and c.get("type") == "tool_use" for c in content):
+            texts = [str(c.get("text", "")).strip() for c in content if isinstance(c, dict) and c.get("type") == "text"]
+            return ""
+        return "\n".join(str(c.get("text", "")) for c in content if isinstance(c, dict) and c.get("type") == "text").strip()
+    return content.strip() if isinstance(content, str) else ""
+
+
+def extract_claude_turns(transcript_path, session_id="", last_user_input="", limit=1):
+    """Return oldest-to-newest list of (id, question, answer, ts) for direct Claude Code turns."""
+    rows = _tail_jsonl_rows(transcript_path, max_bytes=TAIL_WINDOW if limit == 1 else MAX_TAIL_WINDOW)
+    if not rows:
+        return []
+    final_indices = [idx for idx, r in enumerate(rows) if _claude_assistant_text(r)]
+    if not final_indices:
+        return []
+    turns = []
+    start_pos = max(0, len(final_indices) - max(1, limit))
+    for k in range(start_pos, len(final_indices)):
+        end_idx = final_indices[k]
+        prev_idx = final_indices[k - 1] if k > 0 else -1
+        span_inputs = []
+        for idx in range(prev_idx + 1, end_idx):
+            dq = extract_direct_user_text(_claude_user_text(rows[idx]))
+            if dq:
+                span_inputs.append(dq)
+        if not span_inputs and k == len(final_indices) - 1 and last_user_input:
+            dq = extract_direct_user_text(last_user_input)
+            if dq:
+                span_inputs.append(dq)
+        if not span_inputs:
+            continue
+        resp = rows[end_idx]
+        answer = _claude_assistant_text(resp)
+        question = "\n\n".join(span_inputs)
+        uuid_key = resp.get("uuid") or (resp.get("message") or {}).get("id")
+        sid = session_id or os.path.splitext(os.path.basename(transcript_path))[0]
+        dedup_id = f"claude:{sid}:{uuid_key}" if uuid_key else "claude:" + hashlib.sha256((question + "\0" + answer).encode()).hexdigest()[:16]
+        ts = str(resp.get("timestamp") or "")
+        turns.append((dedup_id, question, answer, ts))
+    return turns[-limit:]
+
+
+def _codex_msg_text(row, want_role):
+    if not isinstance(row, dict):
+        return ""
+    p = row.get("payload")
+    if not isinstance(p, dict) or p.get("type") != "message" or p.get("role") != want_role:
+        return ""
+    if want_role == "assistant" and p.get("phase") == "commentary":
+        return ""
+    want_types = ("input_text", "text") if want_role == "user" else ("output_text", "text")
+    parts = [
+        str(c.get("text", ""))
+        for c in (p.get("content") or [])
+        if isinstance(c, dict) and c.get("type") in want_types
+    ]
+    return "\n".join(parts).strip()
+
+
+def extract_codex_turns(rollout_path, thread_id="", last_user_input="", limit=1):
+    """Return oldest-to-newest list of (id, question, answer, ts) for direct Codex turns."""
+    rows = _tail_jsonl_rows(rollout_path, max_bytes=TAIL_WINDOW if limit == 1 else MAX_TAIL_WINDOW)
+    if not rows:
+        return []
+    final_indices = [idx for idx, r in enumerate(rows) if _codex_msg_text(r, "assistant")]
+    if not final_indices:
+        return []
+    turns = []
+    start_pos = max(0, len(final_indices) - max(1, limit))
+    for k in range(start_pos, len(final_indices)):
+        end_idx = final_indices[k]
+        prev_idx = final_indices[k - 1] if k > 0 else -1
+        span_inputs = []
+        for idx in range(prev_idx + 1, end_idx):
+            dq = extract_direct_user_text(_codex_msg_text(rows[idx], "user"))
+            if dq:
+                span_inputs.append(dq)
+        if not span_inputs and k == len(final_indices) - 1 and last_user_input:
+            dq = extract_direct_user_text(last_user_input)
+            if dq:
+                span_inputs.append(dq)
+        if not span_inputs:
+            continue
+        resp = rows[end_idx]
+        answer = _codex_msg_text(resp, "assistant")
+        question = "\n\n".join(span_inputs)
+        p = resp.get("payload") or {}
+        mid = p.get("id") or resp.get("ordinal") or resp.get("timestamp")
+        tid = thread_id or os.path.basename(rollout_path)
+        dedup_id = f"codex:{tid}:{mid}" if mid is not None else "codex:" + hashlib.sha256((question + "\0" + answer).encode()).hexdigest()[:16]
+        ts = str(resp.get("timestamp") or "")
+        turns.append((dedup_id, question, answer, ts))
+    return turns[-limit:]
+
+
+# --- Tab / WSL interop resolution (matches showfig fail-closed pattern) ---
+
+def _proc_stat(pid):
+    with open(f"/proc/{pid}/stat", "r", encoding="utf-8", errors="replace") as f:
+        s = f.read()
+    lp = s.find("(")
+    rp = s.rfind(")")
+    comm = s[lp + 1:rp]
+    fields = s[rp + 2:].split()
+    return comm, int(fields[1]), int(fields[4])
+
+
+def _proc_env_val(pid, key):
+    prefix = (key + "=").encode("utf-8")
+    try:
+        with open(f"/proc/{pid}/environ", "rb") as f:
+            for item in f.read().split(b"\0"):
+                if item.startswith(prefix):
+                    return item[len(prefix):].decode("utf-8", errors="replace")
+    except OSError:
+        pass
+    return ""
+
+
+def _resolve_codex_tui_pid():
+    cands = []
+    for entry in os.listdir("/proc"):
+        if not entry.isdigit():
+            continue
+        pid = int(entry)
+        try:
+            comm, _, tty_nr = _proc_stat(pid)
+        except OSError:
+            continue
+        if comm in ("codex", "codex-cli") and tty_nr != 0:
+            cands.append(pid)
+    if len(cands) == 1:
+        return cands[0]
+    if len(cands) > 1:
+        want_cwd = ""
+        tid = os.environ.get("CODEX_THREAD_ID", "")
+        db_path = os.path.join(CODEX_HOME, "state_5.sqlite")
+        if tid and os.path.isfile(db_path):
+            try:
+                row = sqlite3.connect(db_path).execute("SELECT cwd FROM threads WHERE id=?", (tid,)).fetchone()
+                if row and row[0]:
+                    want_cwd = row[0]
+            except Exception:
+                pass
+        if not want_cwd:
+            want_cwd = os.getcwd()
+        matches = []
+        for pid in cands:
+            try:
+                if os.readlink(f"/proc/{pid}/cwd") == want_cwd:
+                    matches.append(pid)
+            except OSError:
+                pass
+        if len(matches) == 1:
+            return matches[0]
+    return None
+
+
+def find_tab_interop(start_pid=None):
+    """Find (wsl_interop_socket, wt_session_id) for the calling or target WSL tab."""
+    cur = start_pid if start_pid is not None else os.getpid()
+    seen_codex_daemon = False
+    wt_session = ""
+    fallback_sock = ""
+
+    for _ in range(16):
+        try:
+            comm, ppid, tty_nr = _proc_stat(cur)
+        except OSError:
+            break
+        if comm in ("codex", "codex-cli") and tty_nr == 0 and start_pid is None:
+            seen_codex_daemon = True
+        if not wt_session:
+            wt_session = _proc_env_val(cur, "WT_SESSION")
+        if comm.startswith("Relay("):
+            sock = f"/run/WSL/{cur}_interop"
+            if os.path.exists(sock):
+                return sock, wt_session
+        if not fallback_sock:
+            env_sock = _proc_env_val(cur, "WSL_INTEROP")
+            if env_sock and os.path.exists(env_sock):
+                fallback_sock = env_sock
+        if ppid <= 1:
+            break
+        cur = ppid
+
+    if seen_codex_daemon:
+        tui_pid = _resolve_codex_tui_pid()
+        if tui_pid:
+            return find_tab_interop(start_pid=tui_pid)
+
+    if start_pid is None:
+        env_sock = os.environ.get("WSL_INTEROP", "")
+        if env_sock and os.path.exists(env_sock):
+            return env_sock, wt_session or os.environ.get("WT_SESSION", "")
+    if fallback_sock:
+        return fallback_sock, wt_session
+    return "", wt_session
+
+
+def _run_ps_helper(interop_sock, action, extra_env=None):
+    env = os.environ.copy()
+    env["WSL_INTEROP"] = interop_sock
+    env["SHOWREPLY_PS_ACTION"] = action
+    pass_keys = ["SHOWREPLY_PS_ACTION"]
+    if extra_env:
+        env.update(extra_env)
+        pass_keys.extend(extra_env.keys())
+    existing_wslenv = env.get("WSLENV", "")
+    parts = [p for p in existing_wslenv.split(":") if p]
+    for k in pass_keys:
+        if k not in parts:
+            parts.append(k)
+    env["WSLENV"] = ":".join(parts)
+    res = subprocess.run(
+        [POWERSHELL, "-NoProfile", "-Command", PS_HELPER],
+        env=env,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=25,
+        check=False,
+    )
+    lines = [ln.strip() for ln in res.stdout.splitlines() if ln.strip()]
+    data = None
+    for ln in reversed(lines):
+        if ln.startswith("{") and ln.endswith("}"):
+            try:
+                data = json.loads(ln)
+                break
+            except json.JSONDecodeError:
+                pass
+    if data is None:
+        data = {
+            "ok": False,
+            "error": (res.stderr.strip() or res.stdout.strip() or f"powershell exited {res.returncode}"),
+        }
+    return res.returncode, data
+
+
+def _to_win_path(path):
+    if len(path) > 2 and path[1] == ":" and path[0].isalpha():
+        return path
+    try:
+        return subprocess.check_output(["wslpath", "-w", path], text=True, stdin=subprocess.DEVNULL).strip()
+    except Exception:
+        return "wt.exe"
+
+
+def _tab_key(wt_session, brand, pid, conv_id=""):
+    if wt_session:
+        key = re.sub(r"[^A-Za-z0-9_-]", "", wt_session)
+        if key:
+            return f"wt_{key}"
+    if brand and pid:
+        return f"{brand}_{pid}"
+    if conv_id:
+        return "conv_" + re.sub(r"[^A-Za-z0-9_-]", "", conv_id)[:24]
+    return "default"
+
+
+def _tab_paths(key, state_dir=STATE_DIR):
+    return {
+        "log": os.path.join(state_dir, f"{key}.jsonl"),
+        "pid": os.path.join(state_dir, f"{key}.pane.pid"),
+        "mute": os.path.join(state_dir, f"{key}.muted"),
+        "lock": os.path.join(state_dir, f"{key}.lock"),
+    }
+
+
+def is_live_pane(pid_file):
+    """Return True if pid_file points to a running `showreply --pane` process."""
+    if not pid_file or not os.path.isfile(pid_file):
+        return False
+    try:
+        old_pid = int(open(pid_file, "r", encoding="utf-8").read().strip())
+    except Exception:
+        return False
+    if old_pid <= 1 or old_pid == os.getpid():
+        return False
+    try:
+        cmdline = open(f"/proc/{old_pid}/cmdline", "rb").read().decode("utf-8", errors="replace")
+    except OSError:
+        return False
+    return "showreply" in cmdline and "--pane" in cmdline
+
+
+def _close_pane_pid(pid_file):
+    if not is_live_pane(pid_file):
+        return False
+    try:
+        old_pid = int(open(pid_file, "r", encoding="utf-8").read().strip())
+        os.kill(old_pid, signal.SIGTERM)
+        for _ in range(20):
+            if not os.path.exists(f"/proc/{old_pid}"):
+                break
+            time.sleep(0.05)
+        return True
+    except OSError:
+        return False
+
+
+def _recent_ids(log_path, limit=30):
+    seen = set()
+    if not os.path.isfile(log_path):
+        return seen
+    for row in _tail_jsonl_rows(log_path, max_bytes=256 * 1024)[-limit:]:
+        eid = row.get("id")
+        if eid:
+            seen.add(eid)
+    return seen
+
+
+def _append_entries(log_path, entries):
+    if not entries:
+        return 0
+    existing = _recent_ids(log_path, limit=40)
+    added = 0
+    os.makedirs(os.path.dirname(log_path), mode=0o700, exist_ok=True)
+    with open(log_path, "a", encoding="utf-8") as fh:
+        for ent in entries:
+            eid = ent.get("id")
+            if eid and eid in existing:
+                continue
+            if eid:
+                existing.add(eid)
+            fh.write(json.dumps(ent, ensure_ascii=False) + "\n")
+            added += 1
+        fh.flush()
+    return added
+
+
+def record_and_ensure(
+    entries,
+    *,
+    brand="",
+    pid=0,
+    session_name="",
+    conv_id="",
+    force_open=False,
+    open_pane_now=True,
+    pane_size=DEFAULT_PANE_SIZE,
+    keep_focus=False,
+    state_dir=None,
+):
+    """Persist direct-answer entries for the session's tab and ensure its sidebar is open."""
+    if state_dir is None:
+        state_dir = os.path.expanduser(os.environ.get("AI_MGMT_SHOWREPLY_DIR") or STATE_DIR)
+    start_pid = pid or None
+    interop_sock, wt_session = find_tab_interop(start_pid=start_pid)
+    key = _tab_key(wt_session, brand, pid, conv_id=conv_id)
+    paths = _tab_paths(key, state_dir=state_dir)
+    os.makedirs(state_dir, mode=0o700, exist_ok=True)
+
+    with open(paths["lock"], "a", encoding="utf-8") as lock_fh:
+        fcntl.flock(lock_fh, fcntl.LOCK_EX)
+        _append_entries(paths["log"], entries)
+
+        if force_open and os.path.exists(paths["mute"]):
+            try:
+                os.unlink(paths["mute"])
+            except OSError:
+                pass
+
+        if not open_pane_now:
+            return {"ok": True, "action": "recorded", "log": paths["log"]}
+        if os.path.exists(paths["mute"]):
+            return {"ok": True, "action": "muted", "log": paths["log"]}
+        if is_live_pane(paths["pid"]):
+            return {"ok": True, "action": "updated_live_pane", "log": paths["log"]}
+        if not interop_sock:
+            return {"ok": False, "error": "no WSL_INTEROP socket found for tab", "log": paths["log"]}
+
+        ready_file = os.path.join(state_dir, f"{key}.ready.{os.getpid()}.{uuid.uuid4().hex[:6]}.json")
+        title_label = session_name or f"{brand}:{pid}" if (brand and pid) else (brand or "session")
+        payload = {
+            "wt_win": _to_win_path(WT),
+            "pane_size": str(pane_size),
+            "title": f"Direct Answers: {title_label}"[:80],
+            "distro": WSL_DISTRO,
+            "self_path": SELF,
+            "log_file": paths["log"],
+            "pid_file": paths["pid"],
+            "mute_file": paths["mute"],
+            "ready_file": ready_file,
+        }
+        b64 = base64.b64encode(json.dumps(payload).encode("utf-8")).decode("ascii")
+        rc, info = _run_ps_helper(interop_sock, "split", extra_env={"SHOWREPLY_PAYLOAD_B64": b64})
+        if rc != 0 or not info.get("ok"):
+            return {"ok": False, "error": info.get("error", info), "log": paths["log"]}
+
+        ready_data = None
+        deadline = time.time() + 6.0
+        while time.time() < deadline:
+            if os.path.isfile(ready_file):
+                try:
+                    ready_data = json.loads(open(ready_file, "r", encoding="utf-8").read())
+                except Exception:
+                    ready_data = {}
+                try:
+                    os.unlink(ready_file)
+                except OSError:
+                    pass
+                break
+            time.sleep(0.08)
+
+        prev_hwnd = int(info.get("prev_hwnd") or 0)
+        hwnd = int(info.get("hwnd") or 0)
+        if not keep_focus and prev_hwnd and hwnd and prev_hwnd != hwnd:
+            _run_ps_helper(interop_sock, "restore", extra_env={"SHOWREPLY_PREV_HWND": str(prev_hwnd)})
+
+        if ready_data is None:
+            return {"ok": False, "error": "pane spawned but did not signal ready within 6s", "log": paths["log"]}
+        return {
+            "ok": True,
+            "action": "opened_pane",
+            "hwnd": hwnd,
+            "tab_index": info.get("tab_index"),
+            "tab_title": info.get("tab_title"),
+            "pane_pid": ready_data.get("pid"),
+            "log": paths["log"],
+        }
+
+
+def on_stop(brand, pid, session_name="", data=None, transcript_path="", rollout_path="", conv_id=""):
+    """Hook entry called by seat_lock.py when a turn ends cleanly (`Stop`)."""
+    data = data or {}
+    last_inp = str(data.get("lastUserInput") or "")
+    if brand == "agy":
+        tp = transcript_path or str(data.get("transcriptPath") or "")
+        cid = conv_id or str(data.get("conversationId") or "")
+        turns = extract_agy_turns(tp, conv_id=cid, last_user_input=last_inp, limit=1)
+    elif brand == "claude":
+        tp = transcript_path or str(data.get("transcript_path") or "")
+        sid = conv_id or str(data.get("session_id") or "")
+        turns = extract_claude_turns(tp, session_id=sid, last_user_input=last_inp, limit=1)
+    elif brand == "codex":
+        rp = rollout_path or str(data.get("transcript_path") or "")
+        tid = conv_id or str(data.get("session_id") or os.environ.get("CODEX_THREAD_ID") or "")
+        turns = extract_codex_turns(rp, thread_id=tid, last_user_input=last_inp, limit=1)
+    else:
+        return None
+    if not turns:
+        return None
+    entries = [
+        {
+            "id": tid_val,
+            "ts": ts_val or datetime.datetime.now().astimezone().isoformat(timespec="seconds"),
+            "brand": brand,
+            "session": session_name or f"{brand}:{pid}",
+            "kind": "direct",
+            "question": q,
+            "answer": a,
+        }
+        for tid_val, q, a, ts_val in turns
+    ]
+    return record_and_ensure(entries, brand=brand, pid=pid, session_name=session_name, conv_id=conv_id)
+
+
+# --- Agent/session auto-discovery for manual CLI calls (`showreply --backfill N`) ---
+
+def _detect_caller_session(target_pid=None):
+    """Best-effort (brand, pid, title, conv_id, transcript_path) for the caller or target PID."""
+    cur = target_pid if target_pid is not None else os.getpid()
+    found_pid = 0
+    found_brand = ""
+    for _ in range(10):
+        try:
+            comm, ppid, _ = _proc_stat(cur)
+        except OSError:
+            break
+        base = os.path.basename(comm)
+        if base in ("agy", "claude", "codex", "codex-cli"):
+            found_pid = cur
+            found_brand = "codex" if base.startswith("codex") else base
+            break
+        if ppid <= 1:
+            break
+        cur = ppid
+    if not found_pid:
+        return "", target_pid or 0, "", "", ""
+
+    title = ""
+    conv_id = ""
+    tp = ""
+    seat_dir = os.path.expanduser(os.environ.get("AI_MGMT_SEAT_LOCK_DIR") or "~/.ai-management/seat-lock")
+    if found_brand == "agy":
+        rec_file = os.path.join(seat_dir, "agy", f"{found_pid}.json")
+        if os.path.isfile(rec_file):
+            try:
+                rec = json.loads(open(rec_file, "r", encoding="utf-8").read())
+                title = str(rec.get("title") or "")
+            except Exception:
+                pass
+        # Find open brain transcript fd or seat-lock heartbeat
+        fd_dir = f"/proc/{found_pid}/fd"
+        if os.path.isdir(fd_dir):
+            for fd in os.listdir(fd_dir):
+                try:
+                    lnk = os.readlink(os.path.join(fd_dir, fd))
+                    m = re.search(r"/brain/([0-9a-f-]{36})/", lnk)
+                    if m:
+                        conv_id = m.group(1)
+                        cand = os.path.join(os.path.expanduser("~/.gemini/antigravity-cli/brain"), conv_id, ".system_generated/logs/transcript.jsonl")
+                        if os.path.isfile(cand):
+                            tp = cand
+                        break
+                except OSError:
+                    pass
+    elif found_brand == "codex":
+        hb_dir = os.path.join(seat_dir, "heartbeat", "codex")
+        hb_file = os.path.join(hb_dir, f"{found_pid}.json")
+        if os.path.isfile(hb_file):
+            try:
+                hb = json.loads(open(hb_file, "r", encoding="utf-8").read())
+                conv_id = str(hb.get("thread") or "")
+                title = str(hb.get("name") or "")
+            except Exception:
+                pass
+        if conv_id:
+            cands = sorted(glob.glob(os.path.join(CODEX_HOME, "sessions", "*", "*", "*", f"rollout-*-{conv_id}.jsonl")), reverse=True)
+            if cands:
+                tp = cands[0]
+    elif found_brand == "claude":
+        hb_file = os.path.join(seat_dir, "heartbeat", "claude", f"{found_pid}.json")
+        if os.path.isfile(hb_file):
+            try:
+                hb = json.loads(open(hb_file, "r", encoding="utf-8").read())
+                conv_id = str(hb.get("session") or "")
+                title = str(hb.get("name") or "")
+            except Exception:
+                pass
+        if conv_id:
+            cands = glob.glob(os.path.join(os.path.expanduser("~/.claude/projects"), "*", f"{conv_id}.jsonl"))
+            if cands:
+                tp = cands[0]
+    return found_brand, found_pid, title, conv_id, tp
+
+
+# --- Pane ANSI renderer (NO mouse tracking, NO altscreen: native selection & wheel scroll) ---
+
+_HDR_BG = "\033[1;38;2;241;245;249;48;2;30;41;59m"
+_Q_BADGE = "\033[1;38;2;0;0;0;48;2;245;158;11m"
+_A_BADGE = "\033[1;38;2;0;0;0;48;2;34;197;94m"
+_P_BADGE = "\033[1;38;2;255;255;255;48;2;37;99;235m"
+_DIM = "\033[38;2;148;163;184m"
+_BOLD = "\033[1;38;2;248;250;252m"
+_CODE = "\033[38;2;125;211;252m"
+_H_COLOR = "\033[1;38;2;103;232;249m"
+_LINK = "\033[4;38;2;96;165;250m"
+_RULE_COLOR = "\033[38;2;71;85;105m"
+_RESET = "\033[0m"
+
+
+def _fmt_ts(ts_str):
+    if not ts_str:
+        return ""
+    s = ts_str[:-1] + "+00:00" if ts_str.endswith(("Z", "z")) else ts_str
+    try:
+        dt = datetime.datetime.fromisoformat(s).astimezone()
+        return dt.strftime("%H:%M:%S")
+    except ValueError:
+        return ts_str[:19]
+
+
+def _style_inline(text):
+    # Style inline markdown carefully while keeping URLs and file:// links legible.
+    out = []
+    pos = 0
+    pat = re.compile(r"(`[^`\n]+`|\*\*[^*\n]+\*\*|\[([^\]]+)\]\(((?:file|https?)://[^)\s]+)\))")
+    for m in pat.finditer(text):
+        out.append(text[pos:m.start()])
+        tok = m.group(0)
+        if tok.startswith("`"):
+            out.append(f"{_CODE}{tok[1:-1]}{_RESET}")
+        elif tok.startswith("**"):
+            out.append(f"{_BOLD}{tok[2:-2]}{_RESET}")
+        else:
+            out.append(f"{_BOLD}{m.group(2)}{_RESET} {_DIM}({m.group(3)}){_RESET}")
+        pos = m.end()
+    out.append(text[pos:])
+    return "".join(out)
+
+
+def _wrap_markdown_lines(text, width):
+    lines = []
+    in_code = False
+    wrap_w = max(32, width - 2)
+    for raw_line in str(text or "").splitlines():
+        s = raw_line.rstrip()
+        if s.lstrip().startswith("```"):
+            in_code = not in_code
+            lines.append(f"  {_RULE_COLOR}{s.strip()}{_RESET}")
+            continue
+        if in_code:
+            for chunk in (textwrap.wrap(s, width=wrap_w, replace_whitespace=False, drop_whitespace=False) or [""]):
+                lines.append(f"  {_CODE}{chunk}{_RESET}")
+            continue
+        if not s.strip():
+            lines.append("")
+            continue
+        hm = re.match(r"^(#{1,4})\s+(.*)$", s.lstrip())
+        if hm:
+            for chunk in (textwrap.wrap(hm.group(2), width=wrap_w) or [hm.group(2)]):
+                lines.append(f"  {_H_COLOR}{chunk}{_RESET}")
+            continue
+        bm = re.match(r"^(\s*(?:[-*+]|\d+[.)])\s+)(.*)$", s)
+        if bm:
+            prefix, body = bm.group(1), bm.group(2)
+            wrapped = textwrap.wrap(body, width=max(20, wrap_w - len(prefix))) or [body]
+            for j, chunk in enumerate(wrapped):
+                lead = prefix if j == 0 else (" " * len(prefix))
+                lines.append("  " + lead + _style_inline(chunk))
+            continue
+        for chunk in (textwrap.wrap(s, width=wrap_w) or [s]):
+            lines.append("  " + _style_inline(chunk))
+    return lines
+
+
+def render_entries_ansi(entries, idx, cols, show_all=False, status_msg=""):
+    """Render sidebar screen content without emitting VT mouse tracking or altscreen codes."""
+    cols = max(44, int(cols or 80))
+    total = len(entries)
+    rule = f"{_RULE_COLOR}{'─' * max(20, cols - 1)}{_RESET}"
+    out = []
+
+    if total == 0:
+        hdr = f" Direct Answers  [0/0]   [m] mute  [q] close "
+        out.append(f"{_HDR_BG}{hdr.ljust(cols - 1)}{_RESET}")
+        out.append(rule)
+        out.append(f"  {_DIM}Waiting for a direct user prompt & answer in this tab.{_RESET}")
+        out.append(f"  {_DIM}Inter-agent [from ...] bridge traffic is automatically excluded.{_RESET}")
+        return "\n".join(out) + "\n"
+
+    idx = max(0, min(idx, total - 1))
+    latest = entries[idx]
+    sess = str(latest.get("session") or latest.get("brand") or "session")
+    ts = _fmt_ts(latest.get("ts") or "")
+    mode_lbl = "ALL" if show_all else f"{idx + 1}/{total}"
+    left = f" {sess}  [{mode_lbl}]"
+    if ts:
+        left += f"  {ts}"
+    right = " [p/n] prev/next  [a] all  [c] copy  [m] mute  [q] close "
+    pad = max(1, cols - 1 - len(left) - len(right))
+    hdr_text = (left + (" " * pad) + right) if len(left) + len(right) + 1 <= cols else (left + "  [p/n a c m q]")
+    out.append(f"{_HDR_BG}{hdr_text[:cols - 1].ljust(cols - 1)}{_RESET}")
+    if status_msg:
+        out.append(f"  {_BOLD}{status_msg}{_RESET}")
+    out.append(rule)
+
+    to_show = entries if show_all else [entries[idx]]
+    for k, ent in enumerate(to_show):
+        kind = ent.get("kind") or "direct"
+        e_ts = _fmt_ts(ent.get("ts") or "")
+        badge = _P_BADGE if kind == "pin" else _Q_BADGE
+        q_label = " PINNED " if kind == "pin" else " QUESTION "
+        if show_all:
+            num = entries.index(ent) + 1
+            out.append(f"  {badge}{q_label}{_RESET} {_DIM}#{num} {e_ts}{_RESET}")
+        else:
+            out.append(f"  {badge}{q_label}{_RESET} {_DIM}{e_ts}{_RESET}")
+        q_lines = textwrap.wrap(str(ent.get("question") or "").strip(), width=max(32, cols - 4)) or [""]
+        for ln in q_lines:
+            out.append(f"  {_BOLD}{ln}{_RESET}")
+        out.append("")
+        out.append(f"  {_A_BADGE} ANSWER {_RESET}")
+        out.extend(_wrap_markdown_lines(ent.get("answer") or "", cols - 2))
+        if k + 1 < len(to_show):
+            out.append("")
+            out.append(rule)
+    out.append("")
+    out.append(rule)
+    return "\n".join(out) + "\n"
+
+
+def _load_entries(log_path):
+    entries = []
+    if not log_path or not os.path.isfile(log_path):
+        return entries
+    try:
+        with open(log_path, "r", encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                s = line.strip()
+                if not s:
+                    continue
+                try:
+                    obj = json.loads(s)
+                    if isinstance(obj, dict):
+                        entries.append(obj)
+                except ValueError:
+                    continue
+    except OSError:
+        pass
+    return entries
+
+
+def _term_size():
+    try:
+        rows, cols, _, _ = struct.unpack("HHHH", fcntl.ioctl(1, termios.TIOCGWINSZ, b"\0" * 8))
+        return max(10, rows or 30), max(44, cols or 80)
+    except Exception:
+        return 30, 80
+
+
+def _copy_clipboard(text):
+    if not text:
+        return False
+    try:
+        res = subprocess.run([CLIP_EXE], input=text, text=True, stderr=subprocess.DEVNULL, timeout=3, check=False)
+        return res.returncode == 0
+    except Exception:
+        return False
+
+
+def run_pane(log_path, pid_file, ready_file="", mute_file=""):
+    """Run the interactive, mouse-friendly main-buffer sidebar viewer."""
+    resized = [False]
+
+    def _on_term(_sig, _frame):
+        raise SystemExit(0)
+
+    def _on_winch(_sig, _frame):
+        resized[0] = True
+
+    signal.signal(signal.SIGTERM, _on_term)
+    if hasattr(signal, "SIGWINCH"):
+        signal.signal(signal.SIGWINCH, _on_winch)
+
+    if pid_file:
+        os.makedirs(os.path.dirname(pid_file), mode=0o700, exist_ok=True)
+        tmp = f"{pid_file}.{os.getpid()}.partial"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            fh.write(f"{os.getpid()}\n")
+        os.replace(tmp, pid_file)
+
+    entries = _load_entries(log_path)
+    idx = max(0, len(entries) - 1)
+    show_all = False
+    status_msg = ""
+    status_until = 0.0
+    last_stat = None
+    try:
+        st = os.stat(log_path)
+        last_stat = (st.st_mtime_ns, st.st_size)
+    except OSError:
+        pass
+
+    fd = sys.stdin.fileno()
+    old_tty = None
+    if os.isatty(fd):
+        old_tty = termios.tcgetattr(fd)
+        tty.setcbreak(fd)
+
+    ready_written = False
+
+    def redraw():
+        nonlocal ready_written
+        _, cols = _term_size()
+        msg = status_msg if time.time() < status_until else ""
+        # Reset screen cleanly without altscreen (?1049h) or mouse capture (?1000h..?1006h)
+        rendered = render_entries_ansi(entries, idx, cols, show_all=show_all, status_msg=msg)
+        sys.stdout.write("\033[2J\033[3J\033[H" + rendered)
+        sys.stdout.flush()
+        if ready_file and not ready_written:
+            tmp = f"{ready_file}.{os.getpid()}.partial"
+            try:
+                with open(tmp, "w", encoding="utf-8") as fh:
+                    json.dump({"pid": os.getpid(), "cols": cols, "count": len(entries)}, fh)
+                os.replace(tmp, ready_file)
+            except OSError:
+                pass
+            ready_written = True
+
+    try:
+        redraw()
+        while True:
+            if resized[0]:
+                resized[0] = False
+                redraw()
+            try:
+                st = os.stat(log_path)
+                cur_stat = (st.st_mtime_ns, st.st_size)
+            except OSError:
+                cur_stat = None
+            if cur_stat != last_stat:
+                last_stat = cur_stat
+                entries = _load_entries(log_path)
+                idx = max(0, len(entries) - 1)
+                status_msg = ""
+                redraw()
+            if status_msg and time.time() >= status_until:
+                status_msg = ""
+                redraw()
+
+            r, _, _ = select.select([fd], [], [], 0.25)
+            if not r:
+                continue
+            ch = os.read(fd, 16)
+            if not ch:
+                continue
+            if ch in (b"q", b"Q", b"\x03"):
+                return
+            if ch == b"\x1b":
+                # Wait briefly to distinguish bare Esc from arrow-key sequence
+                r2, _, _ = select.select([fd], [], [], 0.03)
+                if not r2:
+                    return
+                ch += os.read(fd, 16)
+            if ch in (b"p", b"P", b"\x1b[D", b"\x1bOD"):
+                if entries:
+                    show_all = False
+                    idx = max(0, idx - 1)
+                    redraw()
+            elif ch in (b"n", b"N", b"\x1b[C", b"\x1bOC"):
+                if entries:
+                    show_all = False
+                    idx = min(len(entries) - 1, idx + 1)
+                    redraw()
+            elif ch in (b"g", b"\x1b[H", b"\x1bOH"):
+                if entries:
+                    idx = 0
+                    redraw()
+            elif ch in (b"G", b"\x1b[F", b"\x1bOF"):
+                if entries:
+                    idx = len(entries) - 1
+                    redraw()
+            elif ch in (b"a", b"A"):
+                show_all = not show_all
+                redraw()
+            elif ch in (b"c", b"C"):
+                if entries and 0 <= idx < len(entries):
+                    ok = _copy_clipboard(entries[idx].get("answer") or "")
+                    status_msg = "Copied current answer to clipboard." if ok else "Clipboard copy unavailable."
+                    status_until = time.time() + 2.5
+                    redraw()
+            elif ch in (b"m", b"M"):
+                if mute_file:
+                    try:
+                        with open(mute_file, "w", encoding="utf-8") as fh:
+                            fh.write(f"{int(time.time())}\n")
+                    except OSError:
+                        pass
+                return
+    finally:
+        if old_tty is not None:
+            termios.tcsetattr(fd, termios.TCSADRAIN, old_tty)
+        if pid_file:
+            try:
+                if os.path.isfile(pid_file) and open(pid_file, "r", encoding="utf-8").read().strip() == str(os.getpid()):
+                    os.unlink(pid_file)
+            except OSError:
+                pass
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(description="Direct-answer live Windows Terminal sidebar")
+    p.add_argument("--target-pid", type=int, default=None, help="Target agent/session PID")
+    p.add_argument("--backfill", type=int, default=5, help="Number of recent direct Q&A turns to load when opening (default: 5)")
+    p.add_argument("--size", default=DEFAULT_PANE_SIZE, help="Pane width fraction (default: 0.42)")
+    p.add_argument("--focus", action="store_true", help="Do not restore another window's focus after splitting")
+    p.add_argument("--locate", action="store_true", help="Print caller/target Windows Terminal HWND & tab JSON and exit")
+    p.add_argument("--pin", nargs=2, metavar=("TITLE", "MESSAGE"), help="Pin a highlighted question/decision note to the sidebar")
+    p.add_argument("--mute", action="store_true", help="Mute auto-opening and close any live sidebar on the tab")
+    p.add_argument("--unmute", action="store_true", help="Unmute auto-opening and open/re-open the sidebar")
+    p.add_argument("--close", action="store_true", help="Close any live sidebar on the tab without muting")
+    p.add_argument("--pane", action="store_true", help="Internal viewer mode")
+    p.add_argument("--log", default="", help="Internal viewer log file")
+    p.add_argument("--pid-file", default="", help="Internal viewer pid file")
+    p.add_argument("--ready-file", default="", help="Internal viewer ready handshake file")
+    p.add_argument("--mute-file", default="", help="Internal viewer mute flag file")
+    args = p.parse_args(argv)
+
+    if args.pane:
+        run_pane(args.log, args.pid_file, ready_file=args.ready_file, mute_file=args.mute_file)
+        return 0
+
+    interop_sock, wt_session = find_tab_interop(start_pid=args.target_pid)
+    if args.locate:
+        if not interop_sock:
+            print(json.dumps({"ok": False, "error": "no WSL_INTEROP socket found"}))
+            return 1
+        rc, loc = _run_ps_helper(interop_sock, "locate")
+        loc["wsl_interop"] = interop_sock
+        loc["wt_session"] = wt_session
+        print(json.dumps(loc))
+        return 0 if (rc == 0 and loc.get("ok")) else 1
+
+    brand, sess_pid, title, conv_id, tp = _detect_caller_session(target_pid=args.target_pid)
+    key = _tab_key(wt_session, brand, sess_pid, conv_id=conv_id)
+    paths = _tab_paths(key)
+
+    if args.close or args.mute:
+        if args.mute:
+            os.makedirs(STATE_DIR, mode=0o700, exist_ok=True)
+            with open(paths["mute"], "w", encoding="utf-8") as fh:
+                fh.write(f"{int(time.time())}\n")
+        closed = _close_pane_pid(paths["pid"])
+        print(json.dumps({"ok": True, "action": "muted" if args.mute else "closed", "closed_pane": closed, "key": key}))
+        return 0
+
+    entries = []
+    if args.pin:
+        q_txt, a_txt = args.pin
+        pin_id = "pin:" + hashlib.sha256((q_txt + "\0" + a_txt).encode()).hexdigest()[:16]
+        entries.append({
+            "id": pin_id,
+            "ts": datetime.datetime.now().astimezone().isoformat(timespec="seconds"),
+            "brand": brand or "manual",
+            "session": title or (f"{brand}:{sess_pid}" if brand and sess_pid else "pinned"),
+            "kind": "pin",
+            "question": q_txt,
+            "answer": a_txt,
+        })
+    elif tp and os.path.isfile(tp) and args.backfill > 0:
+        if brand == "agy":
+            turns = extract_agy_turns(tp, conv_id=conv_id, limit=args.backfill)
+        elif brand == "claude":
+            turns = extract_claude_turns(tp, session_id=conv_id, limit=args.backfill)
+        elif brand == "codex":
+            turns = extract_codex_turns(tp, thread_id=conv_id, limit=args.backfill)
+        else:
+            turns = []
+        for tid_val, q, a, ts_val in turns:
+            entries.append({
+                "id": tid_val,
+                "ts": ts_val or datetime.datetime.now().astimezone().isoformat(timespec="seconds"),
+                "brand": brand,
+                "session": title or f"{brand}:{sess_pid}",
+                "kind": "direct",
+                "question": q,
+                "answer": a,
+            })
+
+    res = record_and_ensure(
+        entries,
+        brand=brand,
+        pid=sess_pid,
+        session_name=title or (f"{brand}:{sess_pid}" if brand and sess_pid else "Direct Answers"),
+        conv_id=conv_id,
+        force_open=True,
+        open_pane_now=True,
+        pane_size=args.size,
+        keep_focus=args.focus,
+    )
+    print(json.dumps(res, ensure_ascii=False))
+    return 0 if res.get("ok") else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

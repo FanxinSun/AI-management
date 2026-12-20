@@ -2257,7 +2257,42 @@ def hook_claude(mode, data, me=None):
         if reason:
             log_decision("claude", me.pid, me.name, "stop", reason[:160])
             return {"decision": "block", "reason": reason}
+        notify_showreply("claude", data, me, transcript_path=tp or "")
     return None
+
+
+def notify_showreply(brand, data, me, transcript_path=""):
+    """Best-effort Stop-hook push of direct-user Q&A to the tab's Windows Terminal sidebar."""
+    if (
+        os.environ.get("AI_MGMT_SHOWREPLY_OFF") == "1"
+        or os.environ.get("AI_MGMT_SEAT_LOCK_TEST_NAME") is not None
+        or me is None
+        or not getattr(me, "pid", 0)
+    ):
+        return
+    path = os.path.join(REPO, "general", "tools", "showreply", "showreply")
+    if not os.path.isfile(path):
+        return
+    try:
+        import importlib.machinery
+        import importlib.util
+        loader = importlib.machinery.SourceFileLoader("ai_mgmt_showreply", path)
+        spec = importlib.util.spec_from_loader("ai_mgmt_showreply", loader)
+        if spec is None:
+            return
+        mod = importlib.util.module_from_spec(spec)
+        loader.exec_module(mod)
+        mod.on_stop(
+            brand=brand,
+            pid=me.pid,
+            session_name=getattr(me, "name", "") or f"{brand}:{me.pid}",
+            data=data,
+            transcript_path=transcript_path if brand != "codex" else "",
+            rollout_path=transcript_path if brand == "codex" else "",
+            conv_id=getattr(me, "conv", "") or "",
+        )
+    except Exception:
+        pass
 
 
 def agy_request_stop(data, me=None):
@@ -2303,7 +2338,11 @@ def hook_agy(mode, data, me=None):
         if data.get("terminationReason", "NO_TOOL_CALL") != "NO_TOOL_CALL":
             return None
         if data.get("continuationActive"):
-            return agy_request_stop(data, me)
+            res = agy_request_stop(data, me)
+            if res:
+                return res
+            notify_showreply("agy", data, me, transcript_path=data.get("transcriptPath") or "")
+            return None
         tp = data.get("transcriptPath")
         if not tp and getattr(me, "conv", ""):
             cand = os.path.join(AGY_HOME, "brain", me.conv, ".system_generated", "logs", "transcript.jsonl")
@@ -2323,7 +2362,10 @@ def hook_agy(mode, data, me=None):
         if reason:
             log_decision("agy", me.pid, me.name, "stop", reason[:160])
             return {"decision": "continue", "reason": reason}
-        return agy_request_stop(data, me)
+        res = agy_request_stop(data, me)
+        if res:
+            return res
+        notify_showreply("agy", data, me, transcript_path=tp or "")
     return None
 
 
@@ -2364,6 +2406,8 @@ def hook_codex(data, me=None):
         if reason:
             log_decision("codex", me.pid, me.name, "stop", reason[:160])
             return {"decision": "block", "reason": reason}
+        rps = rollout_paths(thread)
+        notify_showreply("codex", data, me, transcript_path=rps[0] if rps else "")
     return None
 
 

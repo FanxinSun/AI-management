@@ -1,0 +1,40 @@
+---
+name: showreply
+description: Open, backfill, or pin answers to direct user questions in a persistent Windows Terminal side pane (`showreply`) so user Q&A is never drowned out by inter-agent bridge messages.
+---
+
+# Direct-Answer Windows Terminal Sidebar (`showreply`)
+
+Use `~/.local/bin/showreply` when you want to view, backfill, mute, unmute, or explicitly pin a direct user question/decision note in the persistent side pane beside a session's Windows Terminal tab.
+
+Routine answers to direct user prompts in `agy`, Claude Code, and Codex are already pushed automatically on `Stop` via `seat_lock.py` (`notify_showreply`).
+
+## Commands
+
+- **Open / backfill last 5 direct Q&As on the caller's tab:**
+  ```bash
+  ~/.local/bin/showreply --backfill 5
+  ```
+- **Target another session's tab by PID (without disturbing other tabs):**
+  ```bash
+  ~/.local/bin/showreply --target-pid <pid> --backfill 5
+  ```
+- **Pin a high-visibility user question or decision gate into the sidebar:**
+  ```bash
+  ~/.local/bin/showreply --pin "User Decision Needed" "Option A: ... Option B: ..."
+  ```
+- **Locate the Windows Terminal HWND and tab index (read-only):**
+  ```bash
+  ~/.local/bin/showreply --locate
+  ```
+- **Mute, unmute, or close the sidebar:**
+  ```bash
+  ~/.local/bin/showreply --mute
+  ~/.local/bin/showreply --unmute
+  ~/.local/bin/showreply --close
+  ```
+
+## Rules
+
+- Always invoke `~/.local/bin/showreply` synchronously; never call raw `wt.exe -w 0 split-pane` directly.
+- Set `AI_MGMT_SHOWREPLY_OFF=1` in environment if a headless/automated test run should suppress automatic Stop-hook opening.

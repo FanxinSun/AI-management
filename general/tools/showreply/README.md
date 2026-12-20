@@ -1,0 +1,36 @@
+# Direct-Answer Windows Terminal Sidebar (`showreply`)
+
+Automatically mirrors a session's final answer to any **direct user prompt** into a persistent, live-updating Windows Terminal right-hand side pane beside that session's tab, while filtering out `[from <sender>]` inter-agent bridge traffic, `[DOWNLOAD ...]` / `[PIPELINE ...]` automated notices, and bare slash commands.
+
+## How It Works
+
+1. **Direct-vs-bridge isolation (`extract_direct_user_text`):**
+   - Strips `<USER_REQUEST>`, `<ADDITIONAL_METADATA>`, `<SYSTEM_MESSAGE>`, `<CONTEXT_SUMMARY>`, `<environment_context>`, and harness prefixes (`# AGENTS.md instructions for `, `Stop hook feedback:`, `Caveat:`, `[Request interrupted`).
+   - Drops `[from <sender>]` bridge lines (`send_to_tty`, `agy-auto-resume`), `[DOWNLOAD ...]` / `[PIPELINE ...]` lines, and bare no-text slash commands (`/model`, `/rename ...`, etc.).
+   - If no direct user text remains in the turn (pure bridge/inter-agent traffic), the turn is ignored so the sidebar stays clean.
+2. **Untruncated transcript extraction:**
+   - **agy:** Reads `transcript.jsonl` and automatically looks up sibling `transcript_full.jsonl` when `truncated_fields` contains `"content"`. Collects queued direct user prompts across the turn span.
+   - **Claude Code & Codex:** Reads the session JSONL / rollout JSONL (skipping tool-only intermediate blocks and Codex `commentary` phase messages).
+3. **Automatic Stop-hook push (`seat_lock.py`):**
+   - Wired into `general/tools/seat-lock/seat_lock.py` (`notify_showreply`) whenever a `Stop` hook in `agy`, Claude Code, or Codex completes cleanly (`return None` / `{}`).
+   - Disable per-shell or temporarily with `AI_MGMT_SHOWREPLY_OFF=1`.
+4. **Fail-closed Windows Terminal sidebar (`--pane`):**
+   - Reuses the `SetConsoleTitleW` marker + UI Automation `(HWND, tab_index)` handshake to split only the owning tab (`wt.exe -w 0 focus-tab -t <idx> ; split-pane -V -s 0.42 ... ; move-focus left`), keeping focus on the left conversation pane and restoring any other active foreground window.
+   - Once open, subsequent answers append to `~/.ai-management/direct-answers/<tab-key>.jsonl` and refresh inside the live pane within `0.25 s` with zero focus changes or extra splits.
+   - Runs purely on the main screen buffer with **zero** VT mouse-tracking (`?1000h`..`?1006h`) and **zero** altscreen (`?1049h`) escape sequences so native Windows Terminal mouse drag-selection and wheel scrollback always work.
+
+## Keybindings Inside the Sidebar
+
+- `p` / `Left`: previous direct Q&A entry
+- `n` / `Right`: next direct Q&A entry
+- `g` / `Home` and `G` / `End`: jump to first / latest entry
+- `a`: toggle single-entry view vs full history view
+- `c`: copy current answer to Windows clipboard (`clip.exe`)
+- `m`: mute auto-opening for this tab and close the pane (re-enable anytime with `showreply --unmute`)
+- `q` / `Esc` / `Ctrl+C`: close the pane (will re-open automatically on the next direct user Q&A)
+
+## Installation
+
+```bash
+bash /home/rog/AI-management/general/tools/showreply/install-showreply.sh
+```
