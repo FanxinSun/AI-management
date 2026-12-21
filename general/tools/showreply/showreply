@@ -839,6 +839,46 @@ def _codex_msg_text(row, want_role):
     return "\n".join(parts).strip()
 
 
+_UUIDV7_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[0-9a-f]{4}-[0-9a-f]{12}$", re.I)
+_CODEX_AGENT_FROM_RE = re.compile(
+    r"(?:^|\n)\s*From\s+.+?\([0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[0-9a-f]{4}-[0-9a-f]{12}\)\s+to\s+",
+    re.I,
+)
+
+
+def _codex_is_subagent_user_row(rows, idx, msg_text):
+    """Return True if a Codex role=user row came from a native Codex subagent/worker thread."""
+    if not msg_text:
+        return False
+    row = rows[idx]
+    turn_id = ((row.get("payload") or {}).get("internal_chat_message_metadata_passthrough") or {}).get("turn_id")
+    msg_prefix = msg_text[:80]
+    for j in range(idx + 1, min(len(rows), idx + 5)):
+        nxt = rows[j]
+        if not isinstance(nxt, dict) or nxt.get("type") != "event_msg":
+            continue
+        np = nxt.get("payload") or {}
+        if np.get("type") != "item_completed":
+            continue
+        item = np.get("item") or {}
+        if item.get("type") != "UserMessage":
+            continue
+        if turn_id and np.get("turn_id") and np.get("turn_id") != turn_id:
+            continue
+        itxt = "\n".join(
+            str(c.get("text", ""))
+            for c in (item.get("content") or [])
+            if isinstance(c, dict) and c.get("type") in ("text", "input_text")
+        ).strip()
+        if itxt and msg_prefix and not itxt.startswith(msg_prefix[:40]):
+            continue
+        cid = str(item.get("client_id") or "")
+        if _UUIDV7_RE.match(cid):
+            return True
+        break
+    return bool(_CODEX_AGENT_FROM_RE.search(msg_text))
+
+
 def extract_codex_turns(rollout_path, thread_id="", last_user_input="", limit=1, backfill=False, include_kind=False):
     """Return oldest-to-newest list of direct/user-gate Codex turns."""
     rows = _tail_jsonl_rows(rollout_path, max_bytes=TAIL_WINDOW if (not backfill and limit == 1) else MAX_TAIL_WINDOW)
@@ -856,16 +896,20 @@ def extract_codex_turns(rollout_path, thread_id="", last_user_input="", limit=1,
         raw_inputs = []
         for idx in range(prev_idx + 1, end_idx):
             raw_c = _codex_msg_text(rows[idx], "user")
-            if raw_c:
-                raw_inputs.append(raw_c)
+            if not raw_c:
+                continue
+            raw_inputs.append(raw_c)
+            if _codex_is_subagent_user_row(rows, idx, raw_c):
+                continue
             dq = extract_direct_user_text(raw_c)
             if dq:
                 span_inputs.append(dq)
-        if not span_inputs and k == len(final_indices) - 1 and last_user_input:
+        if not span_inputs and not raw_inputs and k == len(final_indices) - 1 and last_user_input:
             raw_inputs.append(last_user_input)
-            dq = extract_direct_user_text(last_user_input)
-            if dq:
-                span_inputs.append(dq)
+            if not _CODEX_AGENT_FROM_RE.search(last_user_input):
+                dq = extract_direct_user_text(last_user_input)
+                if dq:
+                    span_inputs.append(dq)
 
         resp = rows[end_idx]
         answer = _codex_msg_text(resp, "assistant")
@@ -875,6 +919,8 @@ def extract_codex_turns(rollout_path, thread_id="", last_user_input="", limit=1,
         else:
             is_gate, gate_label, _ = detect_user_gate_prompt(answer)
             if not is_gate:
+                if not backfill:
+                    break
                 continue
             kind = "gate"
             sender = _extract_bridge_sender(raw_inputs)

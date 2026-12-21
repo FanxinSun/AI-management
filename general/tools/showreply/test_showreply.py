@@ -596,6 +596,108 @@ class ShowReplyTests(unittest.TestCase):
                 self.assertEqual(r2["action"], "already_recorded")
                 ps_mock.assert_not_called()
 
+    def test_codex_subagent_uuidv7_filtering_and_gate_preservation(self):
+        with tempfile.TemporaryDirectory() as td:
+            rp = os.path.join(td, "rollout-subagent.jsonl")
+            rows = [
+                # Turn 1: real human queued message (UUIDv4 client_id) -> MUST be kept
+                {
+                    "type": "response_item",
+                    "payload": {
+                        "type": "message",
+                        "role": "user",
+                        "internal_chat_message_metadata_passthrough": {"turn_id": "t-human"},
+                        "content": [{"type": "input_text", "text": "status on Colab?"}],
+                    },
+                },
+                {
+                    "type": "event_msg",
+                    "payload": {
+                        "type": "item_completed",
+                        "turn_id": "t-human",
+                        "item": {
+                            "type": "UserMessage",
+                            "client_id": "2ffb497b-3b98-48d6-a27f-29a8cf0ca6d0",
+                            "content": [{"type": "text", "text": "status on Colab?"}],
+                        },
+                    },
+                },
+                {
+                    "type": "response_item",
+                    "ordinal": 10,
+                    "timestamp": "2026-12-21T06:40:00Z",
+                    "payload": {"type": "message", "role": "assistant", "phase": "final_answer", "content": [{"type": "output_text", "text": "Both Colab notebooks are ready."}]},
+                },
+                # Turn 2: Codex subagent worker report (UUIDv7 client_id) -> assistant asks USER GATE -> MUST capture as gate
+                {
+                    "type": "response_item",
+                    "payload": {
+                        "type": "message",
+                        "role": "user",
+                        "internal_chat_message_metadata_passthrough": {"turn_id": "t-gate"},
+                        "content": [{"type": "input_text", "text": "[PS10 web] Complete\nNotebooks verified."}],
+                    },
+                },
+                {
+                    "type": "event_msg",
+                    "payload": {
+                        "type": "item_completed",
+                        "turn_id": "t-gate",
+                        "item": {
+                            "type": "UserMessage",
+                            "client_id": "01a2975d-c729-7942-9e2f-fc87d8010c60",
+                            "content": [{"type": "text", "text": "[PS10 web] Complete\nNotebooks verified."}],
+                        },
+                    },
+                },
+                {
+                    "type": "response_item",
+                    "ordinal": 20,
+                    "timestamp": "2026-12-21T06:50:00Z",
+                    "payload": {"type": "message", "role": "assistant", "phase": "final_answer", "content": [{"type": "output_text", "text": "Preflight passed. Please reply `yes` to approve pushing `main` to `origin/main`."}]},
+                },
+                # Turn 3: Codex subagent worker report (UUIDv7 client_id) + routine acknowledgement -> MUST be ignored
+                {
+                    "type": "response_item",
+                    "payload": {
+                        "type": "message",
+                        "role": "user",
+                        "internal_chat_message_metadata_passthrough": {"turn_id": "t-worker"},
+                        "content": [{"type": "input_text", "text": "[PS10 bench] Complete\nAll synthetic checks passed."}],
+                    },
+                },
+                {
+                    "type": "event_msg",
+                    "payload": {
+                        "type": "item_completed",
+                        "turn_id": "t-worker",
+                        "item": {
+                            "type": "UserMessage",
+                            "client_id": "01a2975c-fe5b-75b0-9e2f-fc87d8010c60",
+                            "content": [{"type": "text", "text": "[PS10 bench] Complete\nAll synthetic checks passed."}],
+                        },
+                    },
+                },
+                {
+                    "type": "response_item",
+                    "ordinal": 30,
+                    "timestamp": "2026-12-21T06:51:24Z",
+                    "payload": {"type": "message", "role": "assistant", "phase": "final_answer", "content": [{"type": "output_text", "text": "PS10 training driver passed synthetic checks. Next step is Colab trial."}]},
+                },
+            ]
+            with open(rp, "w", encoding="utf-8") as f:
+                for r in rows:
+                    f.write(json.dumps(r) + "\n")
+
+            # Live mode: trailing turn 3 is non-gate UUIDv7 subagent -> returns []
+            self.assertEqual(sr.extract_codex_turns(rp, thread_id="th-sub", limit=1, backfill=False, include_kind=True), [])
+
+            # Backfill mode: recovers Turn 1 (direct) and Turn 2 (gate), excludes Turn 3
+            bf = sr.extract_codex_turns(rp, thread_id="th-sub", limit=5, backfill=True, include_kind=True)
+            self.assertEqual(len(bf), 2)
+            self.assertEqual((bf[0][1], bf[0][4]), ("status on Colab?", "direct"))
+            self.assertEqual((bf[1][1], bf[1][4]), ("User Gate: Git Push Approval", "gate"))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
