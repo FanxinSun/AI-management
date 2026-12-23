@@ -731,28 +731,32 @@ def prepare_dispatch(sender, target, text, transport, key="", raw=False, reply=F
                  gate=dict(decision="exempt", override=override))
     if (not sender.pid and os.environ.get("CODEX_THREAD_ID") and not raw and kind != "reply"
             and not re.match(r"^\s*\[(NOTICE|NO-REPLY)\]", text, re.I)):
-        event["gate"]["decision"] = "blocked"
-        event["reason"] = "Unverified Codex sender. No unique live terminal owns this thread."
-        return event
+        warn_msg = "Unverified Codex sender. No unique live terminal owns this thread."
+        event["gate"]["decision"] = "warn"
+        event["reason"] = warn_msg
+        print(f"seat lock (advisory): {warn_msg}", file=sys.stderr)
     if kind == "order":
         brief = dispatch_text(text)
         assignment = assigned_seat(brief)
         if not target.seat and assignment:
             event["seat_assignment"] = assignment
-        event["gate"]["decision"] = "override" if override else "allow"
+        if event["gate"]["decision"] == "exempt":
+            event["gate"]["decision"] = "override" if override else "allow"
         if not override:
-            allowed, reason = gate(sender.pid, target.pid, parties=(sender, target), message=text)
-            if allowed:
-                lint = os.path.join(REPO, "general", "tools", "handover-lint", "check_spec.py")
-                result = subprocess.run([sys.executable, "-I", "-B", lint, "--gate-message", text],
-                                        text=True, capture_output=True)
-                if result.returncode:
-                    allowed, reason = False, result.stderr or result.stdout or "handover check failed"
-            if not allowed:
-                event["gate"]["decision"] = "blocked"
-                event["reason"] = reason
-            elif reason:
-                print(reason, file=sys.stderr)
+            reasons = []
+            _, reason = gate(sender.pid, target.pid, parties=(sender, target), message=text)
+            if reason:
+                reasons.append(reason)
+            lint = os.path.join(REPO, "general", "tools", "handover-lint", "check_spec.py")
+            result = subprocess.run([sys.executable, "-I", "-B", lint, "--gate-message", text],
+                                    text=True, capture_output=True)
+            if result.returncode:
+                reasons.append(result.stderr or result.stdout or "handover check failed")
+            if reasons:
+                combined = "; ".join(reasons)
+                event["gate"]["decision"] = "warn"
+                event["reason"] = f"{event['reason']}; {combined}" if event.get("reason") else combined
+                print(combined, file=sys.stderr)
     return event
 
 
@@ -2465,7 +2469,7 @@ def cmd_hook(argv):
 # ---------------------------------------------------------------------------------------------------------------
 
 def gate(sender_pid, target_pid, tiers=None, rows=None, parties=None, message=""):
-    """(allow, text)."""
+    """(allow, text). Bridge policy gates are advisory-only (user ruling 2026-12-23)."""
     if OFF or os.environ.get("BRIDGE_FORCE_DISPATCH") == "1":
         return True, ""
     sender, target = parties or (Session(sender_pid), Session(target_pid))
@@ -2478,21 +2482,21 @@ def gate(sender_pid, target_pid, tiers=None, rows=None, parties=None, message=""
     if not target.seat and not prior:
         target.seat = assigned_seat(brief)
     if not target.seat:
-        return False, "seat lock: explicitly assign or register a worker seat before dispatch"
+        return True, "seat lock (advisory): explicitly assign or register a worker seat before dispatch"
     team = [] if target.kind in tiers.normal else [Session(p) for p in team_of(rows, sender_pid)
                                                    if kind_of(p) and p != target_pid]
     target.load_tier(tiers, rows)
     status, text = worker_verdict(tiers, target, team)
     if target.tier_source == "stale_pending_switch":
-        return False, ("stale_pending_switch: verify fresh model evidence with seat-lock seat %s or send_to_tty --read"
-                       % target.pid)
+        return True, ("seat lock (advisory): stale_pending_switch: verify fresh model evidence with seat-lock seat %s or send_to_tty --read"
+                      % target.pid)
     if target.mode_mismatch and not re.search(r"--sandbox\b|restricted mode authorized|approval_policy:\s*on-request|--permission-mode\b", brief, re.I):
-        return False, "seat lock: unconfigured interactive mode. Verify the worker's authorized mode or document the restriction."
+        return True, "seat lock (advisory): unconfigured interactive mode. Verify the worker's authorized mode or document the restriction."
     if status != "violation":
         return True, ("seat lock: %s: %s" % (status, text)) if status != "ok" else ""
-    reason = "seat lock: refused dispatch to %s (%s): %s. See %s" % (target.label(), target.seat, text, RULE_DOC)
-    log_decision(sender.kind, sender_pid, sender.name, "gate", reason[:200])
-    return False, reason
+    reason = "seat lock (advisory): dispatch to %s (%s): %s. See %s" % (target.label(), target.seat, text, RULE_DOC)
+    log_decision(sender.kind, sender_pid, sender.name, "gate-warn", reason[:200])
+    return True, reason
 
 
 def cmd_gate(argv):

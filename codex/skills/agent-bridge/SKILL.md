@@ -93,9 +93,9 @@ Verify sender attribution before and after sending:
 `send_to_tty.sh` inspects Claude transcripts and console buffers before sending
 so Enter will not answer an open picker dialog (`D89`/`D90`).
 
-Seat gate (2026-12-06): a manager's order to a session seated as `audit` or `runner` is refused with
-`exit 2` while that session's model and effort are not on its seat's tier (an audit strictly above the
-normal executor's, a runner strictly below it). A `--raw` send passes, so the tier can be switched.
+Seat gate (2026-12-06; advisory-only per 2026-12-23 user ruling): emits an advisory warning on stderr (`exit 0`)
+when a manager's order targets a session seated as `audit` or `runner` whose model/effort is outside its seat's
+tier, rather than blocking inter-session messages. A `--raw` send switches the tier if desired.
 `seat-lock check` shows every session's seat and tier; the rule is
 `~/AI-management/general/rules/team-seat-locks/The_Team_Seat_Lock_Rule.md`.
 

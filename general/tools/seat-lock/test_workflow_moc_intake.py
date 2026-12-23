@@ -178,8 +178,10 @@ class Transport(Fixture):
         self.assertEqual(E.agent_ancestor(start=90),806294)
 
     def test_gate_only_orders_and_dedup(self):
-        with patch.object(E,'gate',return_value=(False,'wrong tier')) as gate:
-            self.assertEqual(self.event()['gate']['decision'],'blocked')
+        with patch.object(E,'gate',return_value=(True,'seat lock (advisory): wrong tier')) as gate:
+            e = self.event()
+            self.assertEqual(e['gate']['decision'],'warn')
+            self.assertIn('wrong tier',e['reason'])
             self.assertEqual(self.event('[NO-REPLY] go')['classification'],'notice')
             self.assertEqual(self.event('/model x',raw=True)['classification'],'control')
             self.assertEqual(E.prepare_dispatch(self.manager,self.manager,'hi','terminal_bridge')['classification'],'notice')
@@ -189,7 +191,7 @@ class Transport(Fixture):
             order = self.event()
             bad = self.root/'handover-invalid.md'
             bad.write_text('No evidence here')
-            self.assertEqual(self.event(str(bad))['gate']['decision'],'blocked')
+            self.assertEqual(self.event(str(bad))['gate']['decision'],'warn')
         E.record_event(order,'uncertain')
         self.assertEqual(E.read_log(),[])
         E.record_event(order,'queued')
@@ -278,13 +280,18 @@ class WorkerPolicy(Fixture):
     def allowed(self, message='work', rows=()):
         return E.gate(806294,123,self.tiers,rows,(self.manager,self.w),message)[0]
 
+    def warned(self, message='work', rows=()):
+        return bool(E.gate(806294,123,self.tiers,rows,(self.manager,self.w),message)[1])
+
     def test_worker_ceiling_and_reserved(self):
         for model in ('gemini-4-neon-high','gemini-helium-xhigh','Orchestrator (Neon)','gemini-4-carbon-low'):
             self.live['model'] = model
-            self.assertFalse(self.allowed(),model)
+            self.assertTrue(self.allowed(),model)
+            self.assertTrue(self.warned(),model)
         for model in ('gemini-helium-high','gemini-4-hydrogen-high'):
             self.live['model'] = model
             self.assertTrue(self.allowed(),model)
+            self.assertFalse(self.warned(),model)
         self.live['model'] = 'gemini-helium-high'
         self.mock('all_agents',lambda:[(123,'agy')])
         self.mock('agy_title',lambda *a:'worker exec')
@@ -306,13 +313,17 @@ class WorkerPolicy(Fixture):
         self.mock('agy_title',lambda *a:'vessel-paper-exec')
         self.w = E.Session(123,'agy','abc')
         self.assertIn('registered=',self.w.seat_conflict)
-        self.assertFalse(self.allowed())
+        self.assertTrue(self.allowed())
+        self.assertTrue(self.warned())
         self.w.seat_conflict = ''
         self.w.seat = None
-        self.assertFalse(self.allowed())
+        self.assertTrue(self.allowed())
+        self.assertTrue(self.warned())
         self.assertTrue(self.allowed('Target Seat: prep'))
+        self.assertFalse(self.warned('Target Seat: prep'))
         self.w.seat = None
-        self.assertFalse(self.allowed('Target Seat: prep',[(1,'',806294,123,'order','')]))
+        self.assertTrue(self.allowed('Target Seat: prep',[(1,'',806294,123,'order','')]))
+        self.assertTrue(self.warned('Target Seat: prep',[(1,'',806294,123,'order','')]))
         e = E.prepare_dispatch(self.manager,self.w,'Target Executor: prep','codex_first_input')
         E.record_event(e,'queued')
         self.assertEqual(E.previous_assignment(123,'abc',E.read_log()),'executor')
@@ -320,23 +331,30 @@ class WorkerPolicy(Fixture):
 
     def test_fresh_and_explicit_dual(self):
         (self.root/'history.jsonl').write_text(json.dumps(dict(display='/model hydrogen',timestamp=100,conversationId='abc')))
-        self.assertFalse(self.allowed())
+        self.assertTrue(self.allowed())
+        self.assertTrue(self.warned())
         self.assertEqual(self.w.tier_source,'stale_pending_switch')
         self.live['ts'] = 101
         self.assertTrue(self.allowed())
+        self.assertFalse(self.warned())
         f = self.root/'brain/abc/.system_generated/logs/transcript_full.jsonl'
         f.parent.mkdir(parents=True)
         f.write_text(json.dumps(dict(type='PLANNER_RESPONSE',created_at=102,planner_model='neon',executor_model='hydrogen')))
-        self.assertFalse(self.allowed())
+        self.assertTrue(self.allowed())
+        self.assertTrue(self.warned())
         f.write_text(f.read_text()+'\n'+json.dumps(dict(type='PLANNER_RESPONSE',created_at=103,model='hydrogen-high')))
         self.assertTrue(self.allowed())
+        self.assertFalse(self.warned())
 
     def test_explicit_sandbox_and_default(self):
         self.mock('proc_cmdline',lambda p:['agy'])
-        self.assertFalse(self.allowed())
+        self.assertTrue(self.allowed())
+        self.assertTrue(self.warned())
         self.assertTrue(self.allowed('restricted mode authorized'))
+        self.assertFalse(self.warned('restricted mode authorized'))
         self.mock('proc_cmdline',lambda p:['agy','--permission-mode','default'])
         self.assertTrue(self.allowed())
+        self.assertFalse(self.warned())
         self.assertFalse(E._mode('codex',['codex','--sandbox','read-only'],[],'')[1])
         self.assertTrue(E._mode('codex',['codex'],[('never','danger-full-access'),('on-request','workspace-write')],'')[1])
 

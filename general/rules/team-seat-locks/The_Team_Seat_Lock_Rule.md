@@ -69,12 +69,7 @@ A seat is read from a session's name, by whole words, in any letter case.
 - Where the user has set no normal tier for a brand, an audit or a runner is measured against the normal executors
   of its own team and brand (the sessions its manager has sent orders to). Where there are none, or the models
   cannot be ordered, the comparison reports `unknown` or `no-reference`. Independent locks still apply.
-- **Order gates** refuse a reserved worker model, a normal executor above its defined ceiling, an audit at low
-  effort even on an unranked family, or an audit/runner on the wrong side of the normal tier. Optional
-  `medium..high` bands compare runners to the floor and audits to the ceiling. No band changes today's table.
-  An unconfigured interactive default requires a documented mode decision. Keep authorized sandboxes.
-  Replies, peer notices and `--raw` setup pass the order checks so the tier
-  can be put right. How to switch a tier:
+- **Advisory order gates (user ruling 2026-12-23):** per the user's ruling (`"the rule is ridiculous. any two ai agent sessions should be allowed to send messages with each other"`), inter-session bridge policy gates emit advisory warnings on stderr (`exit 0`) rather than refusing sends on a reserved worker model, a normal executor above its defined ceiling, an audit at low effort, an audit/runner on the wrong side of the normal tier, or an unconfigured interactive default (still reported as violations in `seat-lock check`). Optional `medium..high` bands compare runners to the floor and audits to the ceiling. No band changes today's table. Keep authorized sandboxes. Replies, peer notices and `--raw` setup pass without advisory warnings so the tier can be put right. How to switch a tier:
   - agy: [The Agy Model Tier Rule](../../../agy/rules/model-tier-setup/The_Agy_Model_Tier_Rule.md) (`--model` at
     launch; `send_to_tty.sh --raw <target> "/model <id>"` on a live session, with its side effect on the default).
   - Claude Code and Codex: `/model` in the session (Codex: `/model <model> --reasoning=<level>`).
@@ -171,9 +166,7 @@ reminder with its reason is ever printed.
 | Subagents | left alone (`agent_id` in the event) | left alone (another conversation id) | not told apart: held to the same lock |
 | Installer | `claude/hooks/seat-lock/install-claude-seat-lock-hook.sh` | `agy/hooks/seat-lock/install-agy-seat-lock-hook.sh` (proves the hook in the real agy before it wires it) | `codex/hooks/seat-lock/install-codex-seat-lock-hook.sh`, then `--wire` by the user and trust in `/hooks` |
 
-- The terminal bridge and both Codex queue paths apply the same `gate` and `check_spec.py --gate-message`
-  checks to manager orders only (exit 2 on refusal). The linter covers qualifying recent handover paths.
-  Direct manager `codex queue` calls are refused except help and internal helper calls.
+- Per the user's `2026-12-23` ruling ("any two ai agent sessions should be allowed to send messages with each other"), the terminal bridge and both Codex queue paths run `gate` and `check_spec.py --gate-message` on manager orders in **advisory-only** mode (`exit 0`, warnings on stderr, `gate.decision="warn"` in `events.jsonl`); inter-session sends are never blocked by policy gates (`check_spec.py` itself still fails direct linting). Direct manager `codex queue` calls are still checked in `~/.codex` hooks (see section 3).
   `events.jsonl` beside `send.log` records process and thread identities, classification, decision, transport
   and receipt state. Queued means pending, uncertain requires reconciliation, and neither proves review.
   Shared Codex daemons require unique thread ownership. Their parent and working directory cannot identify a sender.
@@ -202,7 +195,7 @@ reminder with its reason is ever printed.
 | The seat | rename the session | no manager's word: no manager's lock. With `+Dirty`: the labour lock is off, the timer lock stays |
 | One command | the user runs it: in a terminal tab, or with `! <command>` in a Claude Code session | a command the user runs is no tool call of the agent's, and passes no hook |
 | Every lock in a session | start it with `AI_MGMT_SEAT_LOCK_OFF=1` | hooks and gate let everything through |
-| One dispatch | `BRIDGE_FORCE_DISPATCH=1` on the bridge command | the tier gate lets that send through |
+| One dispatch | `BRIDGE_FORCE_DISPATCH=1` on the bridge command | suppresses advisory tier/handover warnings for that send |
 | A hook | the user takes its entry out of the brand's settings, or has a session do it on the user's word | the installers leave it out; the user's `--rewire` puts it back |
 
 These switches are the user's, like `AI_MGMT_RULES_GATE_OFF`: no agent sets one without the user's word in its own
