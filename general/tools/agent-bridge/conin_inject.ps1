@@ -185,10 +185,41 @@ function Get-PromptInfo([string]$scr, [string]$kind, [string]$preBox, [string]$n
       }
     }
   }
+  $ruleIdxAll = @()
+  for ($idx = 0; $idx -lt $lines.Count; $idx++) {
+    if ((Get-CharCount $lines[$idx] $ruleChar) -ge 20) { $ruleIdxAll += $idx }
+  }
   $hdrMatches = [regex]::Matches($tail25, $headerRe)
   $afterHdr = if ($hdrMatches.Count -gt 0) { $tail25.Substring($hdrMatches[$hdrMatches.Count - 1].Index) } else { '' }
   if ($kind -eq 'agy' -and $afterHdr -and ($afterHdr -match $optRe) -and ($afterHdr -notmatch '(?i)Allow once|Always allow|Do you trust the contents of this') -and (($tail6 -match $modalHintRe) -or (-not $hasLiveBoxBelowOpt))) {
     return [PSCustomObject]@{ State = 'limit_options'; Box = '' }
+  }
+
+  $tail60Start = [Math]::Max(0, $nonEmpty.Count - 60)
+  $tail60 = ($nonEmpty[$tail60Start..($nonEmpty.Count - 1)] -join "`n")
+  $escCloseRe = '(?i)esc\s+(?:to\s+)?close'
+  $usageBodyRe = '(?i)Weekly Limit Remaining|Five Hour Limit Remaining|Models within this group:|Within each group, models share|Models & Quota|Remaining AI Credits|GEMINI MODELS|CLAUDE AND GPT MODELS'
+  $usageScrollRe = '(?i)pgup/pgdown\s+Page|ctrl\+home\s+Top|ctrl\+end\s+Bottom'
+  $usageExcludeRe = '(?i)Allow once|Always allow|Do you trust the contents of this|No, deny tool call|Yes, grant permission'
+  $usageFooterExcludeRe = '(?i)enter\s+(?:to\s+)?(?:select|confirm|continue)|tab to amend|esc\s+to\s+cancel'
+  if ($kind -eq 'agy' -and ($tail6 -match $escCloseRe) -and ($tail6 -notmatch $usageFooterExcludeRe) -and ($tail25 -notmatch $usageExcludeRe) -and (($tail6 -match $usageScrollRe) -or ($tail60 -match $usageBodyRe))) {
+    $escCloseIdx = -1
+    for ($idx = $lines.Count - 1; $idx -ge [Math]::Max(0, $lines.Count - 15); $idx--) {
+      if ($lines[$idx] -match $escCloseRe) { $escCloseIdx = $idx; break }
+    }
+    $hasLiveBoxBelowClose = $false
+    if ($escCloseIdx -ge 0 -and $ruleIdxAll.Count -ge 2) {
+      $minK = [Math]::Max(0, $ruleIdxAll.Count - 4)
+      for ($k = $ruleIdxAll.Count - 2; $k -ge $minK; $k--) {
+        if ($ruleIdxAll[$k] -gt $escCloseIdx) {
+          $rawBox = ($lines[($ruleIdxAll[$k] + 1)..($ruleIdxAll[$k + 1] - 1)] -join "`n").Replace([char]0x00A0, ' ').TrimStart()
+          if ($rawBox.StartsWith('>')) { $hasLiveBoxBelowClose = $true; break }
+        }
+      }
+    }
+    if (-not $hasLiveBoxBelowClose) {
+      return [PSCustomObject]@{ State = 'usage_panel'; Box = '' }
+    }
   }
 
   $tailStart = [Math]::Max(0, $nonEmpty.Count - 4)
@@ -317,6 +348,16 @@ if ($env:BRIDGE_SELFTEST -eq '1') {
   Assert-State 'agy-modal-esc-dismiss' (Get-PromptInfo $aEscDismiss 'agy' '' '') 'dialog'
   $aEscClose = "Usage panel`n$r`nesc Close"
   Assert-State 'agy-modal-esc-close' (Get-PromptInfo $aEscClose 'agy' '' '') 'dialog'
+  $aUsage = "GEMINI MODELS`n  Models within this group: Gemini 4 Neon, Gemini 4 Hydrogen`n  Weekly Limit Remaining`n    [░░░░░░░░] 12.00%`n  Five Hour Limit Remaining`n    Disabled: You have hit your weekly limit`n  Within each group, models share a weekly limit and a 5-hour limit.`n  ↑/↓ Scroll · pgup/pgdown Page · ctrl+end Bottom · ctrl+home Top · esc Close`n? for shortcuts   auto · Gemini 4 Hydrogen (High) · high  ● STOPPED  e1 executor"
+  Assert-State 'agy-usage-panel-full' (Get-PromptInfo $aUsage 'agy' '' '') 'usage_panel'
+  $aUsageNarrow = "CLAUDE AND GPT MODELS`n  Weekly Limit Remaining 0.00%`n  ↑/↓ Scroll · pgup/pgdown Page`n  ctrl+end Bottom · ctrl+home Top`n  esc Close`n? for shortcuts  STOPPED"
+  Assert-State 'agy-usage-panel-narrow' (Get-PromptInfo $aUsageNarrow 'agy' '' '') 'usage_panel'
+  $aUsageQuotaPage = "Models & Quota`n  Remaining AI Credits: 100`n$r`n  esc Close"
+  Assert-State 'agy-usage-panel-models-quota' (Get-PromptInfo $aUsageQuotaPage 'agy' '' '') 'usage_panel'
+  $aUsagePerm = "GEMINI MODELS`n  Weekly Limit Remaining 0.00%`nAllow once`nAlways allow`n  ↑/↓ Scroll · pgup/pgdown Page · ctrl+end Bottom · ctrl+home Top · esc Close"
+  Assert-State 'agy-usage-perm-dialog' (Get-PromptInfo $aUsagePerm 'agy' '' '') 'dialog'
+  $aUsageHist = "GEMINI MODELS`n  Weekly Limit Remaining 0.00%`n  ↑/↓ Scroll · pgup/pgdown Page · ctrl+end Bottom · ctrl+home Top · esc Close`n$r`n>`n$r`n? for shortcuts"
+  Assert-State 'agy-usage-scrolled-history' (Get-PromptInfo $aUsageHist 'agy' '' '') 'empty'
   $aPostBanner = "⚠ Your AI credits balance is too low to continue.`nAdd AI credits:`nhttps://antigravity.google/g1-credits?utm_source=antigravity`nargon_insufficient_credits_add_credits&email=test%40example.com`nError ID: 9fc538d6-ace5-4da3-8004-7a674203ab6a-2162-2008`n$r`n>`n$r`n? for shortcuts"
   Assert-State 'agy-post-credits-banner-empty' (Get-PromptInfo $aPostBanner 'agy' '' '') 'empty'
 
@@ -375,12 +416,19 @@ if (-not $forceSend) {
       exit 0
     }
   } else {
+    if ($isAgy -and $st -eq 'usage_panel' -and -not $noAutoEsc) {
+      [ConIn]::Send("$([char]27)")
+      Start-Sleep -Milliseconds 600
+      $initInfo = Get-PromptInfo ([ConIn]::ReadScreen()) $targetKind '' ''
+      $st = $initInfo.State
+      if ($st -eq 'empty' -or $st -eq 'text' -or $st -eq 'limit_options' -or $st -eq 'prefill_credits') { $panelNote = '_closed_usage_panel' }
+    }
     if ($isAgy -and $st -eq 'limit_options' -and -not $noAutoEsc) {
       [ConIn]::Send("$([char]27)")
       Start-Sleep -Milliseconds 600
       $initInfo = Get-PromptInfo ([ConIn]::ReadScreen()) $targetKind '' ''
       $st = $initInfo.State
-      if ($st -eq 'empty' -or $st -eq 'text' -or $st -eq 'prefill_credits') { $panelNote = '_closed_limit_panel' }
+      if ($st -eq 'empty' -or $st -eq 'text' -or $st -eq 'prefill_credits') { $panelNote += '_closed_limit_panel' }
     }
     if ($isAgy -and $st -eq 'prefill_credits' -and -not $noAutoEsc) {
       [ConIn]::Send("$([char]21)")
@@ -389,17 +437,24 @@ if (-not $forceSend) {
       $st = $initInfo.State
       if ($st -eq 'empty') { $panelNote += '_cleared_credits' }
     }
-    while (($st -eq 'dialog' -or $st -eq 'limit_options' -or $st -eq 'prefill_credits') -and $elapsed -lt $waitMax) {
+    while (($st -eq 'dialog' -or $st -eq 'usage_panel' -or $st -eq 'limit_options' -or $st -eq 'prefill_credits') -and $elapsed -lt $waitMax) {
       Start-Sleep -Seconds $poll
       $elapsed += $poll
       $initInfo = Get-PromptInfo ([ConIn]::ReadScreen()) $targetKind '' ''
       $st = $initInfo.State
+      if ($isAgy -and $st -eq 'usage_panel' -and -not $noAutoEsc) {
+        [ConIn]::Send("$([char]27)")
+        Start-Sleep -Milliseconds 600
+        $initInfo = Get-PromptInfo ([ConIn]::ReadScreen()) $targetKind '' ''
+        $st = $initInfo.State
+        if ($st -eq 'empty' -or $st -eq 'text' -or $st -eq 'limit_options' -or $st -eq 'prefill_credits') { $panelNote = '_closed_usage_panel' }
+      }
       if ($isAgy -and $st -eq 'limit_options' -and -not $noAutoEsc) {
         [ConIn]::Send("$([char]27)")
         Start-Sleep -Milliseconds 600
         $initInfo = Get-PromptInfo ([ConIn]::ReadScreen()) $targetKind '' ''
         $st = $initInfo.State
-        if ($st -eq 'empty' -or $st -eq 'text' -or $st -eq 'prefill_credits') { $panelNote = '_closed_limit_panel' }
+        if ($st -eq 'empty' -or $st -eq 'text' -or $st -eq 'prefill_credits') { $panelNote += '_closed_limit_panel' }
       }
       if ($isAgy -and $st -eq 'prefill_credits' -and -not $noAutoEsc) {
         [ConIn]::Send("$([char]21)")
@@ -409,7 +464,7 @@ if (-not $forceSend) {
         if ($st -eq 'empty') { $panelNote += '_cleared_credits' }
       }
     }
-    if ($st -eq 'dialog' -or $st -eq 'limit_options' -or $st -eq 'prefill_credits') {
+    if ($st -eq 'dialog' -or $st -eq 'usage_panel' -or $st -eq 'limit_options' -or $st -eq 'prefill_credits') {
       Write-Output "BRIDGE_STATUS:not_at_prompt:$st"
       exit 0
     }
@@ -436,7 +491,7 @@ if (($isClaude -or $isAgy) -and $st -ne 'unavailable' -and -not $forceSend) {
       Write-Output "BRIDGE_STATUS:ok$panelNote"
       exit 0
     }
-    if ($pst -eq 'dialog' -or $pst -eq 'limit_options' -or $pst -eq 'prefill_credits') {
+    if ($pst -eq 'dialog' -or $pst -eq 'usage_panel' -or $pst -eq 'limit_options' -or $pst -eq 'prefill_credits') {
       Write-Output "BRIDGE_STATUS:unsubmitted_dialog$panelNote"
       exit 0
     }

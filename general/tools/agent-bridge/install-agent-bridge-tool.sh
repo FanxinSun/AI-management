@@ -139,6 +139,24 @@ agy_cred="$(printf "Error ID: abc\n%s\n> /credits\n%s\n? for shortcuts\n" "$R" "
 agy_esc="$(printf "Modal\n%s\nesc to dismiss\n" "$R")"
 [ "$(printf "%s" "$agy_esc" | agy_prompt_state)" = "dialog" ] || exit 31
 
+agy_esc_close="$(printf "Usage panel\n%s\nesc Close\n" "$R")"
+[ "$(printf "%s" "$agy_esc_close" | agy_prompt_state)" = "dialog" ] || exit 43
+
+agy_usage="$(printf "GEMINI MODELS\n  Models within this group: Gemini 4 Neon, Gemini 4 Hydrogen\n  Weekly Limit Remaining\n    [░░░░░░░░] 12.00%%\n  Five Hour Limit Remaining\n    Disabled: You have hit your weekly limit\n  Within each group, models share a weekly limit and a 5-hour limit.\n  ↑/↓ Scroll · pgup/pgdown Page · ctrl+end Bottom · ctrl+home Top · esc Close\n? for shortcuts   auto · Gemini 4 Hydrogen (High) · high  ● STOPPED  e1 executor\n")"
+[ "$(printf "%s" "$agy_usage" | agy_prompt_state)" = "usage_panel" ] || exit 44
+
+agy_usage_narrow="$(printf "CLAUDE AND GPT MODELS\n  Weekly Limit Remaining 0.00%%\n  ↑/↓ Scroll · pgup/pgdown Page\n  ctrl+end Bottom · ctrl+home Top\n  esc Close\n? for shortcuts  STOPPED\n")"
+[ "$(printf "%s" "$agy_usage_narrow" | agy_prompt_state)" = "usage_panel" ] || exit 45
+
+agy_usage_models_quota="$(printf "Models & Quota\n  Remaining AI Credits: 100\n%s\n  esc Close\n" "$R")"
+[ "$(printf "%s" "$agy_usage_models_quota" | agy_prompt_state)" = "usage_panel" ] || exit 46
+
+agy_usage_perm="$(printf "GEMINI MODELS\n  Weekly Limit Remaining 0.00%%\nAllow once\nAlways allow\n  ↑/↓ Scroll · pgup/pgdown Page · ctrl+end Bottom · ctrl+home Top · esc Close\n")"
+[ "$(printf "%s" "$agy_usage_perm" | agy_prompt_state)" = "dialog" ] || exit 47
+
+agy_usage_hist="$(printf "GEMINI MODELS\n  Weekly Limit Remaining 0.00%%\n  ↑/↓ Scroll · pgup/pgdown Page · ctrl+end Bottom · ctrl+home Top · esc Close\n%s\n>\n%s\n? for shortcuts\n" "$R" "$R")"
+[ "$(printf "%s" "$agy_usage_hist" | agy_prompt_state)" = "empty" ] || exit 48
+
 agy_post="$(printf "⚠ Your AI credits balance is too low to continue.\nAdd AI credits:\nhttps://antigravity.google/g1-credits?utm_source=antigravity\nargon_insufficient_credits_add_credits&email=a\nError ID: 9fc538d6-ace5-4da3-8004-7a674203ab6a-2162-2008\n%s\n>\n%s\n? for shortcuts\n" "$R" "$R")"
 [ "$(printf "%s" "$agy_post" | agy_prompt_state)" = "empty" ] || exit 32
 
@@ -163,6 +181,20 @@ macos_do_script() {
 mock_res=$(deliver_macos "ttys099" "[from agy-auto-resume] resume now" 1 0 9999 agy)
 [ "$mock_res" = "sent+enter to /dev/ttys099 (closed limit panel)" ] || { echo "unexpected mock_res=$mock_res"; exit 35; }
 grep -Fq $'\''\e[27u\e'\'' "$MOCK_CALLS" || { echo "missing CSI-u dismiss in $MOCK_CALLS"; exit 36; }
+
+# Mocked deliver_macos test: usage_panel sends \e[27u\e, then delivers message with (closed /usage panel)
+: > "$MOCK_CALLS"
+MOCK_STAGE=0
+macos_tab_history() {
+  if [ "$MOCK_STAGE" -eq 0 ]; then
+    printf "GEMINI MODELS\n  Weekly Limit Remaining 12.00%%\n  ↑/↓ Scroll · pgup/pgdown Page · ctrl+end Bottom · ctrl+home Top · esc Close\n? for shortcuts  STOPPED\n"
+  else
+    printf "History\n%s\n>\n%s\n? for shortcuts\n" "$R" "$R"
+  fi
+}
+mock_res_u=$(deliver_macos "ttys099" "[from worker] done" 1 0 9999 agy)
+[ "$mock_res_u" = "sent+enter to /dev/ttys099 (closed /usage panel)" ] || { echo "unexpected mock_res_u=$mock_res_u"; exit 49; }
+grep -Fq $'\''\e[27u\e'\'' "$MOCK_CALLS" || { echo "missing CSI-u usage dismiss in $MOCK_CALLS"; exit 50; }
 
 # Concurrent lock serialization test on same fake TTY. Wall-clock stamps: on macOS (Python 3.9) time.monotonic()
 # starts near 0 in every process, so it cannot order two processes (2026-12-09).

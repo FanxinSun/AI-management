@@ -842,6 +842,33 @@ after_hdr = tail25[hdr_matches[-1].start():] if hdr_matches else ""
 if after_hdr and opt_re.search(after_hdr) and not re.search(r"Allow once|Always allow|Do you trust the contents of this", after_hdr, re.I) and (modal_hint_re.search(tail6) or not has_live_box_below_opt):
     print("limit_options")
     sys.exit(0)
+tail60 = "\n".join(non_empty[-60:])
+esc_close_re = re.compile(r"esc\s+(?:to\s+)?close", re.I)
+usage_body_re = re.compile(
+    r"Weekly Limit Remaining|Five Hour Limit Remaining|Models within this group:|Within each group, models share|Models & Quota|Remaining AI Credits|GEMINI MODELS|CLAUDE AND GPT MODELS",
+    re.I,
+)
+usage_scroll_re = re.compile(r"pgup/pgdown\s+Page|ctrl\+home\s+Top|ctrl\+end\s+Bottom", re.I)
+usage_exclude_re = re.compile(r"Allow once|Always allow|Do you trust the contents of this|No, deny tool call|Yes, grant permission", re.I)
+usage_footer_exclude_re = re.compile(r"enter\s+(?:to\s+)?(?:select|confirm|continue)|tab to amend|esc\s+to\s+cancel", re.I)
+if esc_close_re.search(tail6) and not usage_footer_exclude_re.search(tail6) and not usage_exclude_re.search(tail25) and (usage_scroll_re.search(tail6) or usage_body_re.search(tail60)):
+    esc_close_idx = -1
+    for idx in range(len(lines) - 1, max(-1, len(lines) - 16), -1):
+        if esc_close_re.search(lines[idx]):
+            esc_close_idx = idx
+            break
+    has_live_box_below_close = False
+    if esc_close_idx >= 0 and len(rule_idx) >= 2:
+        min_k = max(0, len(rule_idx) - 4)
+        for k in range(len(rule_idx) - 2, min_k - 1, -1):
+            if rule_idx[k] > esc_close_idx:
+                raw = "\n".join(lines[rule_idx[k] + 1 : rule_idx[k + 1]]).replace("\xa0", " ").lstrip()
+                if raw.startswith(">"):
+                    has_live_box_below_close = True
+                    break
+    if not has_live_box_below_close:
+        print("usage_panel")
+        sys.exit(0)
 footer = "\n".join(non_empty[-4:])
 if re.search(r"Enter to select|Enter to confirm|Esc to cancel|Esc to dismiss|Esc to close|esc dismiss|esc to dismiss|enter/esc dismiss|esc Close|enter confirm|Enter to continue|to navigate|Tab to amend|Do you trust the contents of this", footer, re.I):
     print("dialog")
@@ -918,12 +945,19 @@ deliver_linux() {  # tty msg submit is_claude tgt_pid target_kind
     elif [ "$tgt_kind" = agy ] && [ "${BRIDGE_FORCE_SEND:-0}" != 1 ]; then
       hist=$(tm capture-pane -p -t "$pane" 2>/dev/null)
       st=$(printf '%s\n' "$hist" | agy_prompt_state)
+      if [ "$st" = usage_panel ] && [ "${BRIDGE_NO_AUTO_ESC:-0}" != 1 ]; then
+        tm send-keys -t "$pane" Escape
+        sleep 0.6
+        hist=$(tm capture-pane -p -t "$pane" 2>/dev/null)
+        st=$(printf '%s\n' "$hist" | agy_prompt_state)
+        [ "$st" != usage_panel ] && panel_note=" (closed /usage panel)"
+      fi
       if [ "$st" = limit_options ] && [ "${BRIDGE_NO_AUTO_ESC:-0}" != 1 ]; then
         tm send-keys -t "$pane" Escape
         sleep 0.6
         hist=$(tm capture-pane -p -t "$pane" 2>/dev/null)
         st=$(printf '%s\n' "$hist" | agy_prompt_state)
-        [ "$st" != limit_options ] && panel_note=" (closed limit panel)"
+        [ "$st" != limit_options ] && panel_note="${panel_note} (closed limit panel)"
       fi
       if [ "$st" = prefill_credits ] && [ "${BRIDGE_NO_AUTO_ESC:-0}" != 1 ]; then
         tm send-keys -t "$pane" C-u
@@ -932,17 +966,24 @@ deliver_linux() {  # tty msg submit is_claude tgt_pid target_kind
         st=$(printf '%s\n' "$hist" | agy_prompt_state)
         [ "$st" = empty ] && panel_note="${panel_note} (cleared /credits)"
       fi
-      while { [ "$st" = dialog ] || [ "$st" = limit_options ] || [ "$st" = prefill_credits ]; } && [ "$elapsed" -lt "$wait_max" ]; do
+      while { [ "$st" = dialog ] || [ "$st" = usage_panel ] || [ "$st" = limit_options ] || [ "$st" = prefill_credits ]; } && [ "$elapsed" -lt "$wait_max" ]; do
         sleep "$poll"
         elapsed=$((elapsed + poll))
         hist=$(tm capture-pane -p -t "$pane" 2>/dev/null)
         st=$(printf '%s\n' "$hist" | agy_prompt_state)
+        if [ "$st" = usage_panel ] && [ "${BRIDGE_NO_AUTO_ESC:-0}" != 1 ]; then
+          tm send-keys -t "$pane" Escape
+          sleep 0.6
+          hist=$(tm capture-pane -p -t "$pane" 2>/dev/null)
+          st=$(printf '%s\n' "$hist" | agy_prompt_state)
+          [ "$st" != usage_panel ] && panel_note=" (closed /usage panel)"
+        fi
         if [ "$st" = limit_options ] && [ "${BRIDGE_NO_AUTO_ESC:-0}" != 1 ]; then
           tm send-keys -t "$pane" Escape
           sleep 0.6
           hist=$(tm capture-pane -p -t "$pane" 2>/dev/null)
           st=$(printf '%s\n' "$hist" | agy_prompt_state)
-          [ "$st" != limit_options ] && panel_note=" (closed limit panel)"
+          [ "$st" != limit_options ] && panel_note="${panel_note} (closed limit panel)"
         fi
         if [ "$st" = prefill_credits ] && [ "${BRIDGE_NO_AUTO_ESC:-0}" != 1 ]; then
           tm send-keys -t "$pane" C-u
@@ -952,7 +993,7 @@ deliver_linux() {  # tty msg submit is_claude tgt_pid target_kind
           [ "$st" = empty ] && panel_note="${panel_note} (cleared /credits)"
         fi
       done
-      if [ "$st" = dialog ] || [ "$st" = limit_options ] || [ "$st" = prefill_credits ]; then
+      if [ "$st" = dialog ] || [ "$st" = usage_panel ] || [ "$st" = limit_options ] || [ "$st" = prefill_credits ]; then
         echo "not sent: target not at its prompt ($st) on /dev/$tty (tmux $pane)"
         return
       fi
@@ -998,7 +1039,7 @@ deliver_linux() {  # tty msg submit is_claude tgt_pid target_kind
             empty)
               echo "sent+enter to /dev/$tty (tmux $pane)${panel_note}"
               return ;;
-            dialog|limit_options|prefill_credits)
+            dialog|usage_panel|limit_options|prefill_credits)
               echo "sent (unsubmitted: dialog appeared while submitting) to /dev/$tty (tmux $pane)${panel_note}"
               return ;;
             unknown)
@@ -1038,25 +1079,25 @@ deliver_linux() {  # tty msg submit is_claude tgt_pid target_kind
     case "$status_line" in
       ok)
         [ "$sub" = 1 ] && echo "sent+enter to /dev/$tty (windows terminal)" || echo "sent to /dev/$tty (windows terminal)" ;;
-      ok_closed_panel)
+      ok_closed_panel|ok_closed_usage_panel*)
         [ "$sub" = 1 ] && echo "sent+enter to /dev/$tty (windows terminal, closed /usage panel)" || echo "sent to /dev/$tty (windows terminal, closed /usage panel)" ;;
       ok_closed_limit_panel*|ok_cleared_credits*)
         [ "$sub" = 1 ] && echo "sent+enter to /dev/$tty (windows terminal, dismissed limit/credits prompt)" || echo "sent to /dev/$tty (windows terminal, dismissed limit/credits prompt)" ;;
       ok_unverified)
         echo "sent+enter (unverified) to /dev/$tty (windows terminal)" ;;
-      ok_unverified_closed_panel)
+      ok_unverified_closed_panel|ok_unverified_closed_usage_panel*)
         echo "sent+enter (unverified) to /dev/$tty (windows terminal, closed /usage panel)" ;;
       ok_unverified_closed_limit_panel*|ok_unverified_cleared_credits*)
         echo "sent+enter (unverified) to /dev/$tty (windows terminal, dismissed limit/credits prompt)" ;;
       unsubmitted)
         echo "sent (unsubmitted: prompt still holds text) to /dev/$tty (windows terminal)" ;;
-      unsubmitted_closed_panel)
+      unsubmitted_closed_panel|unsubmitted_closed_usage_panel*)
         echo "sent (unsubmitted: prompt still holds text) to /dev/$tty (windows terminal, closed /usage panel)" ;;
       unsubmitted_closed_limit_panel*|unsubmitted_cleared_credits*)
         echo "sent (unsubmitted: prompt still holds text) to /dev/$tty (windows terminal, dismissed limit/credits prompt)" ;;
       unsubmitted_dialog)
         echo "sent (unsubmitted: dialog appeared while submitting) to /dev/$tty (windows terminal)" ;;
-      unsubmitted_dialog_closed_panel)
+      unsubmitted_dialog_closed_panel|unsubmitted_dialog_closed_usage_panel*)
         echo "sent (unsubmitted: dialog appeared while submitting) to /dev/$tty (windows terminal, closed /usage panel)" ;;
       unsubmitted_dialog_closed_limit_panel*|unsubmitted_dialog_cleared_credits*)
         echo "sent (unsubmitted: dialog appeared while submitting) to /dev/$tty (windows terminal, dismissed limit/credits prompt)" ;;
@@ -1278,13 +1319,21 @@ deliver_macos() {  # tty msg submit is_claude tgt_pid target_kind
     hist=$(macos_tab_history "$tty")
     [ "$hist" = "__TTY_NOT_FOUND__" ] && { echo "tty not found: /dev/$tty"; return; }
     st=$(printf '%s\n' "$hist" | agy_prompt_state)
+    if [ "$st" = usage_panel ] && [ "${BRIDGE_NO_AUTO_ESC:-0}" != 1 ]; then
+      macos_do_script "$tty" $'\e[27u\e' >/dev/null
+      sleep 0.8
+      hist=$(macos_tab_history "$tty")
+      [ "$hist" = "__TTY_NOT_FOUND__" ] && { echo "tty not found: /dev/$tty"; return; }
+      st=$(printf '%s\n' "$hist" | agy_prompt_state)
+      [ "$st" != usage_panel ] && panel_note=" (closed /usage panel)"
+    fi
     if [ "$st" = limit_options ] && [ "${BRIDGE_NO_AUTO_ESC:-0}" != 1 ]; then
       macos_do_script "$tty" $'\e[27u\e' >/dev/null
       sleep 0.8
       hist=$(macos_tab_history "$tty")
       [ "$hist" = "__TTY_NOT_FOUND__" ] && { echo "tty not found: /dev/$tty"; return; }
       st=$(printf '%s\n' "$hist" | agy_prompt_state)
-      [ "$st" != limit_options ] && panel_note=" (closed limit panel)"
+      [ "$st" != limit_options ] && panel_note="${panel_note} (closed limit panel)"
     fi
     if [ "$st" = prefill_credits ] && [ "${BRIDGE_NO_AUTO_ESC:-0}" != 1 ]; then
       macos_do_script "$tty" $'\x15\e' >/dev/null
@@ -1294,19 +1343,27 @@ deliver_macos() {  # tty msg submit is_claude tgt_pid target_kind
       st=$(printf '%s\n' "$hist" | agy_prompt_state)
       [ "$st" = empty ] && panel_note="${panel_note} (cleared /credits)"
     fi
-    while { [ "$st" = dialog ] || [ "$st" = limit_options ] || [ "$st" = prefill_credits ]; } && [ "$elapsed" -lt "$wait_max" ]; do
+    while { [ "$st" = dialog ] || [ "$st" = usage_panel ] || [ "$st" = limit_options ] || [ "$st" = prefill_credits ]; } && [ "$elapsed" -lt "$wait_max" ]; do
       sleep "$poll"
       elapsed=$((elapsed + poll))
       hist=$(macos_tab_history "$tty")
       [ "$hist" = "__TTY_NOT_FOUND__" ] && { echo "tty not found: /dev/$tty"; return; }
       st=$(printf '%s\n' "$hist" | agy_prompt_state)
+      if [ "$st" = usage_panel ] && [ "${BRIDGE_NO_AUTO_ESC:-0}" != 1 ]; then
+        macos_do_script "$tty" $'\e[27u\e' >/dev/null
+        sleep 0.8
+        hist=$(macos_tab_history "$tty")
+        [ "$hist" = "__TTY_NOT_FOUND__" ] && { echo "tty not found: /dev/$tty"; return; }
+        st=$(printf '%s\n' "$hist" | agy_prompt_state)
+        [ "$st" != usage_panel ] && panel_note=" (closed /usage panel)"
+      fi
       if [ "$st" = limit_options ] && [ "${BRIDGE_NO_AUTO_ESC:-0}" != 1 ]; then
         macos_do_script "$tty" $'\e[27u\e' >/dev/null
         sleep 0.8
         hist=$(macos_tab_history "$tty")
         [ "$hist" = "__TTY_NOT_FOUND__" ] && { echo "tty not found: /dev/$tty"; return; }
         st=$(printf '%s\n' "$hist" | agy_prompt_state)
-        [ "$st" != limit_options ] && panel_note=" (closed limit panel)"
+        [ "$st" != limit_options ] && panel_note="${panel_note} (closed limit panel)"
       fi
       if [ "$st" = prefill_credits ] && [ "${BRIDGE_NO_AUTO_ESC:-0}" != 1 ]; then
         macos_do_script "$tty" $'\x15\e' >/dev/null
@@ -1317,7 +1374,7 @@ deliver_macos() {  # tty msg submit is_claude tgt_pid target_kind
         [ "$st" = empty ] && panel_note="${panel_note} (cleared /credits)"
       fi
     done
-    if [ "$st" = dialog ] || [ "$st" = limit_options ] || [ "$st" = prefill_credits ]; then
+    if [ "$st" = dialog ] || [ "$st" = usage_panel ] || [ "$st" = limit_options ] || [ "$st" = prefill_credits ]; then
       echo "not sent: target not at its prompt ($st) on /dev/$tty"
       return
     fi
@@ -1364,7 +1421,7 @@ deliver_macos() {  # tty msg submit is_claude tgt_pid target_kind
       empty)
         echo "sent+enter to /dev/$tty${panel_note}"
         return ;;
-      dialog|limit_options|prefill_credits)
+      dialog|usage_panel|limit_options|prefill_credits)
         echo "sent (unsubmitted: dialog appeared while submitting) to /dev/$tty${panel_note}"
         return ;;
       unknown)
