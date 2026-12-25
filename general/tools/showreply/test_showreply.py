@@ -826,6 +826,113 @@ class ShowReplyTests(unittest.TestCase):
                 self.assertIsNone(sr.on_stop("agy", 111, session_name="ai safety MoC-T", transcript_path=tp, conv_id=cid))
                 self.assertEqual(os.listdir(show_off), [])
 
+    def test_stop_hook_notifies_showreply_even_when_blocked(self):
+        with tempfile.TemporaryDirectory() as td:
+            # 1) agy Stop blocked by stop_reason -> still returns continue AND writes showreply entry
+            cid = "11112222-3333-4444-5555-666677778888"
+            atp = os.path.join(td, "agy_transcript.jsonl")
+            with open(atp, "w", encoding="utf-8") as f:
+                f.write(json.dumps({"step_index": 1, "type": "USER_INPUT", "content": "<USER_REQUEST>\nupdate? eta?\n</USER_REQUEST>"}) + "\n")
+                f.write(json.dumps({"step_index": 2, "type": "PLANNER_RESPONSE", "content": "ETA is 19:05 CST.", "created_at": "2026-12-25T10:48:01Z"}) + "\n")
+
+            show_agy = os.path.join(td, "show_agy")
+            os.makedirs(show_agy)
+            me_agy = sl.Named(94242, "agy", "ai safety MoC-T")
+            me_agy.conv = cid
+            with mock.patch.dict(os.environ, {"AI_MGMT_SHOWREPLY_DIR": show_agy, "WT_SESSION": ""}, clear=False), \
+                 mock.patch.object(sl, "stop_reason", return_value="executors reported; dispatch next"), \
+                 mock.patch.object(sl, "agy_request_stop", return_value=None), \
+                 mock.patch.object(sl, "offer_reason", return_value=None), \
+                 mock.patch.object(sl, "phantom_timer_reason", return_value=None):
+                os.environ.pop("AI_MGMT_SHOWREPLY_OFF", None)
+                out = sl.hook_agy("stop", {"conversationId": cid, "transcriptPath": atp, "terminationReason": "NO_TOOL_CALL"}, me=me_agy)
+                self.assertEqual(out, {"decision": "continue", "reason": "executors reported; dispatch next"})
+            agy_logs = [f for f in os.listdir(show_agy) if f.endswith(".jsonl")]
+            self.assertEqual(len(agy_logs), 1)
+            with open(os.path.join(show_agy, agy_logs[0]), encoding="utf-8") as lf:
+                self.assertEqual(json.loads(lf.read().splitlines()[0])["question"], "update? eta?")
+
+            # Cancelled turn -> returns None and writes 0 files
+            show_cancel = os.path.join(td, "show_cancel")
+            os.makedirs(show_cancel)
+            with mock.patch.dict(os.environ, {"AI_MGMT_SHOWREPLY_DIR": show_cancel, "WT_SESSION": ""}, clear=False):
+                os.environ.pop("AI_MGMT_SHOWREPLY_OFF", None)
+                self.assertIsNone(sl.hook_agy("stop", {"conversationId": cid, "transcriptPath": atp, "terminationReason": "CANCELLED"}, me=me_agy))
+            self.assertEqual(os.listdir(show_cancel), [])
+
+            # 2) Claude Stop blocked by stop_reason -> still returns block AND writes showreply entry
+            csid = "cl-blk-1"
+            ctp = os.path.join(td, "claude.jsonl")
+            with open(ctp, "w", encoding="utf-8") as f:
+                f.write(json.dumps({"type": "user", "message": {"role": "user", "content": "gate status?"}}) + "\n")
+                f.write(json.dumps({"type": "assistant", "uuid": "u-1", "timestamp": "2026-12-25T10:50:00Z", "message": {"role": "assistant", "content": [{"type": "text", "text": "All gates clear."}]}}) + "\n")
+            show_cl = os.path.join(td, "show_cl")
+            os.makedirs(show_cl)
+            me_cl = sl.Named(96161, "claude", "e1 Committee")
+            me_cl.conv = csid
+            with mock.patch.dict(os.environ, {"AI_MGMT_SHOWREPLY_DIR": show_cl, "WT_SESSION": ""}, clear=False), \
+                 mock.patch.object(sl, "_turn_rows_claude", return_value=("All gates clear.", False)), \
+                 mock.patch.object(sl, "claude_last_input", return_value="gate status?"), \
+                 mock.patch.object(sl, "stop_reason", return_value="executors reported"), \
+                 mock.patch.object(sl, "offer_reason", return_value=None), \
+                 mock.patch.object(sl, "phantom_timer_reason", return_value=None):
+                os.environ.pop("AI_MGMT_SHOWREPLY_OFF", None)
+                out_cl = sl.hook_claude("stop", {"session_id": csid, "transcript_path": ctp}, me=me_cl)
+                self.assertEqual(out_cl, {"decision": "block", "reason": "executors reported"})
+            cl_logs = [f for f in os.listdir(show_cl) if f.endswith(".jsonl")]
+            self.assertEqual(len(cl_logs), 1)
+            with open(os.path.join(show_cl, cl_logs[0]), encoding="utf-8") as lf:
+                self.assertEqual(json.loads(lf.read().splitlines()[0])["question"], "gate status?")
+
+            # 3) Codex Stop blocked by stop_reason -> still returns block AND writes showreply entry
+            tid = "01a27acf-c6ae-7f10-8713-8733a7656396"
+            rp = os.path.join(td, f"rollout-{tid}.jsonl")
+            with open(rp, "w", encoding="utf-8") as f:
+                f.write(json.dumps({"type": "response_item", "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "ps10 eta?"}]}}) + "\n")
+                f.write(json.dumps({"type": "response_item", "ordinal": 5, "timestamp": "2026-12-25T10:51:00Z", "payload": {"type": "message", "role": "assistant", "phase": "final_answer", "content": [{"type": "output_text", "text": "PS10 finishes in 10m."}]}}) + "\n")
+            show_cd = os.path.join(td, "show_cd")
+            os.makedirs(show_cd)
+            me_cd = sl.Named(95151, "codex", "ai safety Strategic MoC")
+            me_cd.conv = tid
+            with mock.patch.dict(os.environ, {"AI_MGMT_SHOWREPLY_DIR": show_cd, "WT_SESSION": ""}, clear=False), \
+                 mock.patch.object(sl, "rollout_paths", return_value=[rp]), \
+                 mock.patch.object(sl, "_turn_rows_codex", return_value=("PS10 finishes in 10m.", False)), \
+                 mock.patch.object(sl, "codex_last_input", return_value="ps10 eta?"), \
+                 mock.patch.object(sl, "defy_reason", return_value=None), \
+                 mock.patch.object(sl, "offer_reason", return_value=None), \
+                 mock.patch.object(sl, "stop_reason", return_value="executors reported"), \
+                 mock.patch.object(sl, "phantom_timer_reason", return_value=None):
+                os.environ.pop("AI_MGMT_SHOWREPLY_OFF", None)
+                out_cd = sl.hook_codex({"hook_event_name": "Stop", "session_id": tid, "stop_hook_active": False}, me=me_cd)
+                self.assertEqual(out_cd, {"decision": "block", "reason": "executors reported"})
+            cd_logs = [f for f in os.listdir(show_cd) if f.endswith(".jsonl")]
+            self.assertEqual(len(cd_logs), 1)
+            with open(os.path.join(show_cd, cd_logs[0]), encoding="utf-8") as lf:
+                self.assertEqual(json.loads(lf.read().splitlines()[0])["question"], "ps10 eta?")
+
+    def test_detect_caller_session_agy_live_heartbeat_fallback(self):
+        with tempfile.TemporaryDirectory() as td:
+            cid = "1b6d95d5-ce13-4a4c-9728-a90c426e141c"
+            seat_dir = os.path.join(td, "seat-lock")
+            os.makedirs(os.path.join(seat_dir, "agy"), exist_ok=True)
+            os.makedirs(os.path.join(seat_dir, "live"), exist_ok=True)
+            with open(os.path.join(seat_dir, "agy", "1262.json"), "w", encoding="utf-8") as f:
+                json.dump({"title": "ai safety MoC-T"}, f)
+            with open(os.path.join(seat_dir, "live", "agy-1262.json"), "w", encoding="utf-8") as f:
+                json.dump({"pid": 1262, "conversation": cid, "event": "pretool"}, f)
+            agy_home = os.path.join(td, "agy-home")
+            tp = os.path.join(agy_home, "brain", cid, ".system_generated", "logs", "transcript.jsonl")
+            os.makedirs(os.path.dirname(tp), exist_ok=True)
+            open(tp, "w", encoding="utf-8").close()
+
+            orig_isdir = sr.os.path.isdir
+            with mock.patch.dict(os.environ, {"AI_MGMT_SEAT_LOCK_DIR": seat_dir}, clear=False), \
+                 mock.patch.object(sr, "AGY_HOME", agy_home), \
+                 mock.patch.object(sr, "_proc_stat", return_value=("agy", 1, 100)), \
+                 mock.patch.object(sr.os.path, "isdir", side_effect=lambda p: False if p == "/proc/1262/fd" else orig_isdir(p)):
+                res = sr._detect_caller_session(target_pid=1262)
+            self.assertEqual(res, ("agy", 1262, "ai safety MoC-T", cid, tp))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

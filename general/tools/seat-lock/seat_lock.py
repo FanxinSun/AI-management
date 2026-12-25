@@ -2245,9 +2245,10 @@ def hook_claude(mode, data, me=None):
             return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
                                            "permissionDecisionReason": reason}}
     elif mode == "stop":
+        tp = data.get("transcript_path")
+        notify_showreply("claude", data, me, transcript_path=tp or "")
         if data.get("stop_hook_active"):
             return None
-        tp = data.get("transcript_path")
         turn_text, has_timer_or_bg = _turn_rows_claude(tp)
         reason = phantom_timer_reason("claude", me, turn_text, has_timer_or_bg)
         if reason:
@@ -2261,7 +2262,6 @@ def hook_claude(mode, data, me=None):
         if reason:
             log_decision("claude", me.pid, me.name, "stop", reason[:160])
             return {"decision": "block", "reason": reason}
-        notify_showreply("claude", data, me, transcript_path=tp or "")
     return None
 
 
@@ -2354,17 +2354,17 @@ def hook_agy(mode, data, me=None):
     elif mode == "stop":
         if data.get("terminationReason", "NO_TOOL_CALL") != "NO_TOOL_CALL":
             return None
-        if data.get("continuationActive"):
-            res = agy_request_stop(data, me)
-            if res:
-                return res
-            notify_showreply("agy", data, me, transcript_path=data.get("transcriptPath") or "")
-            return None
         tp = data.get("transcriptPath")
         if not tp and getattr(me, "conv", ""):
             cand = os.path.join(AGY_HOME, "brain", me.conv, ".system_generated", "logs", "transcript.jsonl")
             if os.path.isfile(cand):
                 tp = cand
+        notify_showreply("agy", data, me, transcript_path=tp or "")
+        if data.get("continuationActive"):
+            res = agy_request_stop(data, me)
+            if res:
+                return res
+            return None
         turn_text, has_timer_or_bg = _turn_rows_agy(tp)
         reason = phantom_timer_reason("agy", me, turn_text, has_timer_or_bg, fully_idle=data.get("fullyIdle"))
         if reason:
@@ -2382,7 +2382,6 @@ def hook_agy(mode, data, me=None):
         res = agy_request_stop(data, me)
         if res:
             return res
-        notify_showreply("agy", data, me, transcript_path=tp or "")
     return None
 
 
@@ -2402,9 +2401,11 @@ def hook_codex(data, me=None):
             return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
                                            "permissionDecisionReason": reason}}
     else:
+        thread = getattr(me, "conv", "")
+        rps = rollout_paths(thread)
+        notify_showreply("codex", data, me, transcript_path=rps[0] if rps else "")
         if data.get("stop_hook_active"):
             return None
-        thread = getattr(me, "conv", "")
         turn_text, has_timer_or_bg = _turn_rows_codex(thread)
         reason = phantom_timer_reason("codex", me, turn_text, has_timer_or_bg)
         if reason:
@@ -2423,8 +2424,6 @@ def hook_codex(data, me=None):
         if reason:
             log_decision("codex", me.pid, me.name, "stop", reason[:160])
             return {"decision": "block", "reason": reason}
-        rps = rollout_paths(thread)
-        notify_showreply("codex", data, me, transcript_path=rps[0] if rps else "")
     return None
 
 

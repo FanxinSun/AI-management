@@ -42,6 +42,7 @@ STATE_DIR = os.path.expanduser(
     os.environ.get("AI_MGMT_SHOWREPLY_DIR") or "~/.ai-management/direct-answers"
 )
 CODEX_HOME = os.path.expanduser(os.environ.get("CODEX_HOME") or "~/.codex")
+AGY_HOME = os.path.expanduser(os.environ.get("AGY_HOME") or "~/.gemini/antigravity-cli")
 WSL_DISTRO = os.environ.get("WSL_DISTRO_NAME", "Ubuntu")
 WT = shutil.which("wt.exe") or "/mnt/c/Users/ROG/AppData/Local/Microsoft/WindowsApps/wt.exe"
 POWERSHELL = shutil.which("powershell.exe") or "/mnt/c/WINDOWS/System32/WindowsPowerShell/v1.0/powershell.exe"
@@ -1447,7 +1448,8 @@ def _detect_caller_session(target_pid=None):
         rec_file = os.path.join(seat_dir, "agy", f"{found_pid}.json")
         if os.path.isfile(rec_file):
             try:
-                rec = json.loads(open(rec_file, "r", encoding="utf-8").read())
+                with open(rec_file, "r", encoding="utf-8") as fh:
+                    rec = json.load(fh)
                 title = str(rec.get("title") or "")
             except Exception:
                 pass
@@ -1460,12 +1462,30 @@ def _detect_caller_session(target_pid=None):
                     m = re.search(r"/brain/([0-9a-f-]{36})/", lnk)
                     if m:
                         conv_id = m.group(1)
-                        cand = os.path.join(os.path.expanduser("~/.gemini/antigravity-cli/brain"), conv_id, ".system_generated/logs/transcript.jsonl")
+                        cand = os.path.join(AGY_HOME, "brain", conv_id, ".system_generated/logs/transcript.jsonl")
                         if os.path.isfile(cand):
                             tp = cand
                         break
                 except OSError:
                     pass
+        if not conv_id or not tp:
+            for hb_file in (
+                os.path.join(seat_dir, "live", f"agy-{found_pid}.json"),
+                os.path.join(seat_dir, "heartbeat", "agy", f"{found_pid}.json"),
+            ):
+                if os.path.isfile(hb_file):
+                    try:
+                        with open(hb_file, "r", encoding="utf-8") as fh:
+                            hb = json.load(fh)
+                        conv_id = conv_id or str(hb.get("conversation") or "")
+                    except Exception:
+                        pass
+                if conv_id and not tp:
+                    cand = os.path.join(AGY_HOME, "brain", conv_id, ".system_generated/logs/transcript.jsonl")
+                    if os.path.isfile(cand):
+                        tp = cand
+                if conv_id and tp:
+                    break
     elif found_brand == "codex":
         for hb_file in (
             os.path.join(seat_dir, "live", f"codex-{found_pid}.json"),
