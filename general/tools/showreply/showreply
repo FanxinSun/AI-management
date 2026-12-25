@@ -1324,8 +1324,21 @@ def record_and_ensure(
         }
 
 
+_SIDEBAR_SUPERVISOR_MARKERS = frozenset({"moc", "committee", "council"})
+
+
+def is_supervisor_sidebar_session(session_name):
+    """True only for MoC, Committee, or Council sessions (whole-word, case-insensitive)."""
+    words = re.findall(r"[a-z]+", str(session_name or "").lower())
+    return any(w in _SIDEBAR_SUPERVISOR_MARKERS for w in words)
+
+
 def on_stop(brand, pid, session_name="", data=None, transcript_path="", rollout_path="", conv_id=""):
     """Hook entry called by seat_lock.py when a turn ends cleanly (`Stop`)."""
+    if os.environ.get("AI_MGMT_SHOWREPLY_OFF") == "1":
+        return None
+    if os.environ.get("AI_MGMT_SHOWREPLY_ALL") != "1" and not is_supervisor_sidebar_session(session_name):
+        return None
     data = data or {}
     last_inp = str(data.get("lastUserInput") or "")
     if brand == "agy":

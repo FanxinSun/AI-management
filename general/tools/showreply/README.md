@@ -11,9 +11,10 @@ Automatically mirrors a session's final answer to any **direct user prompt** int
 2. **Untruncated transcript extraction:**
    - **agy:** Reads `transcript.jsonl` and automatically looks up sibling `transcript_full.jsonl` when `truncated_fields` contains `"content"`. Collects queued direct user prompts across the turn span.
    - **Claude Code & Codex:** Reads the session JSONL / rollout JSONL (skipping tool-only intermediate blocks and Codex `commentary` phase messages).
-3. **Automatic Stop-hook push (`seat_lock.py`):**
-   - Wired into `general/tools/seat-lock/seat_lock.py` (`notify_showreply`) whenever a `Stop` hook in `agy`, Claude Code, or Codex completes cleanly (`return None` / `{}`).
-   - Disable per-shell or temporarily with `AI_MGMT_SHOWREPLY_OFF=1`.
+3. **Automatic Stop-hook push (`seat_lock.py`) — supervisor sessions only:**
+   - Wired into `general/tools/seat-lock/seat_lock.py` (`notify_showreply`) and `agy/tools/statusline/statusline.py` (`--sync-pid`) whenever a `Stop` hook or turn finishes cleanly (`return None` / `{}`).
+   - Restricted to **`MoC`**, **`Committee`**, and **`Council`** sessions (whole-word, case-insensitive match on session name/title); other sessions (executors, runners, auditors, unnamed tabs) do not auto-open or auto-push to the sidebar.
+   - Override with `AI_MGMT_SHOWREPLY_ALL=1` to enable auto-display on any session, or disable everywhere with `AI_MGMT_SHOWREPLY_OFF=1`. Manual CLI commands (`--backfill`, `--pin`) remain available on any tab.
 4. **Concise Abstract by default + larger font (`22pt`):**
    - Long or structured answers are automatically summarized into complete sentences (a short lead verdict + up to 4 key bullets via `build_answer_abstract`, stripping verbose parentheticals, table grids, fenced code dumps, and long `file:///` paths with zero `...` ellipsis truncation) so answers fit cleanly at `22pt` without scrolling. Full text stays in `<tab-key>.jsonl` for `[f]` (toggle Full/Abstract) and `[c]` (Copy full answer).
    - `install-showreply.sh` registers a hidden `"Direct Answers"` Windows Terminal profile (`font.size: 22`, matching the terminal's comfortable zoomed size; customizable via `SHOWREPLY_FONT_SIZE=<N>`), which `showreply` passes via `wt.exe split-pane -p "Direct Answers"`.

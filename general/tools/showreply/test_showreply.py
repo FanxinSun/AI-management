@@ -705,6 +705,127 @@ class ShowReplyTests(unittest.TestCase):
             self.assertEqual((bf[0][1], bf[0][4]), ("status on Colab?", "direct"))
             self.assertEqual((bf[1][1], bf[1][4]), ("User Gate: Git Push Approval", "gate"))
 
+    def test_supervisor_only_sidebar_rule(self):
+        positives = [
+            "ai safety MoC-T",
+            "ai safety Strategic MoC",
+            "e1 Committee",
+            "Paper Topics Council agy",
+            "AI management MoC",
+        ]
+        negatives = [
+            "ai safety executor",
+            "ai safety runner",
+            "ai safety GPU lottery runner",
+            "ai safety audit",
+            "Zindi/AMD chores dealer (executor)",
+            "agy:5809",
+            "AI management",
+            "",
+            "democracy",
+            "subcommittee",
+            "councillor",
+        ]
+        for name in positives:
+            self.assertTrue(sr.is_supervisor_sidebar_session(name), name)
+            self.assertTrue(sl._is_showreply_supervisor(name), name)
+        for name in negatives:
+            self.assertFalse(sr.is_supervisor_sidebar_session(name), name)
+            self.assertFalse(sl._is_showreply_supervisor(name), name)
+
+        with tempfile.TemporaryDirectory() as td:
+            cid = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+            tp = os.path.join(td, "transcript.jsonl")
+            rows = [
+                {"step_index": 1, "type": "USER_INPUT", "content": "<USER_REQUEST>\nstatus?\n</USER_REQUEST>"},
+                {"step_index": 2, "type": "PLANNER_RESPONSE", "content": "All green.", "created_at": "2026-12-25T06:00:00Z"},
+            ]
+            with open(tp, "w", encoding="utf-8") as f:
+                for r in rows:
+                    f.write(json.dumps(r) + "\n")
+
+            def _out_files(d):
+                return [f for f in os.listdir(d) if f.endswith(".jsonl") and f != "transcript.jsonl"]
+
+            # Non-supervisor direct on_stop() -> None, 0 files written
+            with mock.patch.dict(os.environ, {"AI_MGMT_SHOWREPLY_DIR": td}, clear=False), \
+                 mock.patch.object(sr, "find_tab_interop", return_value=("/run/WSL/1_interop", "sess-non")), \
+                 mock.patch.object(sr, "is_live_pane", return_value=True):
+                os.environ.pop("AI_MGMT_SHOWREPLY_OFF", None)
+                os.environ.pop("AI_MGMT_SHOWREPLY_ALL", None)
+                self.assertIsNone(sr.on_stop("agy", 999, session_name="ai safety executor", transcript_path=tp, conv_id=cid))
+                self.assertEqual(_out_files(td), [])
+
+            # Non-supervisor via seat_lock.hook_agy -> None, 0 files, showreply never loaded
+            exec_me = sl.Named(999, "agy", "ai safety executor")
+            exec_me.conv = cid
+            data = {"conversationId": cid, "transcriptPath": tp, "terminationReason": "NO_TOOL_CALL"}
+            with mock.patch.dict(os.environ, {"AI_MGMT_SHOWREPLY_DIR": td}, clear=False), \
+                 mock.patch.object(sl, "stop_reason", return_value=None), \
+                 mock.patch.object(sl, "agy_request_stop", return_value=None), \
+                 mock.patch.object(sl, "offer_reason", return_value=None), \
+                 mock.patch.object(sl, "phantom_timer_reason", return_value=None):
+                os.environ.pop("AI_MGMT_SHOWREPLY_OFF", None)
+                os.environ.pop("AI_MGMT_SHOWREPLY_ALL", None)
+                self.assertIsNone(sl.hook_agy("stop", data, me=exec_me))
+                self.assertEqual(_out_files(td), [])
+
+            # Non-supervisor via seat_lock.hook_codex -> None, 0 files
+            tid = "01a27acf-c6ae-7f10-8713-8733a7656395"
+            rp = os.path.join(td, f"rollout-{tid}.jsonl")
+            with open(rp, "w", encoding="utf-8") as f:
+                f.write(json.dumps({"type": "response_item", "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "status?"}]}}) + "\n")
+                f.write(json.dumps({"type": "response_item", "ordinal": 1, "timestamp": "2026-12-25T06:00:00Z", "payload": {"type": "message", "role": "assistant", "phase": "final_answer", "content": [{"type": "output_text", "text": "All green."}]}}) + "\n")
+            show_codex = os.path.join(td, "codex-out")
+            os.makedirs(show_codex)
+            audit_me = sl.Named(888, "codex", "ai safety audit")
+            audit_me.conv = tid
+            with mock.patch.dict(os.environ, {"AI_MGMT_SHOWREPLY_DIR": show_codex}, clear=False), \
+                 mock.patch.object(sl, "rollout_paths", return_value=[rp]), \
+                 mock.patch.object(sl, "_turn_rows_codex", return_value=("All green.", False)), \
+                 mock.patch.object(sl, "codex_last_input", return_value="status?"), \
+                 mock.patch.object(sl, "defy_reason", return_value=None), \
+                 mock.patch.object(sl, "offer_reason", return_value=None), \
+                 mock.patch.object(sl, "stop_reason", return_value=None), \
+                 mock.patch.object(sl, "phantom_timer_reason", return_value=None):
+                os.environ.pop("AI_MGMT_SHOWREPLY_OFF", None)
+                os.environ.pop("AI_MGMT_SHOWREPLY_ALL", None)
+                self.assertIsNone(sl.hook_codex({"hook_event_name": "Stop", "session_id": tid, "stop_hook_active": False}, me=audit_me))
+                self.assertEqual(os.listdir(show_codex), [])
+
+            # Council session via seat_lock.hook_agy -> allowed
+            show_council = os.path.join(td, "council-out")
+            os.makedirs(show_council)
+            council_me = sl.Named(777, "agy", "Paper Topics Council agy")
+            council_me.conv = cid
+            with mock.patch.dict(os.environ, {"AI_MGMT_SHOWREPLY_DIR": show_council}, clear=False), \
+                 mock.patch.object(sl, "stop_reason", return_value=None), \
+                 mock.patch.object(sl, "agy_request_stop", return_value=None), \
+                 mock.patch.object(sl, "offer_reason", return_value=None), \
+                 mock.patch.object(sl, "phantom_timer_reason", return_value=None):
+                os.environ.pop("AI_MGMT_SHOWREPLY_OFF", None)
+                os.environ.pop("AI_MGMT_SHOWREPLY_ALL", None)
+                self.assertIsNone(sl.hook_agy("stop", data, me=council_me))
+                self.assertEqual(len([f for f in os.listdir(show_council) if f.endswith(".jsonl")]), 1)
+
+            # AI_MGMT_SHOWREPLY_ALL=1 allows non-supervisor; AI_MGMT_SHOWREPLY_OFF=1 still blocks even MoC
+            show_all = os.path.join(td, "all-out")
+            os.makedirs(show_all)
+            with mock.patch.dict(os.environ, {"AI_MGMT_SHOWREPLY_DIR": show_all, "AI_MGMT_SHOWREPLY_ALL": "1"}, clear=False), \
+                 mock.patch.object(sr, "find_tab_interop", return_value=("/run/WSL/1_interop", "sess-all")), \
+                 mock.patch.object(sr, "is_live_pane", return_value=True):
+                os.environ.pop("AI_MGMT_SHOWREPLY_OFF", None)
+                res = sr.on_stop("agy", 999, session_name="ai safety executor", transcript_path=tp, conv_id=cid)
+                self.assertIsNotNone(res)
+                self.assertTrue(res["ok"])
+                self.assertEqual(len([f for f in os.listdir(show_all) if f.endswith(".jsonl")]), 1)
+
+            show_off = os.path.join(td, "off-out")
+            os.makedirs(show_off)
+            with mock.patch.dict(os.environ, {"AI_MGMT_SHOWREPLY_DIR": show_off, "AI_MGMT_SHOWREPLY_ALL": "1", "AI_MGMT_SHOWREPLY_OFF": "1"}, clear=False):
+                self.assertIsNone(sr.on_stop("agy", 111, session_name="ai safety MoC-T", transcript_path=tp, conv_id=cid))
+                self.assertEqual(os.listdir(show_off), [])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

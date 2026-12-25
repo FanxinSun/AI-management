@@ -2265,6 +2265,15 @@ def hook_claude(mode, data, me=None):
     return None
 
 
+SHOWREPLY_SUPERVISOR_MARKERS = ("moc", "committee", "council")
+
+
+def _is_showreply_supervisor(name):
+    """True only for MoC, Committee, or Council sessions (whole-word, case-insensitive)."""
+    words = re.findall(r"[a-z]+", str(name or "").lower())
+    return any(w in SHOWREPLY_SUPERVISOR_MARKERS for w in words)
+
+
 def notify_showreply(brand, data, me, transcript_path=""):
     """Best-effort Stop-hook push of direct-user Q&A to the tab's Windows Terminal sidebar."""
     if (
@@ -2272,6 +2281,10 @@ def notify_showreply(brand, data, me, transcript_path=""):
         or os.environ.get("AI_MGMT_SEAT_LOCK_TEST_NAME") is not None
         or me is None
         or not getattr(me, "pid", 0)
+        or (
+            os.environ.get("AI_MGMT_SHOWREPLY_ALL") != "1"
+            and not _is_showreply_supervisor(getattr(me, "name", ""))
+        )
     ):
         return
     path = os.path.join(REPO, "general", "tools", "showreply", "showreply")
