@@ -95,7 +95,7 @@ START="$(date +%s)"
 echo "proof of $HOOK"
 echo "  agy $VER, model $MODEL, workspace $T/ws (hook \"seat-lock-proof\": PreToolUse on run_command|schedule|invoke_subagent, and Stop)"
 echo "  A. a session with no seat, with agy's own deny rule on hostname for this session ..."
-(cd "$T/ws" && AI_MGMT_SEAT_LOCK_DIR="$T/state" run_with_timeout 420 "$AGY" -p "$PA" --model "$MODEL" --print-timeout 300s \
+(cd "$T/ws" && AI_MGMT_SEAT_LOCK_DIR="$T/state" AI_MGMT_SHOWREPLY_OFF=1 run_with_timeout 420 "$AGY" -p "$PA" --model "$MODEL" --print-timeout 300s \
    --settings '{"permissions":{"deny":["command(hostname)"]}}' > "$T/a.out" 2>&1)
 RA=$?
 RB=skipped
@@ -116,7 +116,7 @@ sys.exit(0)
 PY
 then
   echo "  B. a session seated as a manager (the self-test name \"proof Committee\") ..."
-  (cd "$T/ws" && AI_MGMT_SEAT_LOCK_DIR="$T/state" AI_MGMT_SEAT_LOCK_TEST_NAME="proof Committee" run_with_timeout 420 "$AGY" -p "$PB" \
+  (cd "$T/ws" && AI_MGMT_SEAT_LOCK_DIR="$T/state" AI_MGMT_SEAT_LOCK_TEST_NAME="proof Committee" AI_MGMT_SHOWREPLY_OFF=1 run_with_timeout 420 "$AGY" -p "$PB" \
      --model "$MODEL" --print-timeout 300s > "$T/b.out" 2>&1)
   RB=$?
 else

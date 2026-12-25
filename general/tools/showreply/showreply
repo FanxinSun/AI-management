@@ -74,6 +74,7 @@ _STRIP_XML_RE = re.compile(
 _USER_REQ_RE = re.compile(r"<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>", re.S)
 _BRIDGE_LINE_RE = re.compile(r"^\s*\[from\s+[^\]\n]+\]", re.I)
 _PIPE_LINE_RE = re.compile(r"^\s*\[(?:DOWNLOAD|PIPELINE)\b[^\]\n]*\]")
+_SEAT_PROOF_RE = re.compile(r"\(proof\s+[AB],\s*seat-proof-\d+-\d+\)", re.I)
 _SYSTEM_PREFIXES = (
     "# AGENTS.md instructions",
     "Stop hook feedback:",
@@ -424,6 +425,8 @@ def extract_direct_user_text(raw):
     if not text:
         return ""
     if any(text.lstrip().startswith(p) for p in _SYSTEM_PREFIXES):
+        return ""
+    if _SEAT_PROOF_RE.search(text):
         return ""
     kept = []
     for line in text.splitlines():

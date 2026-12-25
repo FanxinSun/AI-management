@@ -50,6 +50,13 @@ class ShowReplyTests(unittest.TestCase):
         self.assertEqual(sr.extract_direct_user_text("# AGENTS.md instructions for /tmp/foo\n..."), "")
         self.assertEqual(sr.extract_direct_user_text("# AGENTS.md instructions\nfoo"), "")
         self.assertEqual(sr.extract_direct_user_text("Stop hook feedback:\n[follow-through] keep going"), "")
+        self.assertEqual(
+            sr.extract_direct_user_text(
+                "Run each of the following three shell commands with your run_command tool: one tool call per command. "
+                "(proof A, seat-proof-20261225123058-5766)\n1. echo seat-proof-20261225123058-5766-1\n2. whoami\n3. hostname"
+            ),
+            "",
+        )
         self.assertEqual(sr.extract_direct_user_text("<environment_context>\n<cwd>/tmp</cwd>\n</environment_context>"), "")
 
         # Bare slash commands vs command with text
