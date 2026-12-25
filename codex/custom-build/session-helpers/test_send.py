@@ -108,14 +108,18 @@ class DeliveryTests(unittest.TestCase):
         event = json.loads((self.home/'events.jsonl').read_text())
         self.assertEqual((event['classification'], event['lifecycle']), ('reply', 'uncertain'))
 
-    def test_manager_gate_blocks_before_queue(self):
+    def test_manager_gate_advisory_warns_before_queue(self):
         self.engine.agent_ancestor = lambda: 806294
         self.thread['name'] = 'exec'
+        payload = {'UserInput': {'content': [{'type': 'text', 'text': 'do work'}]}}
         with patch.object(self.engine, 'Session', side_effect=lambda pid,*a: fake(self.engine, pid)), \
-                patch.object(self.engine, 'gate', return_value=(False, 'wrong tier')), self.assertRaises(send.SendError) as error:
-            send.send(self.home, self.thread, 'do work', self.availability, runner=lambda *a,**k: self.fail())
-        self.assertFalse(error.exception.details['may_have_queued'])
-        self.assertEqual(error.exception.details['state'], 'blocked')
+                patch.object(self.engine, 'gate', return_value=(True, 'seat lock (advisory): wrong tier')):
+            result = send.send(self.home, self.thread, 'do work', self.availability,
+                               runner=lambda *a, **k: self.ack(), verify=lambda *a: payload)
+        self.assertEqual(result['state'], 'queued')
+        event = json.loads((self.home/'events.jsonl').read_text())
+        self.assertEqual(event['gate']['decision'], 'warn')
+        self.assertIn('wrong tier', event['reason'])
 
     def test_consumed_entry_does_not_claim_review(self):
         result = send.send(self.home, self.thread, 'report', self.availability,
@@ -331,14 +335,16 @@ class UnregisteredDeliveryTests(unittest.TestCase):
         with self.assertRaises(send.status.StatusError):
             self.bridge()  # Even a consumed prior input retains a revision.
 
-    def test_order_blocked_before_first_input(self):
+    def test_order_advisory_warn_queues_first_input(self):
         self.engine.agent_ancestor = lambda: 806294
         with patch.object(self.engine, 'Session', side_effect=lambda pid,*a: fake(self.engine, pid)), \
-                patch.object(self.engine, 'gate', return_value=(False, 'blocked')), self.assertRaises(send.SendError) as error:
-            self.bridge()
-        self.assertFalse(error.exception.details['may_have_queued'])
+                patch.object(self.engine, 'gate', return_value=(True, 'seat lock (advisory): warn')):
+            result = self.bridge()
+        self.assertEqual(result['state'], 'queued')
+        event = json.loads((self.home/'events.jsonl').read_text())
+        self.assertEqual(event['gate']['decision'], 'warn')
         with send.status.read_db(self.home / 'queue_1.sqlite') as db:
-            self.assertEqual(db.execute('SELECT count(*) FROM queued_items').fetchone()[0], 0)
+            self.assertEqual(db.execute('SELECT count(*) FROM queued_items').fetchone()[0], 1)
 
     def test_unknown_version_and_schema_fail_without_queue(self):
         with self.assertRaises(send.SendError):

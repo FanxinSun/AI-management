@@ -292,8 +292,9 @@ keystroke (§1).
     executor above the configured normal ceiling and no low-effort audit. Unknown telemetry proves nothing. On
     reserved agy models specify a non-inherited subagent model.
     - Your seat is read from your session's name: Audit or Auditor, Runner, Executor, Exec, Prep or Tree, in the
-      title your user gave or in your bridge-registered name. The bridge refuses a manager's order to an audit or
-      a runner on the wrong tier; `seat-lock check` shows what it reads.
+      title your user gave or in your bridge-registered name. Per the user's `2026-12-23` ruling ("any two ai agent
+      sessions should be allowed to send messages with each other"), the bridge emits an advisory warning (`exit 0`)
+      rather than blocking sends on seat/tier mismatches; `seat-lock check` still reports what it reads.
 32. **E32 · No idling; the timer is yours (The Team Seat Lock Rule; user, 2026-12-06).** Keep the project moving:
     while any part of your order is unblocked, work on it. Never end a turn silently: tell the manager through the
     bridge when you finish, stop or are blocked (E15), in that same turn. When you wait for a job you started, set

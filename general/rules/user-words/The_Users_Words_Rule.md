@@ -136,11 +136,13 @@ A handover that rests on no words of the user's, such as a manager's own clean-u
   something and quotes nothing. `WARN [BEYOND_HANDOVER_MISSING]`: a report has no line that begins "Beyond the
   handover". `WARN [USER_WORDS_NONE]`: the handover says it rests on no words of the user's.
 - **The bridge** (`send_to_tty.sh`). Before a session with a manager's seat sends a message that names a handover
-  by its path, the bridge runs `check_spec.py --gate-message` on it. The message is refused (exit 2, with the
-  findings) when a named handover that was changed in the last 24 hours lacks the user's words or the label, or
-  gives as the user's words what the user did not type. A `--raw` send and an executor's report are not checked.
-  Any doubt lets the send through. `BRIDGE_FORCE_DISPATCH=1` lets one send through and is the user's: no agent sets
-  it, and a refusal is reported, not worked around.
+  by its path, the bridge runs `check_spec.py --gate-message` on it. Per the user's `2026-12-23` ruling ("any two
+  ai agent sessions should be allowed to send messages with each other"), this bridge gate is advisory-only
+  (`exit 0`): when a named handover changed in the last 24 hours lacks the user's words or the label, or gives
+  as the user's words what the user did not type, the bridge prints the findings as an advisory warning on stderr
+  and still delivers the message (`check_spec.py` itself still fails direct linting). A `--raw` send and an
+  executor's report are not checked. `BRIDGE_FORCE_DISPATCH=1` suppresses these advisory warnings and is the user's
+  switch: no agent sets it.
 - **A quotation that was not typed on this machine** (another machine, a spoken word, a cleared history) is marked
   in its paragraph with the comment `<!-- user-words: skip -->` and says where it comes from. The mark is for
   that case and no other.

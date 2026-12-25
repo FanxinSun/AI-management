@@ -16,8 +16,10 @@ Executor, Exec, Prep or Tree a normal executor. Only the title the user gave sea
 also come from the bridge-registered name.
 
 - Tiers. An audit runs on a model or effort strictly above the normal executor's, a runner strictly below it,
-  compared within one brand (the model first, then the effort). The bridge refuses a manager's order to an audit or
-  a runner on the wrong tier; a `--raw` send passes, so the tier can be put right.
+  compared within one brand (the model first, then the effort). Per the user's `2026-12-23` ruling ("any two ai
+  agent sessions should be allowed to send messages with each other"), inter-session bridge policy gates
+  (seat/tier, handover, and `claude`-dispatch) are advisory-only (`exit 0`, stderr warnings): they never block
+  messages between two sessions, while seat/tier locks remain visible in `seat-lock check`.
 - The manager's least labour. A manager plans, conducts and controls. Runs, builds, installs, test runs, data
   production, and background or long jobs go to an executor or a workflow agent: a hook refuses them in a
   manager-seated session. A `+Dirty` hybrid keeps its on-topic jobs.
@@ -28,10 +30,11 @@ also come from the bridge-registered name.
 - No timer on the manager. A manager sets no wake-up, cron, loop, watch, or wait of a minute or more on itself:
   a hook refuses them. When a wait is needed the timer goes on the executor, whose report wakes the manager.
 
-Only the user lifts a lock: by the session's name, by running the command in a terminal tab or with
-`! <command>`, by `AI_MGMT_SEAT_LOCK_OFF=1` at launch, by `BRIDGE_FORCE_DISPATCH=1` for one dispatch, or by taking a
-hook's entry out (an installer puts it back only with the user's `--rewire`). No agent sets one of these, and a
-refusal is reported, not worked around. `seat-lock check` shows every session's seat, tier and lock.
+Only the user lifts a tool-use or Stop lock: by the session's name, by running the command in a terminal tab or
+with `! <command>`, by `AI_MGMT_SEAT_LOCK_OFF=1` at launch, or by taking a hook's entry out (an installer puts it
+back only with the user's `--rewire`). `BRIDGE_FORCE_DISPATCH=1` suppresses advisory bridge warnings. No agent sets
+one of these, and a refusal is reported, not worked around. `seat-lock check` shows every session's seat, tier and
+lock.
 
 Full text: ~/AI-management/general/rules/team-seat-locks/The_Team_Seat_Lock_Rule.md; planner rules P26 to P28 and
 executor rules E31, E32 in ~/AI-management/general/regulations/executor-regulations/.

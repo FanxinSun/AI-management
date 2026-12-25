@@ -50,11 +50,11 @@
 # When no correction is unambiguous, the send is refused (exit 2) with the
 # candidates listed. BRIDGE_NO_REROUTE=1 turns correction off.
 #
-# Gates (exit 2, with the reason): the dispatch gate to claude, the seat gate
-# (an audit or a runner on the wrong tier), and the handover gate (a manager's
-# message names a handover without the user's words or without the "Beyond the
-# user's words" label). BRIDGE_FORCE_DISPATCH=1 lets one send through and is
-# the user's switch: no agent sets it.
+# Advisory gates (warn on stderr, exit 0; user ruling 2026-12-23): the dispatch
+# gate to claude, the seat gate (an audit or a runner on the wrong tier), and
+# the handover gate (a manager's message names a handover without the user's
+# words or without the "Beyond the user's words" label). Any two sessions may
+# message each other. BRIDGE_FORCE_DISPATCH=1 suppresses these advisory warnings.
 
 BRIDGE="${AGY_BRIDGE_HOME:-$HOME/.claude/agy-bridge}"
 REG="$BRIDGE/sessions"
@@ -154,16 +154,27 @@ title_of() {
       python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); n=d.get("name") or ""; print(n) if str(d.get("pid"))==sys.argv[2] and n else None' \
         "$HOME/.claude/sessions/$1.json" "$1" 2>/dev/null ;;
     agy)
-      c=$(agy_conv_of "$1"); [ -n "$c" ] && [ -f "$AGY_HOME/history.jsonl" ] || return
-      grep -F "\"conversationId\":\"$c\"" "$AGY_HOME/history.jsonl" |
-        python3 -c 'import json,sys
+      local t="" sf="$HOME/.ai-management/seat-lock/agy/$1.json"
+      c=$(agy_conv_of "$1")
+      if [ -n "$c" ] && [ -f "$AGY_HOME/history.jsonl" ]; then
+        t=$(grep -F "\"conversationId\":\"$c\"" "$AGY_HOME/history.jsonl" |
+          python3 -c 'import json,sys
 t=""
 for l in sys.stdin:
     try: d=json.loads(l)
     except Exception: continue
     s=d.get("display","")
     if s.startswith("/rename "): t=s[8:].strip()
-print(t) if t else None' 2>/dev/null ;;
+print(t) if t else None' 2>/dev/null)
+      fi
+      if [ -z "$t" ] && [ -f "$sf" ]; then
+        t=$(python3 -c 'import json,sys
+try: d=json.load(open(sys.argv[1]))
+except Exception: d={}
+t=(d.get("title") or "").strip()
+if t: print(t)' "$sf" 2>/dev/null)
+      fi
+      [ -n "$t" ] && printf '%s\n' "$t" ;;
     codex)
       c=$(codex_thread_of "$1")
       [ -n "$c" ] && [ -f "$BRIDGE_CODEX_ROOT/session_index.jsonl" ] || return
@@ -453,7 +464,7 @@ enforce_agy_dispatch_gate() {  # me target_pid
       [ "$peer_k" = agy ] && [ "$peer_pid" != "$me" ] || continue
       [ "$(cwd_of "$peer_pid")" = "$mycwd" ] || continue
       if [ "$(agy_state_of "$peer_pid" "$peer_tty")" = WORKING ]; then
-        die2 "refused dispatch to $(label_of "$tgt"): peer agy session $(label_of "$peer_pid") (pid $peer_pid on $peer_tty) is still WORKING (not STOPPED). Hard rule: only when both manager and executor have finished working (both STOPPED) is dispatch to claude allowed."
+        echo "send_to_tty (advisory): dispatch to $(label_of "$tgt") while peer agy session $(label_of "$peer_pid") (pid $peer_pid on $peer_tty) is still WORKING (not STOPPED)." >&2
       fi
     done < <(all_agents)
   elif [ "$(kind_of "$tgt")" = agy ] && [ "$tgt" != "$me" ] && [ "$(cwd_of "$tgt")" = "$mycwd" ]; then
@@ -461,7 +472,7 @@ enforce_agy_dispatch_gate() {  # me target_pid
       line=$(cat "$STATE/${me}.claude_dispatched" 2>/dev/null)
       IFS='|' read -r clstart _ <<< "$line"
       if [ "$clstart" = "$(lstart_of "$me")" ]; then
-        die2 "refused dispatch to $(label_of "$tgt"): you already dispatched to claude and are awaiting claude's reply. Hard rule: finish manager + executor work (both STOPPED) BEFORE dispatching to claude."
+        echo "send_to_tty (advisory): dispatch to $(label_of "$tgt") while awaiting claude's reply." >&2
       else
         rm -f "$STATE/${me}.claude_dispatched"
       fi
@@ -488,8 +499,7 @@ enforce_seat_gate() {  # me target_pid
   py=/usr/bin/python3; [ -x "$py" ] || py=$(command -v python3 2>/dev/null)
   [ -n "$py" ] || return 0
   out=$("$py" -I -B "$eng" gate "$me" "$tgt" 2>&1 >/dev/null); rc=$?
-  [ "$rc" = 2 ] && die2 "${out#seat lock: }"
-  [ -n "$out" ] && [ "$rc" = 0 ] && echo "send_to_tty: $out" >&2
+  [ -n "$out" ] && echo "send_to_tty (advisory): ${out#seat lock: }" >&2
   return 0
 }
 
@@ -518,11 +528,11 @@ enforce_handover_gate() {  # me message
   case "$("$py" -I -B "$eng" seat "$me" 2>/dev/null)" in *")  seat=manager"*) ;; *) return 0 ;; esac
   out=$("$py" -I -B "$lint" --gate-message "$text" 2>&1 >/dev/null); rc=$?
   [ "$rc" = 2 ] || return 0
-  echo "send_to_tty: refused: a handover that this message names does not carry the user's words as The User's Words Rule asks (P29). Nothing was sent. Fix the handover, then send again:" >&2
+  echo "send_to_tty (advisory): a handover that this message names does not carry the user's words as The User's Words Rule asks (P29). Sent anyway (bridge policy gates are advisory-only):" >&2
   printf '%s\n' "$out" | sed 's/^/  /' >&2
   rule=$(cd "$(dirname "$lint")/../../rules/user-words" 2>/dev/null && pwd)
   echo "  the form of a handover's head: section 6 of ${rule:-$HOME/AI-management/general/rules/user-words}/The_Users_Words_Rule.md" >&2
-  exit 2
+  return 0
 }
 
 prepare_dispatch() {

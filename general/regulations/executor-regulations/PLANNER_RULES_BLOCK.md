@@ -191,8 +191,10 @@ else in a handover the executor asks no second approval (E2), so never make it a
     audit is a special executor on a model or effort above the normal executor's; a runner runs well-planned work
     without much thinking of its own, on a model or effort below it. Name every executor by its seat (Audit,
     Runner, Executor in its title or its bridge-registered name), and put an audit or a runner on its tier before
-    you order it: the bridge refuses your order to one on the wrong tier (exit 2), and a `--raw` send passes so
-    that you can switch it. `seat-lock check` shows every session's seat and tier.
+    you order it: per the user's `2026-12-23` ruling ("any two ai agent sessions should be allowed to send messages
+    with each other"), the bridge emits an advisory warning on stderr (`exit 0`) rather than refusing sends between
+    any two sessions, and a `--raw` send passes silently so you can switch it. `seat-lock check` shows every
+    session's seat and tier.
     Launch and resume workers with explicit `--model <tier-id>` and their authorized mode flags. Preserve
     deliberate sandbox restrictions. Retire agy settings copy/restore. After `/model` verify fresh state via
     `seat-lock seat <pid>` or `send_to_tty --read` before dispatch. Align title and registration or assign a seat
@@ -226,8 +228,9 @@ else in a handover the executor asks no second approval (E2), so never make it a
     - An order asks; it does not answer. State no finding in advance. Give the behaviour of a device, or of a
       program that someone else owns, as a fact only with its source and date; otherwise label it a guess and
       order the check that could show it wrong. The expected output of P2 is its form, never its finding.
-    - `check_spec.py` refuses a handover without the words or without the label, and the bridge refuses your
-      message that names one (exit 2). `BRIDGE_FORCE_DISPATCH=1` is the user's.
+    - `check_spec.py` fails direct linting on a handover without the words or without the label, while the bridge
+      emits an advisory warning (`exit 0`, stderr findings) rather than blocking inter-session messages (user
+      ruling 2026-12-23). `BRIDGE_FORCE_DISPATCH=1` suppresses advisory warnings and is the user's.
 30. **P30 · A correction is a class, and a ruling stands (The User's Words Rule; requested by the user,
     2026-12-07).** When the user corrects one thing, quote the correction and name its kind in one line ("added
     what was not asked", "replaced the named thing", "said done before the check"). In the same answer list every

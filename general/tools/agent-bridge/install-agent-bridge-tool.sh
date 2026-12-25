@@ -211,10 +211,11 @@ BRIDGE_FORCE_DISPATCH=""; enforce_seat_gate 1 1 || exit 25
 ' "$SCRIPT_DIR/send_to_tty.sh"
 
 # The handover gate (The User's Words Rule; general/tools/handover-lint/check_spec.py --gate-message): the
-# function finds its linter. With a stub seat engine that answers "manager" it refuses a message that names a
-# fresh handover without the user's words (exit 2), and lets through one that names a handover in the rule's form.
+# function finds its linter. With a stub seat engine that answers "manager" it emits an advisory warning (exit 0,
+# citing BEYOND_WORDS_MISSING) for a message that names a fresh handover without the user's words, and stays
+# silent on one that names a handover in the rule's form.
 # A sender without a manager's seat, a script sender, a --raw send, the user's switch and a message that names no
-# .md file are let through.
+# .md file also pass cleanly.
 cat > "$tmp_gate/seat_stub.py" <<'PY'
 import os
 print("stub (stub pid 1)  seat=%s (from stub)" % os.environ.get("STUB_SEAT", "-"))
@@ -229,7 +230,7 @@ seat_engine() { echo "$STUB"; }
 RAW="" BRIDGE_FORCE_DISPATCH=""
 export STUB_SEAT=manager
 rc=0; ( enforce_handover_gate 1 "carry out $GATE_DIR/HANDOVER_bad.md" ) 2>/dev/null || rc=$?
-[ "$rc" = 2 ] || exit 32
+[ "$rc" = 0 ] || exit 32
 ( enforce_handover_gate 1 "carry out $GATE_DIR/HANDOVER_bad.md" ) 2>&1 | grep -q "BEYOND_WORDS_MISSING" || exit 33
 enforce_handover_gate 1 "carry out $GATE_DIR/HANDOVER_ok.md" || exit 34
 enforce_handover_gate 1 "no file is named in this message" || exit 35
@@ -239,7 +240,8 @@ RAW="" BRIDGE_FORCE_DISPATCH=1; enforce_handover_gate 1 "carry out $GATE_DIR/HAN
 BRIDGE_FORCE_DISPATCH=""
 export STUB_SEAT=manager+dirty
 rc=0; ( enforce_handover_gate 1 "carry out $GATE_DIR/HANDOVER_bad.md" ) 2>/dev/null || rc=$?
-[ "$rc" = 2 ] || exit 39
+[ "$rc" = 0 ] || exit 39
+( enforce_handover_gate 1 "carry out $GATE_DIR/HANDOVER_bad.md" ) 2>&1 | grep -q "BEYOND_WORDS_MISSING" || exit 42
 export STUB_SEAT=executor; enforce_handover_gate 1 "my report on $GATE_DIR/HANDOVER_bad.md" || exit 40
 export STUB_SEAT=-; enforce_handover_gate 1 "see $GATE_DIR/HANDOVER_bad.md" || exit 41
 ' "$SCRIPT_DIR/send_to_tty.sh"
