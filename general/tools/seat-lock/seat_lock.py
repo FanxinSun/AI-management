@@ -41,6 +41,8 @@ import json
 import os
 import re
 import shlex
+import shutil
+import sqlite3
 import subprocess
 import sys
 import time
@@ -1344,6 +1346,142 @@ def _terminal_codex_titles():
         return {}
 
 
+def _parse_codex_window_title(raw):
+    """Extract the thread name from a Codex terminal window title, stripping spinner/stop icons and ' | project'."""
+    s = str(raw or "").strip()
+    if not s:
+        return ""
+    cleaned = re.sub(r"^[\u2800-\u28ff\u23f9\ufe0f\u2733]+\s+", "", s).strip()
+    if not cleaned:
+        return ""
+    if " | " not in cleaned and re.search(r"(?:^|\\)powershell\.exe$", cleaned, re.I):
+        return ""
+    return cleaned.rsplit(" | ", 1)[0].strip()
+
+
+def _wsl_interop_for_pid(pid):
+    """Find /run/WSL/<relay>_interop socket for a Linux PID under Windows Terminal."""
+    if not LINUX or not pid:
+        return ""
+    cur = pid
+    fallback = ""
+    for _ in range(16):
+        try:
+            with open(f"/proc/{cur}/stat", "r", encoding="utf-8", errors="replace") as f:
+                s = f.read()
+            comm = s[s.find("(") + 1:s.rfind(")")]
+            ppid = int(s[s.rfind(")") + 2:].split()[1])
+        except (OSError, IndexError, ValueError):
+            break
+        if comm.startswith("Relay("):
+            sock = f"/run/WSL/{cur}_interop"
+            if os.path.exists(sock):
+                return sock
+        if not fallback:
+            try:
+                with open(f"/proc/{cur}/environ", "rb") as f:
+                    for item in f.read().split(b"\0"):
+                        if item.startswith(b"WSL_INTEROP="):
+                            cand = item[len(b"WSL_INTEROP="):].decode("utf-8", "replace")
+                            if cand and os.path.exists(cand):
+                                fallback = cand
+                            break
+            except OSError:
+                pass
+        if ppid <= 1:
+            break
+        cur = ppid
+    return fallback
+
+
+_WSL_TITLE_PS = r'''
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+Add-Type -TypeDefinition @"
+using System;
+using System.Text;
+using System.Runtime.InteropServices;
+public static class CTitle {
+  [DllImport("kernel32.dll")] public static extern bool FreeConsole();
+  [DllImport("kernel32.dll", SetLastError=true)] public static extern bool AttachConsole(int pid);
+  [DllImport("kernel32.dll", CharSet=CharSet.Unicode)] public static extern uint GetConsoleTitleW(StringBuilder sb, uint n);
+}
+"@
+[CTitle]::FreeConsole() | Out-Null
+if ([CTitle]::AttachConsole(-1)) {
+  $sb = New-Object System.Text.StringBuilder 1024
+  [CTitle]::GetConsoleTitleW($sb, 1024) | Out-Null
+  Write-Output $sb.ToString()
+}
+'''
+
+
+def _wsl_codex_titles(tuis=None, refresh=False):
+    """Snapshot of WSL Windows Terminal Codex tab titles keyed by '/dev/pts/N'."""
+    if not (LINUX and os.path.isdir("/run/WSL")):
+        return {}
+    ps_exe = "/mnt/c/WINDOWS/System32/WindowsPowerShell/v1.0/powershell.exe"
+    if not os.path.isfile(ps_exe):
+        ps_exe = shutil.which("powershell.exe") or ""
+    if not ps_exe:
+        return {}
+    if tuis is None:
+        tuis = [p for p, k in all_agents() if k == "codex"]
+    if not tuis:
+        return {}
+    starts = {str(p): proc_stat(p)[1] for p in tuis}
+    cache_path = os.path.join(STATE_DIR, "live", "wsl-codex-titles.json")
+    if not refresh:
+        cached = _read_json(cache_path)
+        if (isinstance(cached, dict) and cached.get("starts") == starts
+                and time.time() - float(cached.get("ts") or 0) < 8.0):
+            return dict(cached.get("titles") or {})
+
+    procs = []
+    for pid in tuis:
+        tty = proc_tty(pid)
+        sock = _wsl_interop_for_pid(pid)
+        if not tty or not sock:
+            continue
+        env = os.environ.copy()
+        env["WSL_INTEROP"] = sock
+        try:
+            proc = subprocess.Popen(
+                [ps_exe, "-NoProfile", "-Command", _WSL_TITLE_PS],
+                env=env,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            procs.append(("/dev/" + tty, proc))
+        except OSError:
+            pass
+
+    titles = {}
+    for dev_tty, proc in procs:
+        try:
+            out, _ = proc.communicate(timeout=5)
+        except subprocess.TimeoutExpired:
+            try:
+                proc.kill()
+                proc.communicate()
+            except OSError:
+                pass
+            continue
+        except OSError:
+            continue
+        name = _parse_codex_window_title(out)
+        if name:
+            titles[dev_tty] = name if dev_tty not in titles else ""
+
+    if titles:
+        try:
+            _write_json(cache_path, {"ts": time.time(), "starts": starts, "titles": titles})
+        except OSError:
+            pass
+    return titles
+
+
 def _terminal_thread(pid, live, titles):
     """A tab title can select a live indexed thread, never grant a seat itself."""
     # Only the foreground process group owns the terminal. A suspended
@@ -1358,6 +1496,10 @@ def _terminal_thread(pid, live, titles):
     if not name or list(titles.values()).count(name) != 1:
         return ""
     matches = [tid for tid in live if codex_title(tid) == name]
+    if not matches and name.endswith(("...", "…")):
+        prefix = name.rstrip(".…").strip()
+        if len(prefix) >= 8:
+            matches = [tid for tid in live if codex_title(tid).startswith(prefix)]
     return matches[0] if len(matches) == 1 else ""
 
 
@@ -1438,9 +1580,13 @@ def codex_thread(pid, snapshot=None):
         if "live" not in snapshot:
             snapshot["live"] = _daemon_threads()
         live = snapshot["live"]
-        if live and sys.platform == "darwin":
+        if live and (sys.platform == "darwin" or (LINUX and os.path.isdir("/run/WSL"))):
             if "titles" not in snapshot:
-                snapshot["titles"] = _terminal_codex_titles()
+                snapshot["titles"] = (
+                    _terminal_codex_titles()
+                    if sys.platform == "darwin"
+                    else _wsl_codex_titles(refresh=bool(snapshot.get("refresh_titles")))
+                )
             matched = _terminal_thread(pid, live, snapshot["titles"])
             if matched is not None:
                 return matched  # conflicting evidence must not fall back to an old order
@@ -1482,6 +1628,19 @@ def codex_title(thread):
                     title = str(row["thread_name"]).replace("\n", " ").strip()
     except OSError:
         pass
+    if not title:
+        db_path = os.path.join(CODEX_HOME, "state_5.sqlite")
+        if os.path.isfile(db_path):
+            try:
+                conn = sqlite3.connect(db_path)
+                try:
+                    row = conn.execute("SELECT name FROM threads WHERE id=?", (thread,)).fetchone()
+                finally:
+                    conn.close()
+                if row and row[0]:
+                    title = str(row[0]).replace("\n", " ").strip()
+            except Exception:
+                pass
     return title
 
 
@@ -1601,8 +1760,8 @@ def claude_tier_raw(rec):
     return telemetry("claude", 0, (rec or {}).get("sessionId"), rec)[0]
 
 
-def codex_pid_for(thread):
-    snapshot = {}  # shared only within this lookup; never cache across tab switches
+def codex_pid_for(thread, refresh=False):
+    snapshot = {"refresh_titles": True} if refresh else {}  # shared only within this lookup; never cache across tab switches
     matches = [p for p, k in all_agents() if k == "codex" and thread and codex_thread(p, snapshot) == thread]
     return matches[0] if len(matches) == 1 else 0
 
@@ -2392,6 +2551,8 @@ def hook_codex(data, me=None):
     if me is None:
         thread = str(data.get("session_id") or os.environ.get("CODEX_THREAD_ID") or "").lower()
         pid = codex_pid_for(thread) if thread else agent_ancestor({"codex"})
+        if event == "Stop" and thread and not pid and _is_showreply_supervisor(codex_title(thread)):
+            pid = codex_pid_for(thread, refresh=True)
         me = Session(pid, "codex", conv=thread or None)
         heartbeat("codex", pid, {"thread": thread, "event": event})
     if event == "PreToolUse":
@@ -3314,6 +3475,48 @@ def selftest():
         cxb.conv = "00000000-0000-4000-8000-000000000003"
         eq("defy: codex hook, a turn that a bridge line started is held too",
            "Obey your user" in (hook_codex({"hook_event_name": "Stop", "stop_hook_active": False}, me=cxb) or {}).get("reason", ""), True)
+
+        # WSL Codex window title parsing, truncated terminal-title thread matching, and state_5.sqlite name fallback
+        eq("parse codex window title: spinner + project",
+           _parse_codex_window_title("⠏ ai safety Strategic MoC | zindi-amd-physical-ai..."),
+           "ai safety Strategic MoC")
+        eq("parse codex window title: plain + project",
+           _parse_codex_window_title("e1 Review | e1-delphi-lep2-fourjet"),
+           "e1 Review")
+        eq("parse codex window title: stop icon + project",
+           _parse_codex_window_title("⏹️  ai safety Strategic MoC | proj"),
+           "ai safety Strategic MoC")
+        eq("parse codex window title: default powershell ignored",
+           _parse_codex_window_title(r"Administrator: C:\WINDOWS\System32\WindowsPowerShell\v1.0\powershell.exe"),
+           "")
+        os.makedirs(CODEX_HOME, exist_ok=True)
+        dbp = os.path.join(CODEX_HOME, "state_5.sqlite")
+        conn = sqlite3.connect(dbp)
+        conn.execute("CREATE TABLE IF NOT EXISTS threads (id TEXT PRIMARY KEY, name TEXT, title TEXT)")
+        t_full = "00000000-0000-4000-8000-000000000010"
+        t_null = "00000000-0000-4000-8000-000000000011"
+        conn.execute("INSERT OR REPLACE INTO threads (id, name, title) VALUES (?, ?, ?)",
+                     (t_full, "ai safety Strategic MoC", "raw first prompt"))
+        conn.execute("INSERT OR REPLACE INTO threads (id, name, title) VALUES (?, ?, ?)",
+                     (t_null, None, "raw prompt only"))
+        conn.commit()
+        conn.close()
+        eq("codex_title: state_5 name fallback", codex_title(t_full), "ai safety Strategic MoC")
+        eq("codex_title: state_5 NULL name ignores title", codex_title(t_null), "")
+        orig_ps = globals().get("_ps")
+        try:
+            globals()["_ps"] = lambda p, f: "pts/21   1298175 1298175 codex"
+            eq("terminal_thread: exact match",
+               _terminal_thread(1298175, {t_full, t_null}, {"/dev/pts/21": "ai safety Strategic MoC"}),
+               t_full)
+            eq("terminal_thread: truncated prefix match",
+               _terminal_thread(1298175, {t_full, t_null}, {"/dev/pts/21": "ai safety Strategic..."}),
+               t_full)
+            eq("terminal_thread: unknown tty returns None",
+               _terminal_thread(1298175, {t_full}, {}),
+               None)
+        finally:
+            globals()["_ps"] = orig_ps
         CODEX_HOME = keep_codex
 
         eq("once", (once("k", "a"), once("k", "a"), once("k", "b"), once("k2", "a")), (True, False, True, True))

@@ -50,7 +50,7 @@ CLIP_EXE = shutil.which("clip.exe") or "/mnt/c/Windows/System32/clip.exe"
 SELF = os.path.realpath(__file__)
 
 TAIL_WINDOW = 512 * 1024
-MAX_TAIL_WINDOW = 4 * 1024 * 1024
+MAX_TAIL_WINDOW = 8 * 1024 * 1024
 
 _WRAPPER_TAGS = (
     "ADDITIONAL_METADATA",
@@ -788,9 +788,27 @@ def _claude_assistant_text(row):
     return content.strip() if isinstance(content, str) else ""
 
 
+def _read_claude_rows_for_turn(path):
+    """Read enough of a Claude transcript to include the user prompt for the latest assistant reply."""
+    if not path or not os.path.isfile(path):
+        return []
+    win = TAIL_WINDOW
+    size = os.path.getsize(path)
+    while True:
+        rows = _tail_jsonl_rows(path, max_bytes=win)
+        asst_indices = [i for i, r in enumerate(rows) if _claude_assistant_text(r)]
+        if asst_indices:
+            last_asst = asst_indices[-1]
+            if any(_claude_user_text(rows[i]) for i in range(last_asst)):
+                return rows
+        if win >= MAX_TAIL_WINDOW or win >= size:
+            return rows
+        win = min(MAX_TAIL_WINDOW, win * 2)
+
+
 def extract_claude_turns(transcript_path, session_id="", last_user_input="", limit=1, backfill=False, include_kind=False):
     """Return oldest-to-newest list of direct/user-gate Claude Code turns."""
-    rows = _tail_jsonl_rows(transcript_path, max_bytes=TAIL_WINDOW if (not backfill and limit == 1) else MAX_TAIL_WINDOW)
+    rows = _read_claude_rows_for_turn(transcript_path) if (not backfill and limit == 1) else _tail_jsonl_rows(transcript_path, max_bytes=MAX_TAIL_WINDOW)
     if not rows:
         return []
     final_indices = [idx for idx, r in enumerate(rows) if _claude_assistant_text(r)]
@@ -897,9 +915,27 @@ def _codex_is_subagent_user_row(rows, idx, msg_text):
     return bool(_CODEX_AGENT_FROM_RE.search(msg_text))
 
 
+def _read_codex_rows_for_turn(path):
+    """Read enough of a Codex rollout to include the user prompt for the latest final_answer reply."""
+    if not path or not os.path.isfile(path):
+        return []
+    win = TAIL_WINDOW
+    size = os.path.getsize(path)
+    while True:
+        rows = _tail_jsonl_rows(path, max_bytes=win)
+        asst_indices = [i for i, r in enumerate(rows) if _codex_msg_text(r, "assistant")]
+        if asst_indices:
+            last_asst = asst_indices[-1]
+            if any(_codex_msg_text(rows[i], "user") for i in range(last_asst)):
+                return rows
+        if win >= MAX_TAIL_WINDOW or win >= size:
+            return rows
+        win = min(MAX_TAIL_WINDOW, win * 2)
+
+
 def extract_codex_turns(rollout_path, thread_id="", last_user_input="", limit=1, backfill=False, include_kind=False):
     """Return oldest-to-newest list of direct/user-gate Codex turns."""
-    rows = _tail_jsonl_rows(rollout_path, max_bytes=TAIL_WINDOW if (not backfill and limit == 1) else MAX_TAIL_WINDOW)
+    rows = _read_codex_rows_for_turn(rollout_path) if (not backfill and limit == 1) else _tail_jsonl_rows(rollout_path, max_bytes=MAX_TAIL_WINDOW)
     if not rows:
         return []
     final_indices = [idx for idx, r in enumerate(rows) if _codex_msg_text(r, "assistant")]
@@ -1419,7 +1455,11 @@ def _codex_title_for_thread(thread_id):
         db_path = os.path.join(CODEX_HOME, "state_5.sqlite")
         if os.path.isfile(db_path):
             try:
-                row = sqlite3.connect(db_path).execute("SELECT title FROM threads WHERE id=?", (thread_id,)).fetchone()
+                conn = sqlite3.connect(db_path)
+                try:
+                    row = conn.execute("SELECT name FROM threads WHERE id=?", (thread_id,)).fetchone()
+                finally:
+                    conn.close()
                 if row and row[0]:
                     title = str(row[0])
             except Exception:
@@ -1501,18 +1541,44 @@ def _detect_caller_session(target_pid=None):
                 if conv_id and tp:
                     break
     elif found_brand == "codex":
-        for hb_file in (
-            os.path.join(seat_dir, "live", f"codex-{found_pid}.json"),
-            os.path.join(seat_dir, "heartbeat", "codex", f"{found_pid}.json"),
-        ):
-            if os.path.isfile(hb_file):
-                try:
-                    with open(hb_file, "r", encoding="utf-8") as fh:
-                        hb = json.load(fh)
-                    conv_id = conv_id or str(hb.get("thread") or "")
-                    title = title or str(hb.get("name") or "")
-                except Exception:
-                    pass
+        seat_py = os.path.join(os.path.dirname(os.path.dirname(SELF)), "seat-lock", "seat_lock.py")
+        if os.path.isfile(seat_py):
+            try:
+                res = subprocess.run(
+                    [sys.executable, "-I", "-B", seat_py, "thread", str(found_pid)],
+                    stdin=subprocess.DEVNULL,
+                    capture_output=True,
+                    text=True,
+                    timeout=8,
+                    check=False,
+                )
+                cand_tid = (res.stdout or "").strip()
+                if re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", cand_tid, re.I):
+                    conv_id = cand_tid
+            except Exception:
+                pass
+        proc_start = ""
+        try:
+            with open(f"/proc/{found_pid}/stat", "r", encoding="utf-8", errors="replace") as sf:
+                rest = sf.read().rsplit(") ", 1)[1].split()
+            proc_start = "t" + rest[19]
+        except Exception:
+            pass
+        if not conv_id:
+            for hb_file in (
+                os.path.join(seat_dir, "live", f"codex-{found_pid}.json"),
+                os.path.join(seat_dir, "heartbeat", "codex", f"{found_pid}.json"),
+            ):
+                if os.path.isfile(hb_file):
+                    try:
+                        with open(hb_file, "r", encoding="utf-8") as fh:
+                            hb = json.load(fh)
+                        if proc_start and hb.get("start") and hb.get("start") != proc_start:
+                            continue
+                        conv_id = conv_id or str(hb.get("thread") or "")
+                        title = title or str(hb.get("name") or "")
+                    except Exception:
+                        pass
         if not conv_id and target_pid is None:
             conv_id = os.environ.get("CODEX_THREAD_ID", "")
         if not conv_id:
@@ -1520,10 +1586,19 @@ def _detect_caller_session(target_pid=None):
             if os.path.isfile(db_path):
                 try:
                     proc_cwd = os.readlink(f"/proc/{found_pid}/cwd")
-                    row = sqlite3.connect(db_path).execute(
-                        "SELECT id, title FROM threads WHERE cwd=? AND archived=0 ORDER BY updated_at DESC LIMIT 1",
-                        (proc_cwd,),
-                    ).fetchone()
+                    conn = sqlite3.connect(db_path)
+                    try:
+                        row = conn.execute(
+                            "SELECT id, name FROM threads WHERE cwd=? AND archived=0 AND source='cli' ORDER BY updated_at DESC LIMIT 1",
+                            (proc_cwd,),
+                        ).fetchone()
+                        if not row:
+                            row = conn.execute(
+                                "SELECT id, name FROM threads WHERE cwd=? AND archived=0 ORDER BY updated_at DESC LIMIT 1",
+                                (proc_cwd,),
+                            ).fetchone()
+                    finally:
+                        conn.close()
                     if row:
                         conv_id = str(row[0] or "")
                         if not title and row[1]:

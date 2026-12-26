@@ -977,6 +977,39 @@ class ShowReplyTests(unittest.TestCase):
         self.assertEqual(label, "User Action Needed")
         self.assertIn("run the command below", ask.lower())
 
+    def test_codex_adaptive_tail_and_title_from_name(self):
+        import sqlite3
+        with tempfile.TemporaryDirectory() as td:
+            tid = "01a27acf-c6ae-7f10-8713-8733a7656399"
+            rp = os.path.join(td, f"rollout-2026-12-26T00-00-00-{tid}.jsonl")
+            filler = "x" * 70000
+            with open(rp, "w", encoding="utf-8") as f:
+                f.write(json.dumps({"type": "response_item", "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "work aggressively on peer research"}]}}) + "\n")
+                for _ in range(10):
+                    f.write(json.dumps({"type": "compacted", "payload": {"summary": filler}}) + "\n")
+                f.write(json.dumps({"type": "response_item", "ordinal": 20, "timestamp": "2026-12-26T07:07:37Z", "payload": {"type": "message", "role": "assistant", "phase": "final_answer", "content": [{"type": "output_text", "text": "Three Codex executors are dedicated to peer research."}]}}) + "\n")
+
+            turns = sr.extract_codex_turns(rp, thread_id=tid, limit=1, backfill=False, include_kind=True)
+            self.assertEqual(len(turns), 1)
+            self.assertEqual(turns[0][1], "work aggressively on peer research")
+            self.assertEqual(turns[0][2], "Three Codex executors are dedicated to peer research.")
+            self.assertEqual(turns[0][4], "direct")
+
+            codex_home = os.path.join(td, "codex_home")
+            os.makedirs(codex_home, exist_ok=True)
+            db_path = os.path.join(codex_home, "state_5.sqlite")
+            conn = sqlite3.connect(db_path)
+            conn.execute("CREATE TABLE threads (id TEXT PRIMARY KEY, name TEXT, title TEXT)")
+            t_named = "01a27acf-c6ae-7f10-8713-8733a7656301"
+            t_unnamed = "01a27acf-c6ae-7f10-8713-8733a7656302"
+            conn.execute("INSERT INTO threads (id, name, title) VALUES (?, ?, ?)", (t_named, "ai safety Strategic MoC", "raw prompt"))
+            conn.execute("INSERT INTO threads (id, name, title) VALUES (?, ?, ?)", (t_unnamed, None, "raw prompt only"))
+            conn.commit()
+            conn.close()
+            with mock.patch.object(sr, "CODEX_HOME", codex_home):
+                self.assertEqual(sr._codex_title_for_thread(t_named), "ai safety Strategic MoC")
+                self.assertEqual(sr._codex_title_for_thread(t_unnamed), "")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
