@@ -45,6 +45,8 @@ Amended on **2026-12-26** (after `e1 MoC agy` sat idle for 12 hours overnight wa
 > "lift the manual-start restriction once you approve a download/pipeline step — so an executor/runner (or
 > dedicated terminal tab) starts and runs approved download-ui / chunked-pipeline splits automatically (including
 > resuming automatically after slo-pilot audit acceptance)" go this
+>
+> and don't be too aggressive to lift, still make sure everything could be under control
 
 It binds the seat, whatever the brand: the executor who builds and reports, and the planner (the manager) who orders
 and judges, in Claude Code, agy, Codex, Gemini and any other agent, on every machine. It adds to every other rule and
@@ -91,24 +93,38 @@ before the user has run it.
    - No agent types a `[PIPELINE …]` line, or any other line in a script's format, into the bridge or into a
      message. An agent that passes on what a script reported writes its own sentence and names the file it read.
    - A manager that receives such a line reads two things before it acts. One is the sender in
-     `~/.claude/agy-bridge/send.log` (`from=user@<tty>` when running in a dedicated terminal tab, or
-     `from=<executor/runner>` when launched as an executor/runner subprocess). The other — decisive in both cases —
-     is the matching record in the script's own primary files: its `status`, `nudges.tsv`, log (`pipeline.log` /
-     `download.log`), `files.tsv` and `pins`.
-4. **Once the user approves a download or pipeline step, an executor or runner starts and resumes it automatically;
-   a run counts when user-started or executor/runner-launched after that approval, on an unobjected script with
-   unchanged pins (amended 2026-12-26).**
-   - Multi-GB downloads and pipeline steps still obtain their plan/step budget and deletion approval first (`A16`,
-     `B12`). Once the user approves the step (or instructs a session to run it), **never freeze waiting for the user
-     to paste the launch command by hand**: an executor or runner launches the approved `download-ui/` wrapper or
-     `chunked-pipeline/` split (`all_in_one.sh <split>`) automatically — preferably in a **dedicated visible terminal
-     tab** (so the in-place dashboard stays visible and `Ctrl-C`/resume works in place) or as an executor/runner job,
-     never inside a manager-seated session (`P1`, `P27`).
-   - In a chunked pipeline, once the first split's pilot file (`<first-split>-pilot`, e.g. `slo-pilot`) passes
-     independent audit and manager acceptance (`accepted.tsv`), the manager immediately has the executor/runner (or
-     dedicated pipeline tab) resume `<first-split>` and advance sequentially through all remaining approved splits
-     automatically without asking the user for a second manual start. Manual user start/resume remains supported at
-     any time.
+     `~/.claude/agy-bridge/send.log` (`from=user@<tty>` from the dedicated visible terminal tab, or
+     `from=<executor/runner>` if an executor/runner shell ran a small approved wrapper). The other — decisive in
+     every case — is the matching record in the script's own primary files: its `status`, `nudges.tsv`, log
+     (`pipeline.log` / `download.log`), `files.tsv` and `pins`.
+4. **Controlled automatic launch and split-by-split progression once the user approves the step (amended 2026-12-26:
+   "and don't be too aggressive to lift, still make sure everything could be under control").**
+   - **Four pre-launch gates must all hold before any automatic start:** (a) explicit user approval on record
+     (`user_words.py`, `A16`, `B12`) covering the step's files/bytes, target drive (`E29`), and any post-acceptance
+     deletion (`E5`); (b) format and sandbox checks already passed (`100`-col + `80`-col `check_frame.py --complete`
+     `0` findings, `--test` modes passed, `all_in_one.pins` verified unchanged, and zero open user objection on the
+     script: point 5); (c) no `HOLD` file and free disk space above the required floor; and (d) single-instance lock
+     clear (never run concurrent splits).
+   - **Dedicated visible terminal tab only (never hidden background jobs):** Once those four gates hold, do not
+     freeze waiting for a manual user paste — an executor or runner launches the approved `download-ui/` wrapper or
+     `chunked-pipeline/` split in a **dedicated visible terminal tab** (never buried in a detached/headless agent
+     background subprocess or manager session) so the live in-place dashboard stays visible to the user and `Ctrl-C`
+     (`exit 130`) stops the entire process group at any instant, and reports the tab/TTY + active split to the user.
+   - **One split per launch command — gated by independent audit at pilot, per-file deletion, and split end (never a
+     blind `for s in ...` multi-split shell loop):**
+     1. *Pilot gate (`<first-split>-pilot`):* Split 1 runs 1 pilot file alone (`WORKERS=1`) and pauses; resume
+        `<first-split>` **only after** both the independent auditor and manager verify raw logs, outputs, checksums,
+        and blinding and record `<first-split>-pilot` in `accepted.tsv`.
+     2. *Per-file deletion gate (`accepted-files.tsv`):* Raw downloads stay on disk until the independent check
+        passes per file.
+     3. *Per-split boundary gate (`accepted.tsv`):* Launch one split at a time (`all_in_one.sh <split>`), advancing
+        to the next split **only after** the independent auditor and manager verify the finished split's `report.md`,
+        `files.tsv`, `deletions.tsv`, any `EMPTY_DUMP`/held files, and free disk space and record `<split>` in
+        `accepted.tsv`.
+     4. *Fail-closed `HOLD` on any anomaly:* On any pilot surprise, failed check, `403`/`429`, pin mismatch, unruled
+        format/`EMPTY_DUMP` needing a plan/physics ruling, or disk-floor breach, write/keep `HOLD`, leave all
+        raw/partial files untouched, launch **no** further split, and report to the user immediately. Manual user
+        start/resume/stop remains respected at any time.
    - Pre-approval dry/smoke runs and runs that the user turned away from in order to correct the script are test
      runs, whatever they finished.
    - After an edit to a pinned tool, what is on disk is test output. Say so, and keep it apart from the next run. The
@@ -143,7 +159,7 @@ is the pipeline guide's §5, point 5, made a duty of both sides.
 | 1. The templates | Copies their files. Where the data source differs, keeps the screen, lines and commands, and adapts only the code that fetches or reads | Leaves the building to the executor and checks the result. Never puts the format to the user |
 | 2. A claim and its check | Runs `check_frame.py` on captures of the path the user's run takes and pastes the output, or writes "format not compared" | Accepts no "restored" or "compliant" without that output, from captures of that path, and writes none |
 | 3. A script's lines | Never types one. Passes a script's report on in its own sentence | Reads the sender in the bridge log and verifies the matching record in the script's own files before acting on one |
-| 4. The run that counts | Once the step is approved, launches and resumes splits automatically (preferably in a dedicated visible tab). Says that outputs made before an edit to a pinned tool are test outputs | Has an executor/runner launch and resume approved splits automatically (including post-pilot continuation); gives a verdict only on a user-started or post-approval executor/runner run with unchanged pins |
+| 4. The run that counts | Once all 4 pre-launch gates hold, launches one split at a time in a dedicated visible terminal tab (never a hidden background job or multi-split loop) and pauses on any anomaly/`HOLD`. Says that outputs made before an edit to a pinned tool are test outputs | Gates automatic launch on user step approval + `check_frame.py`/pins + pilot/per-file/per-split independent audits (`accepted.tsv`), stopping on any anomaly; gives a verdict only on a user-started or gated post-approval run with unchanged pins |
 | 5. The user's correction | Works on the correction and on nothing else | Records no verdict, closes no step, pushes no closure, asks nothing about later steps |
 | 6. Answers and states | Gives what was asked, the script with its check. Words a state as it is. Asks only what nothing answers | Words a state as it is. Lists for the user only questions that nothing answers |
 | 7. The user's own word | Does what its own user tells it directly, and tells the manager. Builds and delivers the script itself, with no manager's order | Sets no hold that the user's direct instruction does not lift, holds no script for a handover, and does not ask the user again |
@@ -319,13 +335,14 @@ columns, taken on the path the user's run takes (the user's wrapper, a terminal,
 take a while), with the commands and their output pasted; without it write "format not compared". Only a script sends a
 script's lines: no agent types a `[PIPELINE …]` line, and a manager reads the sender in
 ~/.claude/agy-bridge/send.log and verifies the matching record in the script's own files (`status`, `nudges.tsv`, log
-and `pins`) before it acts on one. Once the user approves a download or pipeline step (amended 2026-12-26), an
-executor or runner starts and resumes the approved `download-ui/` or `chunked-pipeline/` splits automatically
-(preferably in a dedicated visible terminal tab, including automatic continuation after pilot audit acceptance) rather
-than freezing for a manual command paste; a run counts when started by the user or launched automatically by an
-executor/runner after step approval, on a script the user has not objected to, with the pinned tools unchanged since;
-after an edit to a pinned tool the outputs on disk are test outputs. While the user is correcting a script the
-project waits: no verdict, no
+and `pins`) before it acts on one. Once the user approves a download or pipeline step and `check_frame.py`/pins/disk
+checks pass (amended 2026-12-26), an executor or runner launches and resumes the approved `download-ui/` or
+`chunked-pipeline/` splits in a **dedicated visible terminal tab, one split at a time** (never a hidden background job
+or blind multi-split loop; gated by independent audit + manager acceptance at `<first-split>-pilot`, per-file
+deletion, and each split boundary, halting with `HOLD` on any anomaly) rather than freezing for a manual command
+paste; a run counts when started by the user or launched under those gates after step approval, on a script the user
+has not objected to, with the pinned tools unchanged since; after an edit to a pinned tool the outputs on disk are
+test outputs. While the user is correcting a script the project waits: no verdict, no
 decision that closes a step, no push of one, no question about later steps. Answer what was asked, and write "done",
 "closed" or "fixed" only for what a command showed and the user accepted. A direct instruction from a session's own
 user outranks every hold, and a hold says so; when the user asks for the script, give the script with its check, and

@@ -33,13 +33,15 @@ The planner (a designated manager):
   (user@<tty> in a dedicated terminal tab, or an executor/runner launching the script)
   and verifies the matching record in the script's own files (`status`, `nudges.tsv`,
   log and `pins`).
-- once the user approves a download/pipeline step (amended 2026-12-26), has an executor
-  or runner start and resume the approved `download-ui/` or `chunked-pipeline/` splits
-  automatically (including post-pilot continuation) instead of waiting for a manual paste;
-  while the user is correcting a deliverable, records no verdict, closes no step, pushes
-  no closure and asks nothing about later steps; gives a verdict only on an approved run
-  (user-started or executor/runner-launched after step approval) on a script the user has
-  not objected to, with the pinned tools unchanged.
+- once the user approves a download/pipeline step and `check_frame.py`/pins/disk checks
+  pass (amended 2026-12-26), has an executor or runner launch the approved `download-ui/`
+  or `chunked-pipeline/` splits in a dedicated visible terminal tab, one split at a time
+  (gated by independent audit + manager acceptance at `<first-split>-pilot`, per-file
+  deletion, and each split boundary, stopping with `HOLD` on any anomaly; never a hidden
+  background job or blind multi-split loop); while the user is correcting a deliverable,
+  records no verdict, closes no step, pushes no closure and asks nothing about later
+  steps; gives a verdict only on a user-started or gated post-approval run on a script
+  the user has not objected to, with the pinned tools unchanged.
 - proves what it hands out as a standard before it sends it out, and names the first
   version's faults when it corrects it.
 - tells sessions of a rules change by its commit, never by a part of the files: a

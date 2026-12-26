@@ -25,10 +25,10 @@ Recorded on **2026-11-25** and updated on **2026-11-26** from the two production
 
 When processing hundreds of gigabytes to multiple terabytes of remote datasets on bounded local disk over many hours or days, keeping an AI session in the loop burns tokens, hits context/usage limits, and risks unlogged edits.
 
-The **Chunked All-in-One AI-Free Pipeline** moves all downloading, processing, checking, and deletion into an unattended, resumable script that **an executor/runner launches automatically once the user approves the step (preferably in a dedicated visible terminal tab, or started by the user by hand; amended 2026-12-26)**, while keeping an **independent manager acceptance gate before any irreversible deletion**:
+The **Chunked All-in-One AI-Free Pipeline** moves all downloading, processing, checking, and deletion into an unattended, resumable script that **an executor/runner launches in a dedicated visible terminal tab, one split at a time, once the user approves the step and `check_frame.py`/pins/disk checks pass (or started by the user by hand; amended 2026-12-26)**, while keeping **strict pilot, per-file, and per-split independent audit/manager gates before any continuation or irreversible deletion**:
 
 ```text
-[Approved executor/runner (dedicated tab) or user starts/resumes one command]
+[Dedicated visible terminal tab (approved executor/runner or user): one split at a time]
    │
    ▼  (AI-free loop, file by file)
 download file ──► verify ──► process / skim ──► tool checks ──► one bridge line to Manager/Committee
@@ -42,7 +42,7 @@ download file ──► verify ──► process / skim ──► tool checks �
 **Core principles:**
 1. **Bounded disk with two-stage accept-then-delete:** each file is verified, reduced to a compact kept output (skim/book/results), and kept on disk only until the Manager's independent check accepts that file (typically 1–2 files / 10–70 s or one file-cycle overlap on disk).
 2. **AI-free execution:** downloading, processing, automated checks, deletion passes, analysis, and report generation run unattended under `caffeinate -i`.
-3. **Auto-started after step approval, resumable (amended 2026-12-26):** once the user approves the download/pipeline step (`A16`, `B12`), an executor or runner starts and resumes the splits automatically (preferably in a dedicated visible terminal tab, including resuming automatically after `<first-split>-pilot` audit acceptance; manual user start/resume also works anytime; never launched in a manager seat). `Ctrl-C` exits `130` cleanly; rerunning the exact same command resumes.
+3. **Controlled visible-tab auto-start after step approval, one split at a time (amended 2026-12-26):** once the user approves the download/pipeline step (`A16`, `B12`) and `check_frame.py`/pins/disk/`HOLD` checks pass, an executor or runner launches one split at a time in a **dedicated visible terminal tab** (never a hidden background subprocess, blind multi-split `for` loop, or manager seat) — pausing after the 1-file pilot and at each split end until independent audit + manager acceptance in `accepted.tsv`, and stopping with `HOLD` on any anomaly. `Ctrl-C` exits `130` cleanly; rerunning the exact same command resumes.
 4. **Independent verification before removal:** per-file automated checks run inside the script, and the Manager/Committee re-derives/verifies each file using independent code before appending its ID to `accepted-files.tsv`.
 5. **Cloud-to-Drive alternative (`colab-drive-fetch`):** when bulk source URLs do not need local workstation processing yet and exceed local disk or ISP bandwidth, break manifests into `<= 650 GiB/day` batches with [`colab-drive-fetch`](../../tools/colab-drive-fetch/README.md) (`plan` / `run` / `status`) to transfer straight from Colab CPU runtimes into `gdrive:` under Google Drive's `750 GB / 24h` limit.
 

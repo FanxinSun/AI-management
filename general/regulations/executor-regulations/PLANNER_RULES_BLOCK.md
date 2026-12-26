@@ -55,11 +55,14 @@ else in a handover the executor asks no second approval (E2), so never make it a
    the script's own files: its `status`, `nudges.tsv`, log and pins.
 8. **P8 · The user's correction comes first (B29; user, 2026-11-27; amended 2026-12-26).** From the user's first
    objection to a deliverable until the user says it is right: record no verdict, close no step, commit and push no
-   closure, and ask nothing about later steps. Once the user approves a download or pipeline step, have an executor
-   or runner launch and resume the approved `download-ui/` or `chunked-pipeline/` splits automatically (preferably in
-   a dedicated visible terminal tab, including automatic continuation after `<first-split>-pilot` audit acceptance)
-   rather than waiting for a manual user paste; give a verdict only on a user-started run or an executor/runner run
-   launched after step approval, on a script the user has not objected to, with the pinned tools unchanged since.
+   closure, and ask nothing about later steps. Once the user approves a download or pipeline step and
+   `check_frame.py`/pins/disk/`HOLD` checks pass, keep automatic execution strictly controlled (user, 2026-12-26:
+   "and don't be too aggressive to lift, still make sure everything could be under control"): have an executor or
+   runner launch in a **dedicated visible terminal tab** (reporting the tab/TTY so `Ctrl-C` is always available),
+   **one split per command** (never a hidden background job or blind multi-split `for` loop), gated by independent
+   audit + manager sign-off at `<first-split>-pilot`, per-file deletion (`accepted-files.tsv`), and each split end
+   (`accepted.tsv`), halting immediately with `HOLD` and reporting to the user on any anomaly; give a verdict only on
+   a user-started or gated post-approval run, on an unobjected script with unchanged pins.
 9. **P9 · A script for the user is executor work, built as a copy of the templates (B29; user, 2026-11-27; amended
    2026-12-02 and 2026-12-26).** An executor builds and delivers it, on its user's word or within its job, without waiting for your
    order (the user: “your restriction to "only a manager can ..." sucks. Executor is cheaper than manager and they

@@ -2,8 +2,8 @@
 # PROJECT pipeline: the split script: one command per split, file by file: download, the project's jobs (verify, process, check), keep until the
 # manager accepts the file, then delete its source; at the end of the split the end-of-split jobs, the facts, the report and the nudge.
 # Template (general/templates/chunked-pipeline/): e7's tools/s6_all_in_one.sh of the user's project e7-upsilon-omega, with only the project's names
-# changed. The driver is tools/pipe.py (standard library only); the downloader is tools/download_one.sh. Started automatically by an executor/runner
-# (preferably in a dedicated visible terminal tab) once the user approves the pipeline step, or by the user by hand; never by a manager session.
+# changed. The driver is tools/pipe.py (standard library only); the downloader is tools/download_one.sh. Launched one split at a time in a dedicated
+# visible terminal tab by an executor/runner once the user approves the step (gated at pilot and each split end by audit + accepted.tsv), or by the user.
 #
 # Usage:  cd /path/to/project && tools/all_in_one.sh g1         # run, or resume, split g1 (g1 g2, in this order)
 #         cd /path/to/project && tools/all_in_one.sh status     # every split; no network; creates nothing

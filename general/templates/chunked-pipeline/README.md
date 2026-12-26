@@ -208,9 +208,11 @@ reached no target, the script prints it for the user to pass on, and exits 1.
   in the next deletion pass, each logged first in `runs/<ST>/<split>/deletions.tsv` (path, bytes, sha256, utc).
 - **Accepting a split:** the manager adds a line `<split>` to `runs/<ST>/accepted.tsv`; until then the next split
   is refused (exit 4). Before the first split's pilot is accepted, with the line `<first split>-pilot`, that split
-  pauses after its first finished file and stops at once if that file fails; as soon as the independent audit and
-  manager accept `<first split>-pilot`, the manager has the executor/runner (or dedicated pipeline tab) resume
-  `<first split>` and advance through the remaining approved splits automatically (amended 2026-12-26).
+  pauses after its first finished file and stops at once if that file fails; once the independent audit and manager
+  verify and accept `<first split>-pilot`, the manager has the executor/runner resume `<first split>` in its
+  dedicated visible terminal tab and advance **one split at a time** (never an unattended multi-split shell loop,
+  pausing at every split boundary for audit + `accepted.tsv` and halting with `HOLD` on any anomaly; amended
+  2026-12-26).
 - **Holding:** `runs/<ST>/HOLD` stops the script before the next file, with nothing more deleted (`STOPPED (HOLD)`).
 
 ## Commands, settings, exit codes

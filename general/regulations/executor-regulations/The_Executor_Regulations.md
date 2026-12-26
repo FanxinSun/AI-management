@@ -211,15 +211,19 @@ standing rules: for Claude Code, `~/.claude/CLAUDE.md`.
     `general/rules/script-delivery/check_frame.py` on captures at 100 and 80 columns, taken on the path the user's
     run takes (A28). Without it, write the state as
     it is: "built, format not compared".
-27. **A27 · Only a script sends a script's lines; once the step is approved, an executor or runner starts and resumes
-    it automatically (amended 2026-12-26).** Never type a `[PIPELINE …]` line. Pass on what a script reported in your
-    own sentence, and name the file you read. Once the user approves a download or chunked-pipeline step (or orders
-    the run), start and resume the approved `download-ui/` wrapper or `chunked-pipeline/` splits automatically
-    (preferably in a dedicated visible terminal tab, including resuming automatically after pilot audit acceptance)
-    rather than freezing for a manual user paste; a run counts when started by the user or launched automatically by
-    an executor/runner after step approval on an unobjected script with unchanged pins. After an edit to a pinned
-    tool, what is on disk is test output: say so, and keep it apart from the next run. While the user is correcting a
-    script, the correction is your only work, and you answer what was asked.
+27. **A27 · Only a script sends a script's lines; controlled automatic launch in a visible tab once the step is
+    approved (amended 2026-12-26: "and don't be too aggressive to lift, still make sure everything could be under
+    control").** Never type a `[PIPELINE …]` line. Pass on what a script reported in your own sentence, and name the
+    file you read. Once the user approves a download or chunked-pipeline step (`A16`, `B12`) **and** `check_frame.py`
+    (`100`/`80`-col), `pins`, free-space floor, and `HOLD`-clear checks pass with zero open script objection, launch
+    and resume the approved `download-ui/` wrapper or `chunked-pipeline/` split in a **dedicated visible terminal
+    tab, one split at a time** (never hidden in a detached background subprocess, never a blind multi-split `for`
+    loop; pausing after the 1-file pilot and at each split end until independent audit + manager acceptance in
+    `accepted.tsv`, and halting with `HOLD` + untouched raw files on any anomaly) rather than freezing for a manual
+    user paste; a run counts when started by the user or launched under those gates after step approval on an
+    unobjected script with unchanged pins. After an edit to a pinned tool, what is on disk is test output: say so,
+    and keep it apart from the next run. While the user is correcting a script, the correction is your only work, and
+    you answer what was asked.
 28. **A28 · A checker, a fixture and a written command are proven before they are handed on.**
     - Take a checking tool's patterns from the code that produces what it checks, branch by branch, not from the
       samples you happened to see.
@@ -537,13 +541,19 @@ These are suggestions from the manager's own mistakes. Several executor failures
     - Act on a script's bridge line only after reading its sender in `~/.claude/agy-bridge/send.log` (`user@<tty>`
       in a dedicated terminal tab, or `<executor/runner>` when launched as an executor/runner subprocess) and
       verifying the matching record in the script's own primary files (`status`, `nudges.tsv`, log and `pins`).
-    - Once the user approves a download or chunked-pipeline step (`A16`, `B12`), never freeze waiting for the user to
-      paste the launch command by hand: have an executor or runner start and run the approved `download-ui/` wrapper
-      or `chunked-pipeline/` splits automatically (preferably in a dedicated visible terminal tab, and resuming
-      automatically through remaining approved splits as soon as `<first-split>-pilot` passes audit and acceptance).
-      Give a verdict only on a user-started run or an executor/runner run launched after step approval, on a script
-      the user has not objected to, with the pinned tools unchanged since. While the user is correcting the script,
-      record no verdict, close no step, push no closure and ask nothing about later steps.
+    - Once the user approves a download or chunked-pipeline step (`A16`, `B12`) and `check_frame.py` (`100`/`80`-col),
+      `pins`, free-space floor, and `HOLD`-clear checks pass with zero open script objection, do not freeze waiting
+      for a manual user paste — but keep execution strictly controlled (user, 2026-12-26: "and don't be too aggressive
+      to lift, still make sure everything could be under control"): have an executor or runner launch the approved
+      `download-ui/` wrapper or `chunked-pipeline/` split in a **dedicated visible terminal tab** (so the live
+      dashboard is visible and `Ctrl-C` stops it anytime, reporting the tab/TTY to the user), **one split per command**
+      (never a hidden background subprocess or unattended multi-split `for` loop), gated by independent audit +
+      manager sign-off at `<first-split>-pilot`, per-file deletion (`accepted-files.tsv`), and each split boundary
+      (`accepted.tsv`), halting immediately with `HOLD` and untouched raw files on any failed check, `403`/`429`, pin
+      change, unruled format/`EMPTY_DUMP`, or disk-floor breach. Give a verdict only on a user-started run or a gated
+      post-approval run, on a script the user has not objected to, with the pinned tools unchanged since. While the
+      user is correcting the script, record no verdict, close no step, push no closure and ask nothing about later
+      steps.
     - Never directly edit user-run download scripts or design/run a large-scale download yourself (P1; 2026-12-02,
       `e7 Committee`). Audit active project scripts on template/`check_frame.py` updates before user start/resume,
       and never force a combined 1-file-at-a-time driver when the user asks to separate the download.
