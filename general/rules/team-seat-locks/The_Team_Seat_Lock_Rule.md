@@ -118,15 +118,13 @@ that installed the lock and approved by the user (2026-12-09: "yes to your propo
 
 **No executor idles.** Every executor works on whatever part of its order is unblocked, and tells its manager
 through the bridge when it finishes, stops or is blocked. The manager gives a reporting executor its next order at
-once, or says why it has none. Two reminders hold this, each given once, on orders and reports of the last 24 hours:
+once, or says why it has none. Per the user's `2026-12-26` ruling, the `Stop` idle-lock reminder runs on
+**executors only** (`E32`), never on manager-level sessions (`MoC`, `Committee`, `Manager`, `Router`, `CEO`, `CTO`,
+`Planner`):
 
 - A worker receives one reminder for an unanswered live manager order on a bridge turn. Native Codex input
   matches the recipient thread and message digest. A user's own turn is exempt. A progress reply answers
   the order without establishing idle eligibility.
-- A manager receives at most one reminder per completion of a live, idle team worker after its prior order.
-  Peer managers and unrelated or busy sessions are excluded. Dispatch eligible work, or explain
-  `IDLE-REASON [worker]: awaiting user gate`, `zero unblocked non-conflicting tasks` or
-  `quota/hardware saturated`. Reasons are recorded. A new completion allows a new reminder.
 - A worker claiming a future check or waiting on a job needs an active future wakeup for that job.
   An expired timer, finished synchronous sleep or exited background process does not qualify.
 - **Sealed-vote receipts (`E41`, `P38`):** Under [`The_Reviewer_Vote_Independence_Rule.md`](../reviewer-vote-independence/The_Reviewer_Vote_Independence_Rule.md), an assigned non-manager `audit` worker answering its manager's sealed-ballot order sends bare `[R0 SEALED <voter> sha256=<64-hex> path=<file>]` without `[NOTICE]` so `seat_lock.py` records its owed `"reply"`, whereas peer or manager voters send `[NOTICE] [R0 SEALED ...]` (never converting a worker assignment into `[NOTICE]` to evade worker tier gates).

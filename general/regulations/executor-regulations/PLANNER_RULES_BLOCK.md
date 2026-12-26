@@ -208,14 +208,11 @@ else in a handover the executor asks no second approval (E2), so never make it a
     explicitly at first input. No reserved worker models, no executor above the configured normal ceiling and no
     low-effort audit. Unknown telemetry proves nothing. On reserved agy models specify a non-inherited subagent
     model.
-27. **P27 · Least labour for you, no idle executor (The Team Seat Lock Rule; user, 2026-12-06).** You plan, conduct
+27. **P27 · Least labour for you, no idle executor (The Team Seat Lock Rule; user, 2026-12-06; amended 2026-12-26).** You plan, conduct
     and control. Runs, builds, installs, test runs, data production and background or long jobs are an executor's
     or a workflow agent's: the harness refuses them in a manager-seated session (a `+Dirty` hybrid keeps its
-    on-topic jobs). Keep eligible executors working within scope.
-    Only after an actual report and confirmed idle state, dispatch the next authorized task or explain per worker
-    in closing prose or `IDLE-REASON [<worker>]:` awaiting user gate, zero unblocked non-conflicting tasks or
-    quota/hardware saturated. Another worker's independent job alone is insufficient. Exclude peer managers.
-    Expect at most one reminder per unresolved completion.
+    on-topic jobs). Keep eligible executors working within scope; the `Stop` idle-lock reminder runs on executors
+    only (`E32`), not on manager-level sessions (`2026-12-26`).
 28. **P28 · No timer on yourself (The Team Seat Lock Rule; user, 2026-12-06).** Put no timer and no repeated check
     on your own session: no wake-up, cron, loop, watch, or wait of a minute or more. The harness refuses them.
     When a wait is needed, the timer goes on the executor: order it to report when its job ends or at a set time,

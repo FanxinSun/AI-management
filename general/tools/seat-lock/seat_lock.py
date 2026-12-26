@@ -1598,7 +1598,7 @@ def codex_thread(pid, snapshot=None):
         if "live" not in snapshot:
             snapshot["live"] = _daemon_threads()
         live = snapshot["live"]
-        if live and (sys.platform == "darwin" or (LINUX and os.path.isdir("/run/WSL"))):
+        if live and (sys.platform == "darwin" or (sys.platform.startswith("linux") and LINUX and os.path.isdir("/run/WSL"))):
             if "titles" not in snapshot:
                 snapshot["titles"] = (
                     _terminal_codex_titles()
@@ -2345,10 +2345,9 @@ def idle_explanation(worker, text):
 
 
 def stop_reason(me, sessions=None, rows=None, last_input=None, turn_text=""):
-    """A text that keeps the session going once, or None. me: Session. last_input: the last text typed into the
-    session, when it is known: an executor is reminded of an unanswered order only at the end of a turn that a
-    bridge message started, never at the end of a turn its own user started."""
-    if not me.pid:
+    """A text that keeps an executor session going once when it owes a report, or None.
+    Manager-level sessions are exempt from the Stop idle lock (user ruling 2026-12-26)."""
+    if not me.pid or me.seat == "manager":
         return None
     rows = recent(read_log()) if rows is None else rows
     cache = {}
@@ -2359,31 +2358,6 @@ def stop_reason(me, sessions=None, rows=None, last_input=None, turn_text=""):
         if pid not in cache:
             cache[pid] = Session(pid) if kind_of(pid) else None
         return cache[pid]
-
-    if me.seat == "manager":
-        idle = []
-        for pid, report in unassigned(rows, me.pid, team_of(rows, me.pid)):
-            s = sess(pid)
-            if not eligible_idle(s):
-                continue
-            key = "manager-%s-worker-%s" % (me.pid, pid)
-            token = report[6].get("dedup_key") or digest(str(report[1:6]))
-            explanation = idle_explanation(s, turn_text)
-            if explanation:
-                if once(key + "-reason", token):
-                    log_decision(me.kind, me.pid, me.name, "idle-reason", "%s %s %s" % (pid, token, explanation))
-                once(key, token)
-                continue
-            if once(key, token):
-                idle.append("%s, which reported at %s" % (s.label(), when(report[1])))
-        if idle:
-            return ("Seat lock, executors do not idle (user, 2026-12-06; P27): these executors have reported to you "
-                    "and have no order from you since: %s. Before you stop, give each one its next order now (an "
-                    "order file and a one-line bridge nudge), or state IDLE-REASON [worker]: awaiting user gate, "
-                    "zero unblocked non-conflicting tasks or quota/hardware saturated. Do not poll them "
-                    "and set no timer on yourself (P28). This reminder comes once per report. Full text: %s"
-                    % ("; ".join(idle), RULE_DOC))
-        return None
 
     if from_bridge(last_input, me, rows) is False:
         return None                                   # its own user is talking to it: the user's word comes first
@@ -3179,16 +3153,14 @@ def selftest():
         r = stop_reason(world[300], world, rows, last_input="  [from e1 Committee (claude pid 100)] go on with step 2")
         eq("stop: audit owes a report", bool(r) and "e1 Committee" in r and "E32" in r, True)
         eq("stop: only once per order", stop_reason(world[300], world, rows), None)
-        r = stop_reason(world[100], world, rows)
-        eq("stop: manager with an unassigned executor", bool(r) and "e1 executor" in r and "e1 audit" not in r, True)
-        eq("stop: manager only once per report", stop_reason(world[100], world, rows), None)
+        eq("stop: manager is exempt from Stop idle lock", stop_reason(world[100], world, rows), None)
         world[200].state = "working"
         STATE_DIR = os.path.join(tmp, "b")
         eq("stop: a working executor is not idle", stop_reason(world[100], world, rows), None)
         eq("stop: executor owes the other manager (last input unknown)", bool(stop_reason(world[200], world, rows)), True)
         STATE_DIR = os.path.join(tmp, "c")
-        eq("stop: a manager is reminded whoever started its turn",
-           bool(stop_reason(world[100], {**world, 200: Fake(200, "agy", "e1 executor", "idle")}, rows, last_input="hello")), True)
+        eq("stop: manager stays exempt whoever started its turn",
+           stop_reason(world[100], {**world, 200: Fake(200, "agy", "e1 executor", "idle")}, rows, last_input="hello"), None)
         t0 = time.mktime(time.strptime("2026-12-06 14:23:42", "%Y-%m-%d %H:%M:%S"))
         eq("when: today, another day, the edges of the day",
            [when(x, t0) for x in ("2026-12-06 13:06:00", "2026-12-05 16:32:10", "2026-12-06 00:00:00", "2026-12-05 23:59:59")],

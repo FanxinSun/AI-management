@@ -385,32 +385,11 @@ class Stop(Fixture):
     def test_idle_and_bounded(self):
         with patch.object(E, 'gate', return_value=(True, '')):
             E.record_event(self.event(), 'queued')
-            world = {5619:self.worker, 806294:self.manager}
-            def stop(text=''):
-                return E.stop_reason(self.manager, world, E.read_log(), turn_text=text)
+            world = {5619: self.worker, 806294: self.manager}
             self.worker.state = 'idle'
-            E.record_event(self.event('[STILL RUNNING] compute', True), 'queued')
-            self.assertIsNone(stop())
             E.record_event(self.event('[DONE]', True), 'queued')
-            for state in ('working', '', 'thinking', 'shell'):
-                self.worker.state = state
-                self.assertIsNone(stop())
-            self.worker.state = 'idle'
-            self.worker.seat = 'manager'
-            self.assertIsNone(stop())
-            self.worker.seat = 'executor'
-            self.assertIn('P27', stop('5619 waiting for another worker'))
-            self.assertIsNone(stop())
-            for reason in ('awaiting user gate', 'quota/hardware saturated', 'zero unblocked non-conflicting tasks',
-                           'has no independent work'):
-                E.record_event(self.event('completed again', True), 'queued')
-                self.assertIsNone(stop('IDLE-REASON [codex:5619]: '+reason))
-                self.assertIn(reason, (self.root/'decisions.log').read_text())
-                self.assertIsNone(stop())
-            E.record_event(self.event('final', True), 'queued')
-            self.assertIn('P27',stop())
-            E.record_event(self.event('next'), 'queued')
-            self.assertIsNone(stop())
+            # Manager-level sessions are exempt from the executor Stop idle lock (user ruling 2026-12-26).
+            self.assertIsNone(E.stop_reason(self.manager, world, E.read_log(), turn_text=''))
 
     def test_codex_activity(self):
         def row(typ, **kw):
