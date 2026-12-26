@@ -11,6 +11,7 @@ import os
 import re
 import sys
 import tempfile
+import time
 from pathlib import Path
 from uuid import UUID
 
@@ -22,6 +23,7 @@ STATE = Path(os.environ.get("AI_MGMT_AGY_FOLLOW_DIR") or HOME / ".ai-management/
 LIMIT = 24000
 TAIL = 512 * 1024
 MAX_TAIL = 4 * 1024 * 1024
+STALE_PENDING_SEC = 7200
 BRIDGE = re.compile(r"^\[from\s+[^]\n]+]", re.I)
 RESUME = re.compile(r"^(?:resume|continue|keep going|carry on|go on)[.! ]*$", re.I)
 REPEAT = re.compile(r"^(?:still (?:not|nothing|waiting)|why (?:haven't|hasn't|isn't)|any update\b)", re.I)
@@ -61,6 +63,10 @@ UNCERTAIN = re.compile(r"\b(?:not (?:yet |been )?(?:done|verified|sent|submitted
 # An arbitrary hash of an input file is insufficient evidence of submission.
 REFERENCE = re.compile(r"(?<![\w.-])(?:[A-Za-z0-9_./-]+\.(?:py|js|mjs|sh|json|md|csv|txt|pdf|zip|png|ts|rs|go|html|yaml)|[a-f0-9]{7,64}|\d+ (?:tests? )?passed|Ran \d+ tests?|exit (?:code )?0|sent\+enter)(?![\w-])", re.I)
 RECEIPT = re.compile(r"\b(?:submission(?:[ _-]?id)?|receipt(?:[ _-]?id)?|transaction(?:[ _-]?id)?|message(?:[ _-]?id)?|deployment(?:[ _-]?id)?)[\s:#='\"*_~-]{1,16}([a-z0-9][a-z0-9_-]{5,63})\b", re.I)
+PORTAL_TABLE_RECEIPT = re.compile(
+    r"\bID\s+SUBMITTED(?:\s+SUBMITTER)?(?:\s+PUBLIC\s+SCORE)?(?:\s+COMMENT)?(?:\s+FILE)?\s+([A-Za-z0-9][A-Za-z0-9_-]{5,31})\b",
+    re.I,
+)
 GIT_PUSH_RECEIPT = re.compile(
     r"(?:[a-f0-9]{7,40}\.\.([a-f0-9]{7,40})\s+\S+\s*->\s*\S+|\b([a-f0-9]{7,40})\s+refs/heads/\S+)",
     re.I,
@@ -312,7 +318,7 @@ def supported(answer, rows, external):
         return False
     if external and not re.search(r"\b(?:uploaded|submitted|published|sent|delivered|deployed|pushed|released)\b", answer, re.I):
         return False
-    for match in RECEIPT.finditer(results):
+    for match in itertools.chain(RECEIPT.finditer(results), PORTAL_TABLE_RECEIPT.finditer(results)):
         token = match.group(1)
         if any(c.isdigit() for c in token) and re.search(r"(?<![\w-])" + re.escape(token) + r"(?![\w-])", answer):
             return True
@@ -342,6 +348,15 @@ def process(state, event, rows, data, last_cp=0):
     if not request:
         request = user_text(data.get("lastUserInput"))
     pending = state.setdefault("pending", {})
+    now_ts = int(time.time())
+    pruned = [k for k, v in list(pending.items())
+              if isinstance(v.get("ts"), (int, float)) and now_ts - v["ts"] > STALE_PENDING_SEC]
+    for k in pruned:
+        del pending[k]
+    if pruned:
+        if state.get("current") in pruned:
+            state["current"] = None
+        state.pop("pending_sig", None)
     key = state.get("current")
     prompt = hashlib.sha256(request.encode()).hexdigest()[:16]
     identifier = str(step) if isinstance(step, int) else prompt
@@ -377,19 +392,22 @@ def process(state, event, rows, data, last_cp=0):
                 key = next(iter(pending))
             if retry and key in pending and pending[key]["phase"] == "blocked":
                 pending[key]["phase"] = "open"
+                pending[key]["ts"] = now_ts
         elif APPROVAL.match(request) and key in pending and pending[key]["phase"] == "blocked":
             pending[key]["phase"] = "open"
             pending[key]["external"] |= bool(EXTERNAL.search(request))
+            pending[key]["ts"] = now_ts
         elif ACTION.search(request) and not QUESTION.match(request) and not request.rstrip().endswith("?") and not request.startswith(("/", "[", ">")):
             key = identifier
-            pending[key] = {"phase": "open", "external": bool(EXTERNAL.search(request))}
+            pending[key] = {"phase": "open", "external": bool(EXTERNAL.search(request)), "ts": now_ts}
         else:
             key = None
         state["current"] = key
     item = pending.get(key)
     if not stop:
-        if pending:
-            pending_sig = json.dumps([pending, cp_now], sort_keys=True)
+        if pending and (not bridge or request.lower().startswith("[from agy-auto-resume]")):
+            pending_view = {k: (v.get("phase"), bool(v.get("external"))) for k, v in pending.items()}
+            pending_sig = json.dumps([pending_view, cp_now], sort_keys=True)
             force_notice = start or (new and (retry or request.lower().startswith("[from agy-auto-resume]")))
             if force_notice or state.get("pending_sig") != pending_sig:
                 state["pending_sig"] = pending_sig
@@ -399,7 +417,7 @@ def process(state, event, rows, data, last_cp=0):
                              "by step number when reporting the verified result. Mention its receipt ID or tested artifact. "
                              "Reconcile relevant items with the original user messages and current evidence. "
                              "Do not act on unrelated, paused, stale or superseded instructions. " + GUIDE)
-        else:
+        elif not pending:
             state.pop("pending_sig", None)
         return {"injectSteps": [{"systemMessage": {"systemMessage": n}} for n in notes]} if notes else {}
 

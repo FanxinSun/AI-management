@@ -586,6 +586,36 @@ class FollowTest(unittest.TestCase):
         self.assertEqual(self.stop("For request step 13: e1 runner pushed main to d59b5d480a462507f8895ef74cc16b91c6833052 (verified via git ls-remote)."), {})
         self.assertEqual(self.pending(), {})
 
+    def test_bridge_turns_suppress_pending_notice_and_zindi_table_receipt_closes(self):
+        # 1. Routine [from ...] bridge turns must not receive pending user-request injections even after CHECKPOINT
+        self.enter("yes, upload and submit both")
+        self.row("CHECKPOINT", "compacted summary")
+        bridge_out = self.enter("[from codex:1298175] [NO-REPLY] AU126 Train JSON checked.")
+        self.assertEqual(bridge_out, {})
+        # [from agy-auto-resume] still gets the pending notice
+        resume_out = self.enter("[from agy-auto-resume] Your quota reset.")
+        self.assertIn("10 (open)", json.dumps(resume_out))
+
+        # 2. Zindi chrome-ai-form inspect table receipt closes external upload/submit request
+        self.row("GENERIC", json.dumps({
+            "status": "INSPECT_OK",
+            "url": "https://zindi.world/competitions/amd-global-physical-ai-safety-challenge/submit",
+            "visibleTextPreview": "ID SUBMITTED SUBMITTER PUBLIC SCORE COMMENT FILE 2bw2uvKv Just now FanxinSun 0.846230065",
+        }))
+        self.assertEqual(self.stop("User request 10 verified complete: Receipt ID 2bw2uvKv uploaded and submitted."), {})
+        self.assertEqual(self.pending(), {})
+
+    def test_stale_pending_requests_expire_after_2h(self):
+        import time as _t
+        self.enter("fix the build")
+        self.assertIn("10", self.pending())
+        data = json.loads(self.state.read_text())
+        data["pending"]["10"]["ts"] = int(_t.time()) - 7260
+        self.state.write_text(json.dumps(data))
+        out = self.enter("[from worker] status update")
+        self.assertEqual(out, {})
+        self.assertEqual(self.pending(), {})
+
 
 if __name__ == "__main__":
     unittest.main()
