@@ -65,6 +65,7 @@ _WRAPPER_TAGS = (
     "collaboration_mode",
     "system-reminder",
     "task-notification",
+    "hook_prompt",
     "local-command-caveat",
     "local-command-stdout",
 )
@@ -73,7 +74,7 @@ _STRIP_XML_RE = re.compile(
     re.S | re.I,
 )
 _USER_REQ_RE = re.compile(r"<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>", re.S)
-_BRIDGE_LINE_RE = re.compile(r"^\s*\[from\s+[^\]\n]+\]", re.I)
+_BRIDGE_TAG_RE = re.compile(r"\[from[ \t]+([^\]\r\n]+)\]", re.I)
 _PIPE_LINE_RE = re.compile(r"^\s*\[(?:DOWNLOAD|PIPELINE)\b[^\]\n]*\]")
 _SEAT_PROOF_RE = re.compile(r"\(proof\s+[AB],\s*seat-proof-\d+-\d+\)", re.I)
 _SYSTEM_PREFIXES = (
@@ -85,6 +86,8 @@ _SYSTEM_PREFIXES = (
 _SLASH_ONLY_RE = re.compile(r"^\s*/([A-Za-z][\w:-]*)(?:\s+(.*))?$", re.S)
 _CONTROL_SLASH = frozenset({"rename", "model", "color", "effort", "clear", "compact", "exit", "quit", "usage", "status", "diff", "resume", "help", "credits"})
 _ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
+
+_MANAGEMENT_NAME = re.compile(r"(?<![a-z0-9])ai[\s_-]*(?:management|mgmt)(?![a-z0-9])", re.I)
 
 PS_HELPER = r'''
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
@@ -205,6 +208,12 @@ if (-not [WtReplyApi]::AttachConsole($wslPid)) {
 $sb = New-Object System.Text.StringBuilder 1024
 [WtReplyApi]::GetConsoleTitleW($sb, 1024) | Out-Null
 $origTitle = $sb.ToString()
+
+# Last check for a display title available only from Windows Terminal.
+if ($action -eq "split" -and $origTitle -match '__MANAGEMENT_NAME__') {
+  Write-Output '{"ok":true,"action":"excluded_ai_management"}'
+  exit 0
+}
 
 $root = [System.Windows.Automation.AutomationElement]::RootElement
 $winCond = New-Object System.Windows.Automation.PropertyCondition(
@@ -409,7 +418,7 @@ $out = @{
 Write-Output ($out | ConvertTo-Json -Compress)
 if ($proc.ExitCode -ne 0) { exit 1 }
 exit 0
-'''
+'''.replace("__MANAGEMENT_NAME__", _MANAGEMENT_NAME.pattern)
 
 
 # --- Direct human input extraction & classification ---
@@ -436,7 +445,11 @@ def extract_direct_user_text(raw):
             if kept and kept[-1] != "":
                 kept.append("")
             continue
-        if _BRIDGE_LINE_RE.match(s) or _PIPE_LINE_RE.match(s):
+        # send_to_tty flattens each message to one line. AGY can rotate that
+        # line in the input buffer, leaving the sender tag after the report's
+        # tail. No part of that line proves a human asked anything. Separate
+        # queued lines can still contain real user requests.
+        if _BRIDGE_TAG_RE.search(s) or _PIPE_LINE_RE.match(s):
             continue
         if any(s.startswith(p) for p in _SYSTEM_PREFIXES):
             continue
@@ -493,8 +506,8 @@ def _read_agy_rows_for_turn(path):
         win = min(MAX_TAIL_WINDOW, win * 2)
 
 
-def _resolve_agy_full_content(transcript_path, step_index, fallback_content):
-    """Recover untruncated PLANNER_RESPONSE content from sibling transcript_full.jsonl."""
+def _resolve_agy_full_content(transcript_path, step_index, fallback_content, row_type="PLANNER_RESPONSE"):
+    """Recover an untruncated prompt or answer from sibling transcript_full.jsonl."""
     if not transcript_path or step_index is None:
         return fallback_content
     full_path = os.path.join(os.path.dirname(transcript_path), "transcript_full.jsonl")
@@ -502,7 +515,7 @@ def _resolve_agy_full_content(transcript_path, step_index, fallback_content):
         return fallback_content
     for win in (TAIL_WINDOW, MAX_TAIL_WINDOW, os.path.getsize(full_path) + 1):
         for row in reversed(_tail_jsonl_rows(full_path, max_bytes=win)):
-            if row.get("step_index") == step_index and row.get("type") == "PLANNER_RESPONSE":
+            if row.get("step_index") == step_index and row.get("type") == row_type:
                 c = row.get("content")
                 if isinstance(c, str) and c.strip():
                     return c.strip()
@@ -515,7 +528,7 @@ def _extract_bridge_sender(raw_inputs):
     """Return unique [from <sender>] tag(s) from bridge inputs (excluding trivial wrapper)."""
     senders = []
     for raw in raw_inputs:
-        for m in re.finditer(r"^\s*\[from\s+([^\]\n]+)\]", str(raw or ""), re.M | re.I):
+        for m in _BRIDGE_TAG_RE.finditer(str(raw or "")):
             tag = m.group(1).strip()
             if tag.lower() == "agy-auto-resume":
                 continue
@@ -540,14 +553,16 @@ _GATE_FUTURE_RE = re.compile(
 )
 _GATE_NEGATED_RE = re.compile(
     r"\b(?:no|zero|none)\s+(?:open\s+)?user\s+(?:gate|decision|approval)s?\b|"
-    r"\buser\s+(?:gate|decision|approval)s?\s*[:/—-]\s*(?:none|0|n/a|clear)\b|"
+    r"\b(?:user\s+)?(?:gate|decision|approval)s?\s*[:/—-]\s*(?:none|0|n/a|clear|closed|resolved|granted|passed)\b|"
+    r"\b(?:do(?:es)?\s+not|don['’]t|doesn['’]t|no\s+longer)\s+(?:need|require|await)\b|"
+    r"\b(?:already\s+approved|approval\s+(?:granted|received)|decision\s+(?:made|recorded))\b|"
     r"\bnot\s+asking\s+for\b|"
     r"\bno\s+(?:approval|action|decision)\s+(?:needed|required)\b",
     re.I,
 )
 _GATE_IMPERATIVE_RE = re.compile(
     r"\b(?:"
-    r"please\s+(?:confirm|approve|reply|choose|decide|pick|select|tell\s+me|let\s+me\s+know|review\s+and\s+approve)|"
+    r"please\s+(?:confirm|approve|choose|decide|pick|select|review\s+and\s+approve)|"
     r"reply\s+(?:with\s+)?[\"']?yes[\"']?|"
     r"say\s+[\"']?yes[\"']?(?:\s+to\b)?|"
     r"type\s+[\"']?yes[\"']?(?:\s+to\b)?|"
@@ -558,33 +573,25 @@ _GATE_IMPERATIVE_RE = re.compile(
     re.I,
 )
 _GATE_PRESENT_ASK_RE = re.compile(
-    r"\b(?:needs?|requires?|awaiting|waiting\s+(?:for|on)|requesting|asking\s+for)\s+your\s+"
+    r"\b(?:needs?|requires?|pending|awaiting|waiting\s+(?:for|on)|requesting|asking\s+for)\s+your\s+"
     r"(?:explicit\s+)?(?:yes|approval|permission|decision|confirmation|choice|go-ahead|sign-off|input|word)\b",
     re.I,
 )
-_GATE_ACTION_HANDOFF_RE = re.compile(
-    r"\b(?:"
-    r"run\s+the\s+command(?:s)?\s+below|"
-    r"stand(?:ing)?\s+by\s+until\s+you\s+(?:run|start|launch|reply|confirm|approve)|"
-    r"awaits?\s+your\s+(?:manual\s+)?(?:terminal\s+run|split\s+start|run|launch|command)|"
-    r"waiting\s+for\s+you\s+to\s+(?:run|start|launch)"
-    r")\b",
-    re.I,
-)
-_GATE_HEADING_RE = re.compile(
-    r"(?:^|\s)(?:#{1,4}\s+)?(?:actionable\s+open\s+)?"
-    r"(?:user\s+gate|user\s+decision|decision\s+needed|approval\s+needed|"
-    r"approval\s+required|confirmation\s+needed|action\s+needed)\b(?:\s*[:—-]|$)",
+_GATE_NEEDED_RE = re.compile(
+    r"^(?:#{1,4}\s+|[-*+]\s+)?(?:user\s+)?(?:approval|confirmation|decision|permission|gate)"
+    r"\s+(?:needed|required)\s*(?:[:—-]\s*|(?:for|to|on)\s+)"
+    r"(?!(?:none|0|n/a|clear|closed|resolved|no\s+open)\b)\S",
     re.I,
 )
 _GATE_QUESTION_KW_RE = re.compile(
     r"\b(?:"
-    r"approve|approval|permission|confirm|upload|submit|push|delete|remove|spend|budget|pay|"
-    r"option\s+[ab12]|prefer|choose|decide|"
-    r"which\s+(?:scale|option|one|approach|route|path)|"
+    r"(?:do|can|could|would|will)\s+you\s+(?:approve|allow|authorize|confirm|prefer|choose|decide|permit)|"
+    r"(?:do\s+you\s+want|would\s+you\s+like)\b[^?]{0,70}\b(?:upload|submit|push|delete|spend|pay|publish|send|proceed|or)|"
+    r"(?:can|may|shall|should)\s+(?:i|we)\b[^?]{0,65}\b(?:upload|submit|push|delete|remove|spend|pay|proceed|go\s+ahead|use|choose|send|publish)|"
+    r"approve\s+(?:the|this|an?|upload|submission|push|deletion)|"
+    r"which\s+(?:scale|option|one|approach|route|path)(?!\s+(?:did|was|has|had)\b)|"
     r"small\s*(?:/|,)\s*medium\s*(?:/|,?\s*or)\s*large|"
-    r"do\s+you\s+(?:approve|want|prefer)|would\s+you\s+like|"
-    r"shall\s+(?:i|we)\s+(?:upload|submit|push|delete|proceed)|"
+    r"option\s+[ab12]\s+or\s+(?:option\s+)?[ab12]|"
     r"proceed\s+with|go\s+ahead\s+with"
     r")\b",
     re.I,
@@ -607,8 +614,6 @@ def _classify_gate_label(text):
         return "User Gate: Protected Data Approval"
     if re.search(r"\b(?:option\s+[a-z1-9]|small|medium|large|choose|decide|decision|prefer|which\s+scale)\b", t):
         return "User Decision Needed"
-    if _GATE_ACTION_HANDOFF_RE.search(text):
-        return "User Action Needed"
     return "User Gate / Decision Needed"
 
 
@@ -625,7 +630,7 @@ def detect_user_gate_prompt(answer):
         s = ln.strip()
         if not s or s.startswith(">") or (s.startswith("|") and "|" in s[1:]):
             continue
-        if re.match(r"^(?:[-*+]\s+)?IDLE-REASON\b", s, re.I):
+        if _BRIDGE_TAG_RE.search(s) or re.match(r"^(?:[-*+]\s+)?IDLE-REASON\b", s, re.I):
             continue
         cleaned = _strip_long_parens(_clean_abstract_inline(_strip_markdown_noise(s)), preserve_values=False)
         if cleaned:
@@ -634,52 +639,32 @@ def detect_user_gate_prompt(answer):
     if not kept_lines:
         return False, "", ""
 
-    non_heading_asks = []
-    heading_asks = []
-    for idx, (is_heading, ln_txt) in enumerate(kept_lines):
+    asks = []
+    for is_heading, ln_txt in kept_lines:
         # Split line into sentences
         parts = [p.strip() for p in re.split(r"(?<=[.!?。！？])\s+", ln_txt) if p.strip()]
         if not parts:
             parts = [ln_txt]
-        for sent in parts:
+        for original in parts:
+            # Ignore quoted requests in a report. Keep the original options
+            # for display when the question itself is addressed to the user.
+            sent = re.sub(r'["“][^"”\n]*["”]', lambda m: " " if " " in m[0] else m[0], original)
             if _GATE_NEGATED_RE.search(sent) or _GATE_FUTURE_RE.search(sent):
                 continue
-            matched = False
-            score = 0
-            if _GATE_IMPERATIVE_RE.search(sent):
-                matched = True
+            if _GATE_IMPERATIVE_RE.search(sent) or _GATE_PRESENT_ASK_RE.search(sent):
                 score = 3
-            elif _GATE_PRESENT_ASK_RE.search(sent):
-                matched = True
-                score = 3
-            elif _GATE_ACTION_HANDOFF_RE.search(sent):
-                matched = True
-                score = 2
             elif sent.endswith("?") and _GATE_QUESTION_KW_RE.search(sent):
-                matched = True
                 score = 2
-            elif _GATE_HEADING_RE.search(sent):
-                # Skip a heading immediately followed by "None" / "0" / "No open"
-                nxt = kept_lines[idx + 1][1] if idx + 1 < len(kept_lines) else ""
-                if not re.match(r"^(?:none|0|n/a|clear|no\s+open)\b", nxt, re.I):
-                    matched = True
-                    score = 1
-            if matched:
-                if is_heading or score == 1:
-                    heading_asks.append((score, sent))
-                else:
-                    non_heading_asks.append((score, sent))
+            elif _GATE_NEEDED_RE.match(sent):
+                score = 1
+            else:
+                continue
+            asks.append((0 if is_heading else score, re.sub(r"^#{1,4}\s+", "", original).strip()))
 
-    if not non_heading_asks and not heading_asks:
+    if not asks:
         return False, "", ""
-
-    if non_heading_asks:
-        non_heading_asks.sort(key=lambda x: x[0], reverse=True)
-        ask_sentence = non_heading_asks[0][1]
-    else:
-        ask_sentence = re.sub(r"^#{1,4}\s+", "", heading_asks[0][1]).strip()
-
-    all_ask_text = " ".join(s for _, s in (non_heading_asks or heading_asks))
+    ask_sentence = max(asks, key=lambda item: item[0])[1]
+    all_ask_text = " ".join(s for _, s in asks)
     label = _classify_gate_label(all_ask_text)
     return True, label, ask_sentence
 
@@ -714,6 +699,10 @@ def extract_agy_turns(transcript_path, conv_id="", last_user_input="", limit=1, 
                 raw_inputs = []
             elif r.get("type") == "USER_INPUT":
                 raw_c = r.get("content")
+                if "content" in (r.get("truncated_fields") or []):
+                    # A clipping marker can manufacture a second, untagged
+                    # line from a single bridge message. Fail closed if lost.
+                    raw_c = _resolve_agy_full_content(transcript_path, r.get("step_index"), "", "USER_INPUT")
                 raw_inputs.append(raw_c)
                 dq = extract_direct_user_text(raw_c)
                 if dq:
@@ -828,7 +817,7 @@ def extract_claude_turns(transcript_path, session_id="", last_user_input="", lim
             dq = extract_direct_user_text(raw_c)
             if dq:
                 span_inputs.append(dq)
-        if not span_inputs and k == len(final_indices) - 1 and last_user_input:
+        if not raw_inputs and k == len(final_indices) - 1 and last_user_input:
             raw_inputs.append(last_user_input)
             dq = extract_direct_user_text(last_user_input)
             if dq:
@@ -1277,6 +1266,27 @@ def _wt_profile_exists(profile_name=WT_PROFILE_NAME, guid=WT_PROFILE_GUID, setti
     return False
 
 
+def is_management_session(session_name="", pid=0, cwd=""):
+    """Exclude the target project even for unnamed sessions or manual opens."""
+    if _MANAGEMENT_NAME.search(str(session_name or "")):
+        return True
+    # Use the actual target's directory, never the hook's install location
+    # or a mention of the repository in a prompt, answer or transcript path.
+    paths = [cwd]
+    if pid:
+        try:
+            paths.append(os.readlink(f"/proc/{int(pid)}/cwd"))
+        except (OSError, TypeError, ValueError):
+            pass
+    for path in paths:
+        if not isinstance(path, str) or not path:
+            continue
+        for candidate in (path, os.path.realpath(path)):
+            if any(_MANAGEMENT_NAME.match(part) for part in re.split(r"[/\\]", candidate)):
+                return True
+    return False
+
+
 def record_and_ensure(
     entries,
     *,
@@ -1293,6 +1303,8 @@ def record_and_ensure(
     state_dir=None,
 ):
     """Persist direct-answer entries for the session's tab and ensure its sidebar is open."""
+    if is_management_session(session_name, pid):
+        return {"ok": True, "action": "excluded_ai_management"}
     if state_dir is None:
         state_dir = os.path.expanduser(os.environ.get("AI_MGMT_SHOWREPLY_DIR") or STATE_DIR)
     start_pid = pid or None
@@ -1340,6 +1352,8 @@ def record_and_ensure(
         }
         b64 = base64.b64encode(json.dumps(payload).encode("utf-8")).decode("ascii")
         rc, info = _run_ps_helper(interop_sock, "split", extra_env={"SHOWREPLY_PAYLOAD_B64": b64})
+        if info.get("action") == "excluded_ai_management":
+            return info
         if rc != 0 or not info.get("ok"):
             return {"ok": False, "error": info.get("error", info), "log": paths["log"]}
 
@@ -1380,7 +1394,9 @@ _SIDEBAR_SUPERVISOR_MARKERS = frozenset({"moc", "committee", "council"})
 
 
 def is_supervisor_sidebar_session(session_name):
-    """True only for MoC, Committee, or Council sessions (whole-word, case-insensitive)."""
+    """Return whether a title qualifies for the sidebar by default."""
+    if _MANAGEMENT_NAME.search(str(session_name or "")):
+        return False
     words = re.findall(r"[a-z]+", str(session_name or "").lower())
     return any(w in _SIDEBAR_SUPERVISOR_MARKERS for w in words)
 
@@ -1389,27 +1405,26 @@ def on_stop(brand, pid, session_name="", data=None, transcript_path="", rollout_
     """Hook entry called by seat_lock.py when a turn ends cleanly (`Stop`)."""
     if os.environ.get("AI_MGMT_SHOWREPLY_OFF") == "1":
         return None
+    data = data or {}
+    if is_management_session(session_name, pid, data.get("cwd") or data.get("workingDirectory") or data.get("workspaceRoot")):
+        return None
     if os.environ.get("AI_MGMT_SHOWREPLY_ALL") != "1" and not is_supervisor_sidebar_session(session_name):
         return None
-    eff_state_dir = os.path.expanduser(state_dir or os.environ.get("AI_MGMT_SHOWREPLY_DIR") or STATE_DIR)
-    _, wt_session = find_tab_interop(start_pid=pid or None)
-    key = _tab_key(wt_session, brand, pid, conv_id=conv_id)
-    paths = _tab_paths(key, state_dir=eff_state_dir)
-    allow_gate = not os.path.exists(paths["direct_only"])
-    data = data or {}
+    # The .direct-only marker keeps AGY's routine local replies terse.
+    # An actual decision addressed to the user still belongs in the pane.
     last_inp = str(data.get("lastUserInput") or "")
     if brand == "agy":
         tp = transcript_path or str(data.get("transcriptPath") or "")
         cid = conv_id or str(data.get("conversationId") or "")
-        turns = extract_agy_turns(tp, conv_id=cid, last_user_input=last_inp, limit=1, include_kind=True, allow_gate=allow_gate)
+        turns = extract_agy_turns(tp, conv_id=cid, last_user_input=last_inp, limit=1, include_kind=True)
     elif brand == "claude":
         tp = transcript_path or str(data.get("transcript_path") or "")
         sid = conv_id or str(data.get("session_id") or "")
-        turns = extract_claude_turns(tp, session_id=sid, last_user_input=last_inp, limit=1, include_kind=True, allow_gate=allow_gate)
+        turns = extract_claude_turns(tp, session_id=sid, last_user_input=last_inp, limit=1, include_kind=True)
     elif brand == "codex":
         rp = rollout_path or str(data.get("transcript_path") or "")
         tid = conv_id or str(data.get("session_id") or os.environ.get("CODEX_THREAD_ID") or "")
-        turns = extract_codex_turns(rp, thread_id=tid, last_user_input=last_inp, limit=1, include_kind=True, allow_gate=allow_gate)
+        turns = extract_codex_turns(rp, thread_id=tid, last_user_input=last_inp, limit=1, include_kind=True)
     else:
         return None
     if not turns:
@@ -1433,6 +1448,7 @@ def on_stop(brand, pid, session_name="", data=None, transcript_path="", rollout_
         session_name=session_name,
         conv_id=conv_id,
         open_only_if_new=True,
+        state_dir=state_dir,
     )
 
 
@@ -2411,8 +2427,15 @@ def _load_entries(log_path):
                     continue
                 try:
                     obj = json.loads(s)
-                    if isinstance(obj, dict):
-                        entries.append(obj)
+                    if not isinstance(obj, dict):
+                        continue
+                    # Hide misclassified legacy entries without rewriting logs.
+                    if obj.get("kind") == "direct" and _BRIDGE_TAG_RE.search(str(obj.get("question") or "")):
+                        question = extract_direct_user_text(obj["question"])
+                        if not question:
+                            continue
+                        obj["question"] = question
+                    entries.append(obj)
                 except ValueError:
                     continue
     except OSError:
@@ -2585,16 +2608,16 @@ def main(argv=None):
     p = argparse.ArgumentParser(description="Direct-answer live Windows Terminal sidebar")
     p.add_argument("--target-pid", type=int, default=None, help="Target agent/session PID")
     p.add_argument("--sync-pid", type=int, default=None, help="Non-interactive live sync for target PID (opens only on new Q&A/gate)")
-    p.add_argument("--backfill", type=int, default=5, help="Number of recent direct Q&A turns to load when opening (default: 5)")
+    p.add_argument("--backfill", type=int, help="Number of recent direct answers and user gates to load when opening (default: 5)")
     p.add_argument("--size", default=DEFAULT_PANE_SIZE, help="Pane width fraction (default: 0.42)")
     p.add_argument("--full", action="store_true", help="Start in full-answer view instead of abstract view")
     p.add_argument("--focus", action="store_true", help="Do not restore another window's focus after splitting")
     p.add_argument("--locate", action="store_true", help="Print caller/target Windows Terminal HWND & tab JSON and exit")
     p.add_argument("--pin", nargs=2, metavar=("TITLE", "MESSAGE"), help="Pin a highlighted question/decision note to the sidebar")
     p.add_argument("--mute", action="store_true", help="Mute auto-opening and close any live sidebar on the tab")
-    p.add_argument("--unmute", action="store_true", help="Unmute auto-opening and open/re-open the sidebar")
-    p.add_argument("--direct-only", action="store_true", help="Mute agent-message/gate replies on this tab while keeping direct user messages active")
-    p.add_argument("--allow-gates", action="store_true", help="Re-enable agent-message user-gate replies on this tab")
+    p.add_argument("--unmute", action="store_true", help="Resume auto-opening on the next direct answer or pending user decision")
+    p.add_argument("--direct-only", action="store_true", help="Keep AGY bridge acknowledgments terse. Direct answers and user decisions remain eligible")
+    p.add_argument("--allow-gates", action="store_true", help="Clear terse mode (legacy option). User decisions are eligible in both modes")
     p.add_argument("--close", action="store_true", help="Close any live sidebar on the tab without muting")
     p.add_argument("--pane", action="store_true", help="Internal viewer mode")
     p.add_argument("--log", default="", help="Internal viewer log file")
@@ -2646,6 +2669,13 @@ def main(argv=None):
         print(json.dumps({"ok": True, "action": "muted" if args.mute else "closed", "closed_pane": closed, "key": key}))
         return 0
 
+    # Stop before any mode changes, history reads or force_open. A standalone
+    # shell has no agent PID, so use its directory only for an untargeted call.
+    cwd = os.getcwd() if not sess_pid and args.target_pid is None else ""
+    if is_management_session(title, sess_pid, cwd):
+        print(json.dumps({"ok": True, "action": "excluded_ai_management", "key": key}))
+        return 0
+
     conv_direct_only = (
         os.path.join(STATE_DIR, _tab_key("", brand, 0, conv_id=conv_id) + ".direct-only")
         if conv_id
@@ -2662,19 +2692,26 @@ def main(argv=None):
             print(json.dumps({"ok": True, "action": "allow_gates", "key": key}))
             return 0
 
-    if args.direct_only:
+    if args.direct_only or args.unmute:
         os.makedirs(STATE_DIR, mode=0o700, exist_ok=True)
-        for p_mk in (paths["direct_only"], conv_direct_only):
-            if p_mk:
-                with open(p_mk, "w", encoding="utf-8") as fh:
-                    fh.write(f"{int(time.time())}\n")
+        if args.direct_only:
+            for p_mk in (paths["direct_only"], conv_direct_only):
+                if p_mk:
+                    with open(p_mk, "w", encoding="utf-8") as fh:
+                        fh.write(f"{int(time.time())}\n")
         if os.path.exists(paths["mute"]):
             try:
                 os.unlink(paths["mute"])
             except OSError:
                 pass
 
-    allow_gate = not os.path.exists(paths["direct_only"])
+        if not args.pin and args.backfill is None:
+            action = "direct_only" if args.direct_only else "unmuted"
+            print(json.dumps({"ok": True, "action": action, "key": key}))
+            return 0
+
+    if args.backfill is None:
+        args.backfill = 5
     entries = []
     if args.pin:
         q_txt, a_txt = args.pin
@@ -2690,11 +2727,11 @@ def main(argv=None):
         })
     elif tp and os.path.isfile(tp) and args.backfill > 0:
         if brand == "agy":
-            turns = extract_agy_turns(tp, conv_id=conv_id, limit=args.backfill, backfill=True, include_kind=True, allow_gate=allow_gate)
+            turns = extract_agy_turns(tp, conv_id=conv_id, limit=args.backfill, backfill=True, include_kind=True)
         elif brand == "claude":
-            turns = extract_claude_turns(tp, session_id=conv_id, limit=args.backfill, backfill=True, include_kind=True, allow_gate=allow_gate)
+            turns = extract_claude_turns(tp, session_id=conv_id, limit=args.backfill, backfill=True, include_kind=True)
         elif brand == "codex":
-            turns = extract_codex_turns(tp, thread_id=conv_id, limit=args.backfill, backfill=True, include_kind=True, allow_gate=allow_gate)
+            turns = extract_codex_turns(tp, thread_id=conv_id, limit=args.backfill, backfill=True, include_kind=True)
         else:
             turns = []
         for tid_val, q, a, ts_val, kind_val in turns:

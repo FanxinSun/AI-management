@@ -631,7 +631,12 @@ class FollowTest(unittest.TestCase):
         txt = json.dumps(out)
         self.assertIn("direct-only mode", txt)
         self.assertIn("<=12 words", txt)
+        self.assertIn("decision or approval", txt)
+        self.assertIn("AI-management sessions never use the sidebar", txt)
         self.assertNotIn("AGY pending request steps", txt)
+        displaced = "1e-6. Checks passed.[from peer] [NOTICE] tolerance"
+        self.assertIn("direct-only mode", json.dumps(self.enter(displaced)))
+        self.assertNotIn("direct-only mode", json.dumps(self.enter("[from peer] ready\nWhat is the ETA?")))
         # Direct user question does NOT inject the bridge terse-reply instruction
         u_out = self.enter("what is the status?")
         self.assertNotIn("direct-only mode", json.dumps(u_out))

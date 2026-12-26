@@ -73,6 +73,80 @@ class ShowReplyTests(unittest.TestCase):
             "</USER_REQUEST>"
         )
         self.assertEqual(sr.extract_direct_user_text(mixed), "what is the user gate here?")
+        self.assertEqual(sr.extract_direct_user_text('<hook_prompt hook_run_id="stop:1">continue</hook_prompt>'), "")
+
+    def test_displaced_sender_is_not_a_direct_question(self):
+        # A comparison symbol disappeared during terminal entry. The suffix
+        # moved in front of the sender tag in the same USER_REQUEST line.
+        report = "1e-6. Checks passed.[from strategic-moc] [NOTICE] Max error"
+        self.assertEqual(sr.extract_direct_user_text(report), "")
+        self.assertEqual(sr.extract_direct_user_text(report + "\nWhat changed?"), "What changed?")
+        self.assertEqual(sr._extract_bridge_sender(["<USER_REQUEST>" + report + "</USER_REQUEST>"]), "strategic-moc")
+        with tempfile.TemporaryDirectory() as td:
+            path = os.path.join(td, "transcript.jsonl")
+            rows = [
+                {"step_index": 1, "type": "USER_INPUT", "content": "<USER_REQUEST>\n" + report + "\n</USER_REQUEST>"},
+                {"step_index": 2, "type": "PLANNER_RESPONSE", "content": "Verified and dispatched the next job."},
+            ]
+            with open(path, "w") as f:
+                f.writelines(json.dumps(row) + "\n" for row in rows)
+            with mock.patch.dict(os.environ, {"AI_MGMT_SHOWREPLY_OFF": "0"}), \
+                 mock.patch.object(sr, "_detect_caller_session", return_value=("agy", 101, "Test MoC", "c1", path)), \
+                 mock.patch.object(sr, "record_and_ensure") as record, mock.patch("builtins.print"):
+                self.assertIsNone(sr.on_stop("agy", 101, "Test MoC", transcript_path=path, state_dir=td))
+                self.assertEqual(sr.main(["--sync-pid", "101"]), 0)
+                record.assert_not_called()
+            self.assertEqual(sr.extract_agy_turns(path, backfill=True), [])
+            with open(path, "w") as f:
+                f.write(json.dumps({"type": "user", "message": {"content": report}}) + "\n")
+                f.write(json.dumps({"type": "assistant", "message": {"content": "Dispatched."}}) + "\n")
+            self.assertEqual(sr.extract_claude_turns(path, last_user_input="stale question?"), [])
+            with open(path, "w") as f:
+                for role, text in (("user", report), ("assistant", "Dispatched.")):
+                    f.write(json.dumps({"payload": {"type": "message", "role": role,
+                                                    "content": [{"type": "text", "text": text}]}}) + "\n")
+            self.assertEqual(sr.extract_codex_turns(path), [])
+
+    def test_clipped_bridge_does_not_create_a_question(self):
+        with tempfile.TemporaryDirectory() as td:
+            path = os.path.join(td, "transcript.jsonl")
+            clipped = {"step_index": 1, "type": "USER_INPUT", "truncated_fields": ["content"],
+                       "content": "<USER_REQUEST>\n[from worker] pass\n<truncated 180 bytes>\nremaining checks\n</USER_REQUEST>"}
+            with open(path, "w") as f:
+                f.write(json.dumps(clipped) + "\n")
+                f.write(json.dumps({"step_index": 2, "type": "PLANNER_RESPONSE", "content": "Verified."}) + "\n")
+            self.assertEqual(sr.extract_agy_turns(path, last_user_input="stale question?"), [])
+            for queued in ("", "\nDid it pass?"):
+                with open(os.path.join(td, "transcript_full.jsonl"), "w") as f:
+                    f.write(json.dumps({"step_index": 1, "type": "USER_INPUT",
+                                        "content": "[from worker] pass remaining checks" + queued}) + "\n")
+                turns = sr.extract_agy_turns(path, include_kind=True)
+                self.assertEqual([(t[1], t[4]) for t in turns], [("Did it pass?", "direct")] if queued else [])
+
+    def test_history_hides_displaced_sender_without_rewriting_log(self):
+        with tempfile.TemporaryDirectory() as td:
+            path = os.path.join(td, "history.jsonl")
+            report = "tail.[from peer] [NOTICE] head"
+            rows = [{"kind": "direct", "question": report}, {"kind": "direct", "question": report + "\nETA?"},
+                    {"kind": "gate", "question": "User Decision Needed"}]
+            with open(path, "w") as f:
+                f.writelines(json.dumps(row) + "\n" for row in rows)
+            self.assertEqual([r["question"] for r in sr._load_entries(path)], ["ETA?", "User Decision Needed"])
+            self.assertEqual(sr._tail_jsonl_rows(path), rows)
+
+    def test_mode_change_alone_does_not_open_or_backfill(self):
+        with tempfile.TemporaryDirectory() as td, \
+             mock.patch.object(sr, "STATE_DIR", td), \
+             mock.patch.object(sr, "_tab_paths", return_value=sr._tab_paths("wt_fixture", td)), \
+             mock.patch.object(sr, "find_tab_interop", return_value=("", "fixture")), \
+             mock.patch.object(sr, "_detect_caller_session", return_value=("agy", 101, "Test MoC", "c1", "")), \
+             mock.patch.object(sr, "record_and_ensure", return_value={"ok": True}) as record, \
+             mock.patch("builtins.print"):
+            for flag in ("--direct-only", "--allow-gates", "--unmute"):
+                self.assertEqual(sr.main([flag]), 0)
+            record.assert_not_called()
+            self.assertEqual(sr.main(["--direct-only", "--backfill", "1"]), 0)
+            record.assert_called_once()
 
     def test_extract_agy_turns_truncation_and_interleaved_bridge(self):
         with tempfile.TemporaryDirectory() as td:
@@ -421,6 +495,14 @@ class ShowReplyTests(unittest.TestCase):
                 "**Decision needed:** choose **Option A** (keep 5 folds) or **Option B** (switch to 10 folds).",
                 "User Decision Needed",
             ),
+            (
+                "Approval required to upload the report.",
+                "User Gate: Upload / Submit Approval",
+            ),
+            (
+                "Pending your approval to submit the report.",
+                "User Gate: Upload / Submit Approval",
+            ),
         ]
         for txt, expected_label in tp_cases:
             ok, label, ask = sr.detect_user_gate_prompt(txt)
@@ -437,6 +519,17 @@ class ShowReplyTests(unittest.TestCase):
             "> Open User Decisions / Gates: None (external uploads remain frozen).",
             "AU74B verified 11/11 pins (awaiting user gate for Submission #2), while EX2-17 continues running.",
             "## User Decision Needed\n\nNone — all gates are clear.",
+            "User gate: resolved. Dispatched the next run.",
+            "## Approval needed\n\nAlready approved.",
+            "User decision required: none.",
+            "I don't need your approval to continue.",
+            "Did the last push succeed?",
+            "[from worker] Please approve the upload.",
+            "Please let me know if you need anything else.",
+            "Would you like a summary?",
+            "Do you want another status update?",
+            'I told the worker, "Please approve the test".',
+            "Which option did the runner choose?",
         ]
         for txt in fp_cases:
             ok, label, _ = sr.detect_user_gate_prompt(txt)
@@ -705,13 +798,53 @@ class ShowReplyTests(unittest.TestCase):
             self.assertEqual((bf[0][1], bf[0][4]), ("status on Colab?", "direct"))
             self.assertEqual((bf[1][1], bf[1][4]), ("User Gate: Git Push Approval", "gate"))
 
+    def test_management_exclusion_precedes_role_override_and_extraction(self):
+        with mock.patch.dict(os.environ, {"AI_MGMT_SHOWREPLY_OFF": "0", "AI_MGMT_SHOWREPLY_ALL": "1"}), \
+             mock.patch.object(sr, "extract_agy_turns") as agy, \
+             mock.patch.object(sr, "extract_claude_turns") as claude, \
+             mock.patch.object(sr, "extract_codex_turns") as codex, \
+             mock.patch.object(sr, "record_and_ensure") as record:
+            for brand in ("agy", "claude", "codex"):
+                for title in ("AI management MoC", "AI-Management Committee", "agy AI_MGMT Council", "AIManagement"):
+                    self.assertFalse(sr.is_supervisor_sidebar_session(title))
+                    self.assertIsNone(sr.on_stop(brand, 0, title))
+                self.assertIsNone(sr.on_stop(brand, 0, "MoC", data={"cwd": "/work/AI-management/general"}))
+                self.assertIsNone(sr.on_stop(brand, 0, "Council", data={"workspaceRoot": "/work/AI-management-private"}))
+                self.assertIsNone(sr.on_stop(brand, 0, "", data={"workingDirectory": "/work/AI-management"}))
+            for call in (agy, claude, codex, record):
+                call.assert_not_called()
+        for title in ("AI safety MoC", "Data management Council", "Thai management Committee"):
+            self.assertFalse(sr.is_management_session(title, cwd="/work/other"))
+        self.assertFalse(sr.is_management_session("AI Safety MoC", cwd="/work/not-AI-management"))
+        self.assertFalse(sr.is_management_session("AI Safety MoC", cwd="/work/AI-managementology"))
+
+    def test_management_manual_and_sync_paths_cannot_open_or_clear_mute(self):
+        with tempfile.TemporaryDirectory() as td, \
+             mock.patch.object(sr, "STATE_DIR", td), \
+             mock.patch.object(sr, "_tab_paths", return_value=sr._tab_paths("wt_test", td)), \
+             mock.patch.object(sr, "find_tab_interop", return_value=("fake", "test")), \
+             mock.patch.object(sr, "_detect_caller_session", return_value=("agy", 111, "Other MoC", "c1", __file__)), \
+             mock.patch.object(sr.os, "readlink", return_value="/work/AI-management/subdir"), \
+             mock.patch.object(sr, "extract_agy_turns") as extract, \
+             mock.patch.object(sr, "_run_ps_helper") as ps, mock.patch("builtins.print"):
+            mute = os.path.join(td, "wt_test.muted")
+            with open(mute, "w") as f:
+                f.write("1")
+            for args in ([], ["--pin", "Decision", "Approve the upload?"], ["--backfill", "3"],
+                         ["--target-pid", "111", "--unmute"], ["--sync-pid", "111"], ["--direct-only"]):
+                self.assertEqual(sr.main(args), 0)
+            self.assertEqual(sr.record_and_ensure([], session_name="AI Management", force_open=True,
+                                                  state_dir=td)["action"], "excluded_ai_management")
+            extract.assert_not_called()
+            ps.assert_not_called()
+            self.assertEqual(os.listdir(td), ["wt_test.muted"])
+
     def test_supervisor_only_sidebar_rule(self):
         positives = [
             "ai safety MoC-T",
             "ai safety Strategic MoC",
             "e1 Committee",
             "Paper Topics Council agy",
-            "AI management MoC",
         ]
         negatives = [
             "ai safety executor",
@@ -969,13 +1102,11 @@ class ShowReplyTests(unittest.TestCase):
         # Round-robin ensures Section 3 ("What I Should Do Next") is represented in the abstract
         self.assertIn("Launch Step 7-4 slo pilot automatically", abs_txt)
 
-        # Bridge-turn action handoffs are surfaced as "User Action Needed"
+        # A command handoff alone is neither an approval request nor a decision.
         ok, label, ask = sr.detect_user_gate_prompt(
             "Step 7-4 is staged and audited PASS.\n\nPlease run the command below in a separate terminal tab:\n```bash\ntools/all_in_one.sh slo\n```"
         )
-        self.assertTrue(ok)
-        self.assertEqual(label, "User Action Needed")
-        self.assertIn("run the command below", ask.lower())
+        self.assertEqual((ok, label, ask), (False, "", ""))
 
     def test_codex_adaptive_tail_and_title_from_name(self):
         import sqlite3
@@ -1010,13 +1141,13 @@ class ShowReplyTests(unittest.TestCase):
                 self.assertEqual(sr._codex_title_for_thread(t_named), "ai safety Strategic MoC")
                 self.assertEqual(sr._codex_title_for_thread(t_unnamed), "")
 
-    def test_direct_only_mutes_agent_gate_replies_keeps_direct_active(self):
+    def test_direct_only_keeps_direct_and_real_gate_but_no_routine_reply(self):
         with tempfile.TemporaryDirectory() as td:
             cid = "1b6d95d5-ce13-4a4c-9728-a90c426e141d"
             tp = os.path.join(td, "transcript.jsonl")
             with open(tp, "w", encoding="utf-8") as f:
-                f.write(json.dumps({"step_index": 1, "type": "USER_INPUT", "content": "<USER_REQUEST>\n[from codex:1298175] [NOTICE] permission prompt\n</USER_REQUEST>"}) + "\n")
-                f.write(json.dumps({"step_index": 2, "type": "PLANNER_RESPONSE", "content": "Please reply yes to approve upload.", "created_at": "2026-12-26T12:30:00Z"}) + "\n")
+                f.write(json.dumps({"step_index": 1, "type": "USER_INPUT", "content": "<USER_REQUEST>\n0. Done.[from peer] [NOTICE] delta\n</USER_REQUEST>"}) + "\n")
+                f.write(json.dumps({"step_index": 2, "type": "PLANNER_RESPONSE", "content": "Verified and dispatched."}) + "\n")
 
             open(os.path.join(td, "wt_tab-direct-only.direct-only"), "w").close()
             with mock.patch.dict(os.environ, {"AI_MGMT_SHOWREPLY_DIR": td}, clear=False), \
@@ -1024,7 +1155,7 @@ class ShowReplyTests(unittest.TestCase):
                  mock.patch.object(sr, "is_live_pane", return_value=True):
                 os.environ.pop("AI_MGMT_SHOWREPLY_OFF", None)
                 os.environ.pop("AI_MGMT_SHOWREPLY_ALL", None)
-                # Agent/bridge turn with gate prompt is muted -> None, 0 log entries
+                # A routine notice never opens or appends.
                 self.assertIsNone(sr.on_stop("agy", 1262, session_name="ai safety MoC-T", transcript_path=tp, conv_id=cid))
                 self.assertFalse(os.path.exists(os.path.join(td, "wt_tab-direct-only.jsonl")))
 
@@ -1035,10 +1166,13 @@ class ShowReplyTests(unittest.TestCase):
                 res = sr.on_stop("agy", 1262, session_name="ai safety MoC-T", transcript_path=tp, conv_id=cid)
                 self.assertIsNotNone(res)
                 self.assertTrue(res["ok"])
-                lines = open(os.path.join(td, "wt_tab-direct-only.jsonl"), encoding="utf-8").read().splitlines()
-                self.assertEqual(len(lines), 1)
-                self.assertEqual(json.loads(lines[0])["kind"], "direct")
-                self.assertEqual(json.loads(lines[0])["question"], "codex is idle?")
+                with open(tp, "a", encoding="utf-8") as f:
+                    f.write(json.dumps({"step_index": 5, "type": "USER_INPUT", "content": "0. Done.[from peer] [NOTICE] delta"}) + "\n")
+                    f.write(json.dumps({"step_index": 6, "type": "PLANNER_RESPONSE", "content": "Please approve the upload."}) + "\n")
+                self.assertTrue(sr.on_stop("agy", 1262, "ai safety MoC-T", transcript_path=tp, conv_id=cid)["ok"])
+                entries = sr._load_entries(os.path.join(td, "wt_tab-direct-only.jsonl"))
+                self.assertEqual([(e["kind"], e["question"]) for e in entries],
+                                 [("direct", "codex is idle?"), ("gate", "User Gate: Upload / Submit Approval (after peer)")])
 
 
 if __name__ == "__main__":

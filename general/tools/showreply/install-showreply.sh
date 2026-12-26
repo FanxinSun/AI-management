@@ -37,6 +37,11 @@ for dir in "${TARGETS[@]}"; do
 done
 echo "verified: binary and ${#TARGETS[@]} SKILL.md targets match source"
 
+if [ "${SHOWREPLY_SKIP_WT_PROFILE:-0}" = 1 ]; then
+  echo "Windows Terminal profile unchanged"
+  exit 0
+fi
+
 # Upsert hidden 22pt Windows Terminal sidebar profile ("Direct Answers") when settings.json exists.
 SHOWREPLY_FONT_SIZE="${SHOWREPLY_FONT_SIZE:-22}"
 python3 - "$SHOWREPLY_FONT_SIZE" <<'PY'

@@ -901,6 +901,19 @@ print("empty" if is_placeholder else "text")
 ' "${1:-}" "${2:-}" 2>/dev/null || echo unknown
 }
 
+wt_message_text() {  # text target_kind raw
+  # Two AGY inputs lost ≤ and moved the tail ahead of [from ...] during
+  # character-by-character entry. Paste comparisons literally. Keep Enter
+  # separate and leave raw commands and other clients unchanged.
+  local text=$1
+  if [ "$2" = agy ] && [ -z "$3" ] && [[ "$text" == "[from "* && ( "$text" == *≤* || "$text" == *≥* ) ]]; then
+    [[ "$text" != *$'\033'* && "$text" != *$'\302\233'* ]] || return 1
+    printf '\033[200~%s\033[201~' "$text"
+  else
+    printf '%s' "$text"
+  fi
+}
+
 deliver_linux() {  # tty msg submit is_claude tgt_pid target_kind
   local tty=$1 msg=$2 sub=$3 claude_tgt=${4:-0} tgt_pid=${5:-} tgt_kind=${6:-other} tp sock pane
   local norm_msg needle pre_box=""
@@ -1069,6 +1082,11 @@ deliver_linux() {  # tty msg submit is_claude tgt_pid target_kind
     fi
   elif wt_ok "$tty"; then
     local out status_line payload="$msg"
+    if [ "$sub" = 1 ]; then
+      payload=$(wt_message_text "$msg" "$tgt_kind" "${RAW:-}") || {
+        echo "not sent: embedded terminal escape in agy comparison message"; return
+      }
+    fi
     [ "$sub" = 1 ] || payload="$msg"$'\r'
     out=$(wt_send "$tty" "$payload" "$sub" "$claude_tgt" "$tgt_kind")
     if [ "${BRIDGE_READ_ONLY:-0}" = 1 ]; then
