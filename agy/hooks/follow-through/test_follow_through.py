@@ -569,6 +569,23 @@ class FollowTest(unittest.TestCase):
                                 text=True, capture_output=True, check=True, timeout=15)
         self.assertTrue(all(line.startswith("unchanged:") for line in r_idem.stdout.split("\n") if line.strip()))
 
+    def test_git_push_and_ls_remote_close_external_push_request(self):
+        # 1. Direct git push range output closes "push" on the first Stop without spurious reminder
+        self.enter("push")
+        self.row("GENERIC", "To https://github.com/FanxinSun/AI-management.git\n   1c8b8bc..463556c  main -> main\n")
+        self.assertEqual(self.stop("Pushed 1c8b8bc..463556c (main -> main)."), {})
+        self.assertEqual(self.pending(), {})
+
+        # 2. Delegated push verified via git ls-remote refs/heads/main closes "push" request cleanly
+        self.enter("push main and open Step 7")
+        self.row("GENERIC", "sent+enter to /dev/pts/19")
+        self.assertEqual(self.stop("Dispatched to e1 runner who will report back."), {})
+        self.assertEqual(self.pending()["13"]["phase"], "awaiting report")
+        self.enter("[from e1-runner] pushed d59b5d4")
+        self.row("GENERIC", "d59b5d480a462507f8895ef74cc16b91c6833052\trefs/heads/main\n")
+        self.assertEqual(self.stop("For request step 13: e1 runner pushed main to d59b5d480a462507f8895ef74cc16b91c6833052 (verified via git ls-remote)."), {})
+        self.assertEqual(self.pending(), {})
+
 
 if __name__ == "__main__":
     unittest.main()

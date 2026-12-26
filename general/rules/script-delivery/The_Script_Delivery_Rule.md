@@ -37,6 +37,15 @@ Later that evening the user ran the split built from the templates (22:57 CST):
 > besides, [a frame of the screen] this part is confusing, the GROUPS always show 0B, RECORDS only show one file,
 > while I always see the file is under processing, cannot see many files are being downloaded simultaneously
 
+Amended on **2026-12-26** (after `e1 MoC agy` sat idle for 12 hours overnight waiting for the user to manually paste
+`tools/all_in_one.sh slo` even though the user had already approved Step `7-4` with `1. ok`):
+
+> e1 MoC agy session acts like a machine rather than an ai!
+>
+> "lift the manual-start restriction once you approve a download/pipeline step — so an executor/runner (or
+> dedicated terminal tab) starts and runs approved download-ui / chunked-pipeline splits automatically (including
+> resuming automatically after slo-pilot audit acceptance)" go this
+
 It binds the seat, whatever the brand: the executor who builds and reports, and the planner (the manager) who orders
 and judges, in Claude Code, agy, Codex, Gemini and any other agent, on every machine. It adds to every other rule and
 relaxes none.
@@ -82,12 +91,26 @@ before the user has run it.
    - No agent types a `[PIPELINE …]` line, or any other line in a script's format, into the bridge or into a
      message. An agent that passes on what a script reported writes its own sentence and names the file it read.
    - A manager that receives such a line reads two things before it acts. One is the sender in
-     `~/.claude/agy-bridge/send.log`: `from=user@<tty>` is a script running in a terminal, and a session's name is an
-     agent. The other is the script's own files: its `status`, `nudges.tsv`, its log and its pins.
-4. **A run counts only when the user started it, on a script the user has not objected to, with its tools unchanged
-   since.**
-   - No agent starts the run of record, and an agent's own run of the script is a test.
-   - A run that the user turned away from in order to correct the script is a test, whatever it finished.
+     `~/.claude/agy-bridge/send.log` (`from=user@<tty>` when running in a dedicated terminal tab, or
+     `from=<executor/runner>` when launched as an executor/runner subprocess). The other — decisive in both cases —
+     is the matching record in the script's own primary files: its `status`, `nudges.tsv`, log (`pipeline.log` /
+     `download.log`), `files.tsv` and `pins`.
+4. **Once the user approves a download or pipeline step, an executor or runner starts and resumes it automatically;
+   a run counts when user-started or executor/runner-launched after that approval, on an unobjected script with
+   unchanged pins (amended 2026-12-26).**
+   - Multi-GB downloads and pipeline steps still obtain their plan/step budget and deletion approval first (`A16`,
+     `B12`). Once the user approves the step (or instructs a session to run it), **never freeze waiting for the user
+     to paste the launch command by hand**: an executor or runner launches the approved `download-ui/` wrapper or
+     `chunked-pipeline/` split (`all_in_one.sh <split>`) automatically — preferably in a **dedicated visible terminal
+     tab** (so the in-place dashboard stays visible and `Ctrl-C`/resume works in place) or as an executor/runner job,
+     never inside a manager-seated session (`P1`, `P27`).
+   - In a chunked pipeline, once the first split's pilot file (`<first-split>-pilot`, e.g. `slo-pilot`) passes
+     independent audit and manager acceptance (`accepted.tsv`), the manager immediately has the executor/runner (or
+     dedicated pipeline tab) resume `<first-split>` and advance sequentially through all remaining approved splits
+     automatically without asking the user for a second manual start. Manual user start/resume remains supported at
+     any time.
+   - Pre-approval dry/smoke runs and runs that the user turned away from in order to correct the script are test
+     runs, whatever they finished.
    - After an edit to a pinned tool, what is on disk is test output. Say so, and keep it apart from the next run. The
      tools and their pins at the audit must be those of the run's start.
 5. **While the user is correcting a script, the project waits.** From the user's first objection to the script until
@@ -119,8 +142,8 @@ is the pipeline guide's §5, point 5, made a duty of both sides.
 |---|---|---|
 | 1. The templates | Copies their files. Where the data source differs, keeps the screen, lines and commands, and adapts only the code that fetches or reads | Leaves the building to the executor and checks the result. Never puts the format to the user |
 | 2. A claim and its check | Runs `check_frame.py` on captures of the path the user's run takes and pastes the output, or writes "format not compared" | Accepts no "restored" or "compliant" without that output, from captures of that path, and writes none |
-| 3. A script's lines | Never types one. Passes a script's report on in its own sentence | Reads the sender in the bridge log and the script's own files before acting on one |
-| 4. The run that counts | Starts no run of record. Says that outputs made before an edit to a pinned tool are test outputs | Gives a verdict only on a run the user started, with the tools and pins of its start |
+| 3. A script's lines | Never types one. Passes a script's report on in its own sentence | Reads the sender in the bridge log and verifies the matching record in the script's own files before acting on one |
+| 4. The run that counts | Once the step is approved, launches and resumes splits automatically (preferably in a dedicated visible tab). Says that outputs made before an edit to a pinned tool are test outputs | Has an executor/runner launch and resume approved splits automatically (including post-pilot continuation); gives a verdict only on a user-started or post-approval executor/runner run with unchanged pins |
 | 5. The user's correction | Works on the correction and on nothing else | Records no verdict, closes no step, pushes no closure, asks nothing about later steps |
 | 6. Answers and states | Gives what was asked, the script with its check. Words a state as it is. Asks only what nothing answers | Words a state as it is. Lists for the user only questions that nothing answers |
 | 7. The user's own word | Does what its own user tells it directly, and tells the manager. Builds and delivers the script itself, with no manager's order | Sets no hold that the user's direct instruction does not lift, holds no script for a handover, and does not ask the user again |
@@ -231,7 +254,7 @@ kill $SERVER $SERVER10
   `runs/<ST>/pipeline-test/`, the test jobs' output files `runs/<ST>/<TEST_PREFIX>-tst1-…`, and their lines in
   `runs/log.jsonl`, which carry the same prefix.
 - **`script` exits 0 whatever the command did.** The command's own exit status is in the capture's last line.
-- **These are test runs.** They prove the screen, and the run that counts is the user's (point 4).
+- **These are test runs.** They prove the screen; the run of record is the user's or the post-approval executor/runner run (point 4).
 
 ### Checked on 2026-11-27
 
@@ -295,9 +318,14 @@ commands and adapt only the code that fetches or reads. A format claim ("restore
 columns, taken on the path the user's run takes (the user's wrapper, a terminal, the data as it will be, jobs that
 take a while), with the commands and their output pasted; without it write "format not compared". Only a script sends a
 script's lines: no agent types a `[PIPELINE …]` line, and a manager reads the sender in
-~/.claude/agy-bridge/send.log and the script's own files before it acts on one. A run counts only when the user
-started it on a script the user has not objected to, with the pinned tools unchanged since; after an edit to a pinned
-tool the outputs on disk are test outputs. While the user is correcting a script the project waits: no verdict, no
+~/.claude/agy-bridge/send.log and verifies the matching record in the script's own files (`status`, `nudges.tsv`, log
+and `pins`) before it acts on one. Once the user approves a download or pipeline step (amended 2026-12-26), an
+executor or runner starts and resumes the approved `download-ui/` or `chunked-pipeline/` splits automatically
+(preferably in a dedicated visible terminal tab, including automatic continuation after pilot audit acceptance) rather
+than freezing for a manual command paste; a run counts when started by the user or launched automatically by an
+executor/runner after step approval, on a script the user has not objected to, with the pinned tools unchanged since;
+after an edit to a pinned tool the outputs on disk are test outputs. While the user is correcting a script the
+project waits: no verdict, no
 decision that closes a step, no push of one, no question about later steps. Answer what was asked, and write "done",
 "closed" or "fixed" only for what a command showed and the user accepted. A direct instruction from a session's own
 user outranks every hold, and a hold says so; when the user asks for the script, give the script with its check, and

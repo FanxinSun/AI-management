@@ -933,6 +933,50 @@ class ShowReplyTests(unittest.TestCase):
                 res = sr._detect_caller_session(target_pid=1262)
             self.assertEqual(res, ("agy", 1262, "ai safety MoC-T", cid, tp))
 
+    def test_multi_section_round_robin_latex_and_no_dangling_cut(self):
+        q = "who are you? what is this project? what you should do?"
+        ans = (
+            'I am **`"e1 MoC agy"`** (`pts/16`), the manager/planner session leading **Project E1** '
+            '([README.md](file:///home/rog/Papers/e1-delphi-lep2-fourjet/README.md)), which tests whether the '
+            '**ALEPH LEP2 four-jet dijet-mass excess** (`arXiv:1706.02255`) appears in **CERN DELPHI LEP2 '
+            '$e^+e^-$ open data ($130\\text{–}208\\text{ GeV}$)**.\n\n'
+            '### 1. Who I Am (and the 4 E1 Tabs in This Window)\n'
+            '- **`"e1 MoC agy"` (`pts/16`, this session):** Head planner/manager of Project E1.\n'
+            '- **My 3 worker sessions:** `"e1 executor"`, `"e1 runner"`, and `"e1 audit"`.\n\n'
+            '### 2. What This Project Is (`e1-delphi-lep2-fourjet`)\n'
+            '- **Scientific question:** Kile & von Wimmersperg-Toeller reported two localized dijet-mass excesses in archived ALEPH LEP2 four-jet events.\n'
+            '- **Method ([CLAUDE.md](file:///home/rog/Papers/e1-delphi-lep2-fourjet/CLAUDE.md), [PLAN.md](file:///home/rog/Papers/e1-delphi-lep2-fourjet/plan/PLAN.md)):** '
+            "Replicate ALEPH's four-jet preselection and both 90% signal ellipses on public **DELPHI** collision data and Monte Carlo simulation under strict pre-registration (`e1-prereg-v1`), keeping all non-$189\\text{ GeV}$ signal-region data sealed until the background model and systematics are frozen.\n\n"
+            '### 3. What I Should Do Next\n'
+            '1. **Launch Step `7-4` `slo` pilot automatically:** Dispatch `"e1 runner"` in a dedicated terminal tab to start `tools/all_in_one.sh slo` and supervise pilot acceptance.\n'
+            '2. **Drive Steps `7-5` through `7-10` without stopping prematurely:** Coordinate all three workers through control-region checks and systematics.\n'
+        )
+        abs_txt, is_abbr, _ = sr.build_answer_abstract(ans, question=q)
+        self.assertTrue(is_abbr)
+        # Clean LaTeX conversion without breaking $200/$100 currency
+        self.assertNotIn("$e^+e^-$", abs_txt)
+        self.assertNotIn("\\text{", abs_txt)
+        self.assertIn("e+e-", abs_txt)
+        self.assertEqual(sr._clean_abstract_inline("Accounts: $200 primary and $100 default."), "Accounts: $200 primary and $100 default.")
+        # No dangling "under strict." or "under." cut, and Section 2's Method bullet replaces redundant lead dup
+        self.assertNotIn("under strict.", abs_txt)
+        self.assertNotIn("under.", abs_txt)
+        self.assertIn("Method (CLAUDE.md, PLAN.md): Replicate ALEPH's four-jet preselection", abs_txt)
+        self.assertTrue(
+            "Monte Carlo simulation." in abs_txt or "under strict pre-registration" in abs_txt,
+            abs_txt,
+        )
+        # Round-robin ensures Section 3 ("What I Should Do Next") is represented in the abstract
+        self.assertIn("Launch Step 7-4 slo pilot automatically", abs_txt)
+
+        # Bridge-turn action handoffs are surfaced as "User Action Needed"
+        ok, label, ask = sr.detect_user_gate_prompt(
+            "Step 7-4 is staged and audited PASS.\n\nPlease run the command below in a separate terminal tab:\n```bash\ntools/all_in_one.sh slo\n```"
+        )
+        self.assertTrue(ok)
+        self.assertEqual(label, "User Action Needed")
+        self.assertIn("run the command below", ask.lower())
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

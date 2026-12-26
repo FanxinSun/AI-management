@@ -30,10 +30,16 @@ The planner (a designated manager):
 
 - accepts no such claim without its check, and writes none.
 - before acting on a bridge line, reads its sender in ~/.claude/agy-bridge/send.log
-  (user@<tty> is a script, a session's name is an agent) and the script's own files.
-- while the user is correcting a deliverable, records no verdict, closes no step, pushes
-  no closure and asks nothing about later steps; gives a verdict only on a run the user
-  started, on a script the user has not objected to, with the pinned tools unchanged.
+  (user@<tty> in a dedicated terminal tab, or an executor/runner launching the script)
+  and verifies the matching record in the script's own files (`status`, `nudges.tsv`,
+  log and `pins`).
+- once the user approves a download/pipeline step (amended 2026-12-26), has an executor
+  or runner start and resume the approved `download-ui/` or `chunked-pipeline/` splits
+  automatically (including post-pilot continuation) instead of waiting for a manual paste;
+  while the user is correcting a deliverable, records no verdict, closes no step, pushes
+  no closure and asks nothing about later steps; gives a verdict only on an approved run
+  (user-started or executor/runner-launched after step approval) on a script the user has
+  not objected to, with the pinned tools unchanged.
 - proves what it hands out as a standard before it sends it out, and names the first
   version's faults when it corrects it.
 - tells sessions of a rules change by its commit, never by a part of the files: a

@@ -208,13 +208,15 @@ reached no target, the script prints it for the user to pass on, and exits 1.
   in the next deletion pass, each logged first in `runs/<ST>/<split>/deletions.tsv` (path, bytes, sha256, utc).
 - **Accepting a split:** the manager adds a line `<split>` to `runs/<ST>/accepted.tsv`; until then the next split
   is refused (exit 4). Before the first split's pilot is accepted, with the line `<first split>-pilot`, that split
-  pauses after its first finished file and stops at once if that file fails.
+  pauses after its first finished file and stops at once if that file fails; as soon as the independent audit and
+  manager accept `<first split>-pilot`, the manager has the executor/runner (or dedicated pipeline tab) resume
+  `<first split>` and advance through the remaining approved splits automatically (amended 2026-12-26).
 - **Holding:** `runs/<ST>/HOLD` stops the script before the next file, with nothing more deleted (`STOPPED (HOLD)`).
 
 ## Commands, settings, exit codes
 
 ```bash
-cd /path/to/project && tools/all_in_one.sh g1          # run or resume split g1 (the user starts each split by hand)
+cd /path/to/project && tools/all_in_one.sh g1          # run or resume split g1 (launched by approved executor/runner tab or by user)
 cd /path/to/project && tools/all_in_one.sh status      # every split; no network; creates nothing
 cd /path/to/project && tools/all_in_one.sh status g1   # one split, file by file: id, state, on disk, last job
 ```

@@ -211,10 +211,15 @@ standing rules: for Claude Code, `~/.claude/CLAUDE.md`.
     `general/rules/script-delivery/check_frame.py` on captures at 100 and 80 columns, taken on the path the user's
     run takes (A28). Without it, write the state as
     it is: "built, format not compared".
-27. **A27 · Only a script sends a script's lines, and only the user's run counts.** Never type a `[PIPELINE …]` line. Pass
-    on what a script reported in your own sentence, and name the file you read. After an edit to a pinned tool, what
-    is on disk is test output: say so, and keep it apart from the next run. While the user is correcting a script,
-    the correction is your only work, and you answer what was asked.
+27. **A27 · Only a script sends a script's lines; once the step is approved, an executor or runner starts and resumes
+    it automatically (amended 2026-12-26).** Never type a `[PIPELINE …]` line. Pass on what a script reported in your
+    own sentence, and name the file you read. Once the user approves a download or chunked-pipeline step (or orders
+    the run), start and resume the approved `download-ui/` wrapper or `chunked-pipeline/` splits automatically
+    (preferably in a dedicated visible terminal tab, including resuming automatically after pilot audit acceptance)
+    rather than freezing for a manual user paste; a run counts when started by the user or launched automatically by
+    an executor/runner after step approval on an unobjected script with unchanged pins. After an edit to a pinned
+    tool, what is on disk is test output: say so, and keep it apart from the next run. While the user is correcting a
+    script, the correction is your only work, and you answer what was asked.
 28. **A28 · A checker, a fixture and a written command are proven before they are handed on.**
     - Take a checking tool's patterns from the code that produces what it checks, branch by branch, not from the
       samples you happened to see.
@@ -522,17 +527,23 @@ These are suggestions from the manager's own mistakes. Several executor failures
     - Vary one truth parameter per comparison row (never disable nuisance smearing when switching an offset on), and
       match reference targets to the exact-vs-asymptotic regime actually tested (`3.00` exact Poisson vs `1.92` CCGV
       at `n=0, b=0`). See [`The_Claude_Thought_Chain_Rule.md`](../../../claude/rules/thought-chain-rigor/The_Claude_Thought_Chain_Rule.md).
-29. **B29 · A script for the user: the templates' format, a check, and the user's run (user, 2026-11-27).**
-    - A script the user will run is the executor's work (A25): it builds and delivers it as a copy of
+29. **B29 · A script for the user: the templates' format, a check, and automatic execution after step approval
+    (user, 2026-11-27; amended 2026-12-26).**
+    - A script for a download or pipeline is the executor's work (A25): it builds and delivers it as a copy of
       `general/templates/download-ui/` and `general/templates/chunked-pipeline/`, with the output of
       `general/rules/script-delivery/check_frame.py` on captures of its screen. Never reserve its building or
       delivery to yourself or to your handover; your part is the check. Accept no "restored" or "matches" without
       that output, and write none yourself.
     - Act on a script's bridge line only after reading its sender in `~/.claude/agy-bridge/send.log` (`user@<tty>`
-      is a script in a terminal, a session's name is an agent) and the script's own files.
-    - Give a verdict only on a run that the user started, on a script the user has not objected to, with the pinned
-      tools unchanged since. While the user is correcting the script, record no verdict, close no step, push no
-      closure and ask nothing about later steps.
+      in a dedicated terminal tab, or `<executor/runner>` when launched as an executor/runner subprocess) and
+      verifying the matching record in the script's own primary files (`status`, `nudges.tsv`, log and `pins`).
+    - Once the user approves a download or chunked-pipeline step (`A16`, `B12`), never freeze waiting for the user to
+      paste the launch command by hand: have an executor or runner start and run the approved `download-ui/` wrapper
+      or `chunked-pipeline/` splits automatically (preferably in a dedicated visible terminal tab, and resuming
+      automatically through remaining approved splits as soon as `<first-split>-pilot` passes audit and acceptance).
+      Give a verdict only on a user-started run or an executor/runner run launched after step approval, on a script
+      the user has not objected to, with the pinned tools unchanged since. While the user is correcting the script,
+      record no verdict, close no step, push no closure and ask nothing about later steps.
     - Never directly edit user-run download scripts or design/run a large-scale download yourself (P1; 2026-12-02,
       `e7 Committee`). Audit active project scripts on template/`check_frame.py` updates before user start/resume,
       and never force a combined 1-file-at-a-time driver when the user asks to separate the download.

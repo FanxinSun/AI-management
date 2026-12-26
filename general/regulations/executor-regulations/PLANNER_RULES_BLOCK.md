@@ -50,22 +50,26 @@ else in a handover the executor asks no second approval (E2), so never make it a
    `general/rules/script-delivery/check_frame.py` on captures at 100 and 80 columns, taken on the path the user's run
    takes (P10). Write no such word yourself without it: write the state as it is ("built, format not compared").
 7. **P7 · A message is not a fact (B29; user, 2026-11-27).** Before you act on a bridge line, read its sender in
-   `~/.claude/agy-bridge/send.log` (`user@<tty>` is a script running in a terminal, a session's name is an agent)
-   and the script's own files: its `status`, `nudges.tsv`, log and pins.
-8. **P8 · The user's correction comes first (B29; user, 2026-11-27).** From the user's first objection to a
-   deliverable until the user says it is right: record no verdict, close no step, commit and push no closure, and ask
-   nothing about later steps. Give a verdict only on a run that the user started, on a script the user has not
-   objected to, with the pinned tools unchanged since.
+   `~/.claude/agy-bridge/send.log` (`user@<tty>` is a script running in a dedicated terminal tab, `<executor/runner>`
+   when launched by an executor/runner; no agent ever types a script line by hand) and verify the matching record in
+   the script's own files: its `status`, `nudges.tsv`, log and pins.
+8. **P8 · The user's correction comes first (B29; user, 2026-11-27; amended 2026-12-26).** From the user's first
+   objection to a deliverable until the user says it is right: record no verdict, close no step, commit and push no
+   closure, and ask nothing about later steps. Once the user approves a download or pipeline step, have an executor
+   or runner launch and resume the approved `download-ui/` or `chunked-pipeline/` splits automatically (preferably in
+   a dedicated visible terminal tab, including automatic continuation after `<first-split>-pilot` audit acceptance)
+   rather than waiting for a manual user paste; give a verdict only on a user-started run or an executor/runner run
+   launched after step approval, on a script the user has not objected to, with the pinned tools unchanged since.
 9. **P9 · A script for the user is executor work, built as a copy of the templates (B29; user, 2026-11-27; amended
-   2026-12-02).** An executor builds and delivers it, on its user's word or within its job, without waiting for your
+   2026-12-02 and 2026-12-26).** An executor builds and delivers it, on its user's word or within its job, without waiting for your
    order (the user: “your restriction to "only a manager can ..." sucks. Executor is cheaper than manager and they
    should learn to give out correct scripts”). Never reserve a script's building or delivery to yourself or to your
-   handover, and never edit user-run download/pipeline scripts (`s2_download.sh`, `s2_fetch.py`, `all_in_one.sh`,
-   `pipe.py`, `COMMANDS.md`) or design/run a large-scale download on your own; your part is the check (P6). The
+   handover, and never edit download/pipeline scripts (`s2_download.sh`, `s2_fetch.py`, `all_in_one.sh`,
+   `pipe.py`, `COMMANDS.md`) or design/run a large-scale download on your own in a manager seat; your part is the check (P6). The
    reference is `general/templates/download-ui/` and `general/templates/chunked-pipeline/`, at the commit read.
    Whenever `~/AI-management` updates those templates, `CHUNKED_PIPELINE_GUIDE.md`, `check_frame.py`, or
-   `The_Script_Delivery_Rule.md`, immediately audit any active or upcoming user-run scripts in your project and have
-   the executor rebuild stale ones **before** the user starts or resumes a run. When the user asks that the download
+   `The_Script_Delivery_Rule.md`, immediately audit any active or upcoming download/pipeline scripts in your project and have
+   the executor rebuild stale ones **before** starting or resuming a run. When the user asks that the download
    be separated and delivered by the executor, relay the user's exact words without forcing a monolithic combined
    driver or 1-file-at-a-time serialization over standalone `download-ui/`. The format is never put to the user (the
    user, 2026-11-27: "use exactly the format now inside ~/AI-management. Why do you even ask?"): where the data source

@@ -61,6 +61,10 @@ UNCERTAIN = re.compile(r"\b(?:not (?:yet |been )?(?:done|verified|sent|submitted
 # An arbitrary hash of an input file is insufficient evidence of submission.
 REFERENCE = re.compile(r"(?<![\w.-])(?:[A-Za-z0-9_./-]+\.(?:py|js|mjs|sh|json|md|csv|txt|pdf|zip|png|ts|rs|go|html|yaml)|[a-f0-9]{7,64}|\d+ (?:tests? )?passed|Ran \d+ tests?|exit (?:code )?0|sent\+enter)(?![\w-])", re.I)
 RECEIPT = re.compile(r"\b(?:submission(?:[ _-]?id)?|receipt(?:[ _-]?id)?|transaction(?:[ _-]?id)?|message(?:[ _-]?id)?|deployment(?:[ _-]?id)?)[\s:#='\"*_~-]{1,16}([a-z0-9][a-z0-9_-]{5,63})\b", re.I)
+GIT_PUSH_RECEIPT = re.compile(
+    r"(?:[a-f0-9]{7,40}\.\.([a-f0-9]{7,40})\s+\S+\s*->\s*\S+|\b([a-f0-9]{7,40})\s+refs/heads/\S+)",
+    re.I,
+)
 # A progress sentence can contain evidence for a prerequisite. Test it before
 # supported() can use that evidence to close the entire request.
 NEXT_WORK_STRONG = re.compile(
@@ -312,6 +316,11 @@ def supported(answer, rows, external):
         token = match.group(1)
         if any(c.isdigit() for c in token) and re.search(r"(?<![\w-])" + re.escape(token) + r"(?![\w-])", answer):
             return True
+    if external and re.search(r"\b(?:pushed|synced)\b", answer, re.I):
+        for match in GIT_PUSH_RECEIPT.finditer(results):
+            sha = (match.group(1) or match.group(2) or "").lower()
+            if len(sha) >= 7 and re.search(r"(?<![a-f0-9])" + re.escape(sha[:7]) + r"[a-f0-9]*(?![a-f0-9])", answer, re.I):
+                return True
     if external:
         return False
     ref_pool = results + ("\n" + "\n".join(tool_paths) if tool_paths else "")

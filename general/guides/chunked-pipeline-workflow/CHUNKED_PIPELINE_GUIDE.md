@@ -25,10 +25,10 @@ Recorded on **2026-11-25** and updated on **2026-11-26** from the two production
 
 When processing hundreds of gigabytes to multiple terabytes of remote datasets on bounded local disk over many hours or days, keeping an AI session in the loop burns tokens, hits context/usage limits, and risks unlogged edits.
 
-The **Chunked All-in-One AI-Free Pipeline** moves all downloading, processing, checking, and deletion into an unattended, resumable script that the **user starts by hand**, while keeping an **independent manager acceptance gate before any irreversible deletion**:
+The **Chunked All-in-One AI-Free Pipeline** moves all downloading, processing, checking, and deletion into an unattended, resumable script that **an executor/runner launches automatically once the user approves the step (preferably in a dedicated visible terminal tab, or started by the user by hand; amended 2026-12-26)**, while keeping an **independent manager acceptance gate before any irreversible deletion**:
 
 ```text
-[User starts/resumes one command]
+[Approved executor/runner (dedicated tab) or user starts/resumes one command]
    │
    ▼  (AI-free loop, file by file)
 download file ──► verify ──► process / skim ──► tool checks ──► one bridge line to Manager/Committee
@@ -42,7 +42,7 @@ download file ──► verify ──► process / skim ──► tool checks �
 **Core principles:**
 1. **Bounded disk with two-stage accept-then-delete:** each file is verified, reduced to a compact kept output (skim/book/results), and kept on disk only until the Manager's independent check accepts that file (typically 1–2 files / 10–70 s or one file-cycle overlap on disk).
 2. **AI-free execution:** downloading, processing, automated checks, deletion passes, analysis, and report generation run unattended under `caffeinate -i`.
-3. **Human-started, resumable:** every run is launched by the user with one command (no AI session starts splits/downloads unless explicitly approved). `Ctrl-C` exits `130` cleanly; rerunning the exact same command resumes.
+3. **Auto-started after step approval, resumable (amended 2026-12-26):** once the user approves the download/pipeline step (`A16`, `B12`), an executor or runner starts and resumes the splits automatically (preferably in a dedicated visible terminal tab, including resuming automatically after `<first-split>-pilot` audit acceptance; manual user start/resume also works anytime; never launched in a manager seat). `Ctrl-C` exits `130` cleanly; rerunning the exact same command resumes.
 4. **Independent verification before removal:** per-file automated checks run inside the script, and the Manager/Committee re-derives/verifies each file using independent code before appending its ID to `accepted-files.tsv`.
 5. **Cloud-to-Drive alternative (`colab-drive-fetch`):** when bulk source URLs do not need local workstation processing yet and exceed local disk or ISP bandwidth, break manifests into `<= 650 GiB/day` batches with [`colab-drive-fetch`](../../tools/colab-drive-fetch/README.md) (`plan` / `run` / `status`) to transfer straight from Colab CPU runtimes into `gdrive:` under Google Drive's `750 GB / 24h` limit.
 
@@ -53,7 +53,7 @@ download file ──► verify ──► process / skim ──► tool checks �
 | Dimension | **E6 (`e6-emu-below-z`) — Continuous Multi-Step Driver** | **E7 (`e7-upsilon-omega`) — Explicit Large-Split Driver** |
 |---|---|---|
 | **Dataset scale** | 359 NanoAOD files (357.5 GB source; **38.65 GB** branch-read over HTTPS) | 556 remaining MINIAOD files (**2.00 TB** source; ~55 days at 0.42 MB/s) |
-| **Chunking unit** | **27 consecutive steps** of ~2.0 GB estimated download each (default **8,000-entry** read steps, D22; optional soft stop `--steps N`) | **8 user-started large splits** (`g1..g4`, `h1..h4`, 60–80 files / 232–267 GB each, cut by `s6_splits.py`) |
+| **Chunking unit** | **27 consecutive steps** of ~2.0 GB estimated download each (default **8,000-entry** read steps, D22; optional soft stop `--steps N`) | **8 large splits** (`g1..g4`, `h1..h4`, 60–80 files / 232–267 GB each, cut by `s6_splits.py`, started per split once approved) |
 | **Granularity of delete** | **Per file, after Committee acceptance (D23):** `deletion_pass` runs at start, pre-step, every 60 s, and at end for files in `CTL/accepted-files.tsv` | **Per file, after Manager acceptance (D21):** `deletion_pass` runs at start of each file, every 300 s wait poll, and at split end for `DONE` files in `accepted-files.tsv` |
 | **Kept footprint** | 1–2 files at a time until accepted (deleted 10–70 s after acceptance); skims/books on external disk | ~2 sources + v1 skims (2.7–4.2 GB + 0.48–0.68 GB each) until prompt acceptance; lean skim (6.8% of v1) on internal Mac disk |
 | **Entry point** | `tools/e6_download_kplus.sh` → `tools/e6_fetch_kplus.py` + `tools/e6_follow.py` | `tools/s6_all_in_one.sh <split>` → `tools/s6_pipe.py` + `tools/s6_download.sh` (`s2_fetch.py`) |
@@ -63,7 +63,7 @@ download file ──► verify ──► process / skim ──► tool checks �
 
 **When to choose which:**
 * **E6 pattern** fits when a single continuous command should walk through many medium chunks (~2 GB each), reading selected branches with indefinite network/TLS retries and Committee checks (`C1–C7`) per file and per group milestone.
-* **E7 pattern** fits when total download spans weeks across very large files (multi-GB each) on tight internal disk: cutting into week-sized user-started splits (`g1..h4`), deleting source + v1 skim per file only after `s6_mgr_filecheck.py` (`F1–F7`) acceptance, and polling up to 24 h for disk/acceptance instead of failing.
+* **E7 pattern** fits when total download spans weeks across very large files (multi-GB each) on tight internal disk: cutting into week-sized splits (`g1..h4`, launched automatically by an executor/runner or dedicated tab once approved), deleting source + v1 skim per file only after `s6_mgr_filecheck.py` (`F1–F7`) acceptance, and polling up to 24 h for disk/acceptance instead of failing.
 
 ---
 

@@ -173,8 +173,12 @@ keystroke (§1).
     - A screenshot, memory or another script is not the reference. Where the data source differs from the templates'
       (an archive read by byte ranges, an API, files already on disk), keep their screen, lines, commands and exit
       codes exactly and adapt only the code that fetches or reads.
-    - Pass on what a script reported in your own sentence, naming the file you read. A run counts only when the user
-      started it, on a script the user has not objected to, with the pinned tools unchanged since.
+    - Pass on what a script reported in your own sentence, naming the file you read. Once the user approves a
+      download or pipeline step (`A16`, `B12`; amended 2026-12-26), start and resume the approved `download-ui/` or
+      `chunked-pipeline/` splits automatically (preferably in a dedicated visible terminal tab, including resuming
+      automatically after `<first-split>-pilot` audit acceptance) instead of freezing for a manual command paste; a
+      run counts when started by the user or launched automatically by an executor/runner after step approval, on a
+      script the user has not objected to, with the pinned tools unchanged since.
     - Answer what was asked, and write "done", "closed" or "fixed" only for what a command showed and the user
       accepted. Never reuse a stale project script when the templates changed since: always copy the templates at the
       acknowledged commit, and keep large downloads separated/concurrent (standalone `download-ui/`, or
