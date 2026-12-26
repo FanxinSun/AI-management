@@ -799,7 +799,7 @@ def parse_log(data, events=()):
     """First six fields retain the legacy tuple contract. Field 7 carries receipt metadata."""
     if isinstance(events, str):
         events = events.split("\n")
-    seen, terminal, merged = set(), set(), []
+    seen, terminal, merged, codex_pid_cache = set(), set(), [], {}
     for ev in _json_rows(events):
         try:
             if ev.get("terminal_hash"):
@@ -809,7 +809,10 @@ def parse_log(data, events=()):
             a, b = ev["sender"], ev["recipient"]
             if not b["pid"] and b.get("brand") == "codex" and b.get("thread_or_conv"):
                 # A pending offline queue receipt becomes addressable when that exact thread resumes.
-                b["pid"] = codex_pid_for(b["thread_or_conv"])
+                tid = b["thread_or_conv"]
+                if tid not in codex_pid_cache:
+                    codex_pid_cache[tid] = codex_pid_for(tid)
+                b["pid"] = codex_pid_cache[tid]
             if not a["verified"] or not a["pid"] or not b["pid"]:
                 continue
             if any(p.get("lstart") and proc_stat(int(p["pid"]))[1] != p["lstart"] for p in (a, b)):
@@ -947,6 +950,21 @@ def proc_cmdline(pid):
 
 
 def proc_tty(pid):
+    if LINUX:
+        try:
+            with open("/proc/%d/stat" % pid, "r", encoding="utf-8", errors="replace") as f:
+                rest = f.read().rsplit(") ", 1)[1].split()
+            if rest[4] == "0":
+                return ""
+        except (OSError, IndexError):
+            return ""
+        for fd in ("0", "1", "2"):
+            try:
+                target = os.readlink("/proc/%d/fd/%s" % (pid, fd))
+                if target.startswith(("/dev/pts/", "/dev/tty")):
+                    return target[5:]
+            except OSError:
+                pass
     t = _ps(pid, "tty")
     return "" if t in ("?", "??", "") else t
 
@@ -3522,6 +3540,35 @@ def selftest():
         eq("once", (once("k", "a"), once("k", "a"), once("k", "b"), once("k2", "a")), (True, False, True, True))
         log_decision("claude", 1, "n", "deny x", "why")
         eq("decision log written", os.path.getsize(os.path.join(STATE_DIR, "decisions.log")) > 0, True)
+
+        # parse_log memoizes codex_pid_for per unique offline thread_id
+        calls = []
+        orig_cpf = globals().get("codex_pid_for")
+        orig_pstat = globals().get("proc_stat")
+        try:
+            def _fake_cpf(tid):
+                calls.append(tid)
+                return 0
+            globals()["codex_pid_for"] = _fake_cpf
+            globals()["proc_stat"] = lambda p: (1, "t100")
+            ev_rows = [
+                json.dumps({
+                    "lifecycle": "queued",
+                    "ts_epoch": 1700000000 + i,
+                    "ts": "2026-12-26 17:00:0%d" % i,
+                    "dedup_key": "dk-%d" % i,
+                    "classification": "order",
+                    "msg_preview": "hello",
+                    "sender": {"verified": True, "pid": 100, "lstart": "t100"},
+                    "recipient": {"pid": 0, "brand": "codex", "thread_or_conv": "00000000-0000-4000-8000-000000000099"},
+                })
+                for i in range(5)
+            ]
+            parse_log("", ev_rows)
+            eq("parse_log memoizes codex_pid_for", calls, ["00000000-0000-4000-8000-000000000099"])
+        finally:
+            globals()["codex_pid_for"] = orig_cpf
+            globals()["proc_stat"] = orig_pstat
     STATE_DIR = keep
 
     if fails:
