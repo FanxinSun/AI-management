@@ -20,6 +20,7 @@ BRAIN = Path(os.environ.get("AGY_HOME") or HOME / ".gemini/antigravity-cli") / "
 CONFIG = Path(os.environ.get("AGY_CONFIG_HOME") or HOME / ".gemini/config")
 GEMINI_RULES = Path(os.environ.get("GEMINI_HOME") or HOME / ".gemini") / "GEMINI.md"
 STATE = Path(os.environ.get("AI_MGMT_AGY_FOLLOW_DIR") or HOME / ".ai-management/agy-follow-through")
+DIRECT_ANSWERS = Path(os.environ.get("AI_MGMT_SHOWREPLY_DIR") or HOME / ".ai-management/direct-answers")
 LIMIT = 24000
 TAIL = 512 * 1024
 MAX_TAIL = 4 * 1024 * 1024
@@ -333,7 +334,15 @@ def supported(answer, rows, external):
     return any(m.group() in ref_pool for m in REFERENCE.finditer(answer))
 
 
-def process(state, event, rows, data, last_cp=0):
+def _is_direct_only(cid):
+    wt = re.sub(r"[^A-Za-z0-9_-]", "", os.environ.get("WT_SESSION") or "")
+    if wt and (DIRECT_ANSWERS / f"wt_{wt}.direct-only").is_file():
+        return True
+    ckey = re.sub(r"[^A-Za-z0-9_-]", "", str(cid or ""))[:24]
+    return bool(ckey and (DIRECT_ANSWERS / f"conv_{ckey}.direct-only").is_file())
+
+
+def process(state, event, rows, data, last_cp=0, direct_only=False):
     stop = event == "Stop"
     start = event == "SessionStart"
     cp_prev = int(state.get("checkpoint") or 0)
@@ -419,6 +428,14 @@ def process(state, event, rows, data, last_cp=0):
                              "Do not act on unrelated, paused, stale or superseded instructions. " + GUIDE)
         elif not pending:
             state.pop("pending_sig", None)
+        if bridge and direct_only and not request.lower().startswith("[from agy-auto-resume]"):
+            notes.append(
+                "User rule for this tab (direct-only mode): this is an agent bridge message ([from ...]), "
+                "NOT a direct user message. Keep your local terminal reply muted/ultra-terse: 1 single line "
+                "(<=12 words, e.g. 'Ack.' or 'Dispatched X.'), zero bullets, zero status dumps. Put full details "
+                "only in files or bridge messages to workers, and reserve detailed replies + sidebar for direct "
+                "user messages."
+            )
         return {"injectSteps": [{"systemMessage": {"systemMessage": n}} for n in notes]} if notes else {}
 
     if data.get("terminationReason", "NO_TOOL_CALL") != "NO_TOOL_CALL":
@@ -525,7 +542,7 @@ def handle(data):
         raw = dest.read_bytes() if dest.exists() else b"{}"
         state = json.loads(raw)
         rows, last_cp = read_turn_info(path)
-        result = process(state, event, rows, data, last_cp)
+        result = process(state, event, rows, data, last_cp, direct_only=_is_direct_only(cid))
         updated = json.dumps(state, sort_keys=True).encode()
         if updated != raw:
             with tempfile.NamedTemporaryFile(dir=STATE, delete=False) as f:

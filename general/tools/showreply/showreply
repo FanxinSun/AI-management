@@ -2646,20 +2646,28 @@ def main(argv=None):
         print(json.dumps({"ok": True, "action": "muted" if args.mute else "closed", "closed_pane": closed, "key": key}))
         return 0
 
+    conv_direct_only = (
+        os.path.join(STATE_DIR, _tab_key("", brand, 0, conv_id=conv_id) + ".direct-only")
+        if conv_id
+        else ""
+    )
     if args.allow_gates:
-        if os.path.exists(paths["direct_only"]):
-            try:
-                os.unlink(paths["direct_only"])
-            except OSError:
-                pass
+        for p_rm in (paths["direct_only"], conv_direct_only):
+            if p_rm and os.path.exists(p_rm):
+                try:
+                    os.unlink(p_rm)
+                except OSError:
+                    pass
         if not args.direct_only:
             print(json.dumps({"ok": True, "action": "allow_gates", "key": key}))
             return 0
 
     if args.direct_only:
         os.makedirs(STATE_DIR, mode=0o700, exist_ok=True)
-        with open(paths["direct_only"], "w", encoding="utf-8") as fh:
-            fh.write(f"{int(time.time())}\n")
+        for p_mk in (paths["direct_only"], conv_direct_only):
+            if p_mk:
+                with open(p_mk, "w", encoding="utf-8") as fh:
+                    fh.write(f"{int(time.time())}\n")
         if os.path.exists(paths["mute"]):
             try:
                 os.unlink(paths["mute"])

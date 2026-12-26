@@ -616,6 +616,26 @@ class FollowTest(unittest.TestCase):
         self.assertEqual(out, {})
         self.assertEqual(self.pending(), {})
 
+    def test_direct_only_bridge_turn_injects_terse_mute_instruction(self):
+        import re as _re
+        da_dir = self.root / "direct-answers"
+        da_dir.mkdir(parents=True, exist_ok=True)
+        self.env["AI_MGMT_SHOWREPLY_DIR"] = str(da_dir)
+        # Without .direct-only marker, bridge turn returns {}
+        self.assertEqual(self.enter("[from codex:1298175] [NOTICE] update"), {})
+        # With conv_<cid[:24]>.direct-only marker, bridge turn injects 1-line terse-reply instruction
+        ckey = _re.sub(r"[^A-Za-z0-9_-]", "", self.cid)[:24]
+        (da_dir / f"conv_{ckey}.direct-only").write_text("1\n")
+        self.enter("yes, proceed")
+        out = self.enter("[from codex:1298175] [NOTICE] permission prompt")
+        txt = json.dumps(out)
+        self.assertIn("direct-only mode", txt)
+        self.assertIn("<=12 words", txt)
+        self.assertNotIn("AGY pending request steps", txt)
+        # Direct user question does NOT inject the bridge terse-reply instruction
+        u_out = self.enter("what is the status?")
+        self.assertNotIn("direct-only mode", json.dumps(u_out))
+
 
 if __name__ == "__main__":
     unittest.main()
