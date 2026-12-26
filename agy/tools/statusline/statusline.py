@@ -162,8 +162,7 @@ def record_seat_state(data, mode="statusline", tty_dev=None):
         json.dump(rec, f)
     os.replace(tmp, path)
     if (
-        mode == "title"
-        and same_proc
+        same_proc
         and old_was_working
         and not is_working
         and state != "authenticating"

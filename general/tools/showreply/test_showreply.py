@@ -1010,6 +1010,36 @@ class ShowReplyTests(unittest.TestCase):
                 self.assertEqual(sr._codex_title_for_thread(t_named), "ai safety Strategic MoC")
                 self.assertEqual(sr._codex_title_for_thread(t_unnamed), "")
 
+    def test_direct_only_mutes_agent_gate_replies_keeps_direct_active(self):
+        with tempfile.TemporaryDirectory() as td:
+            cid = "1b6d95d5-ce13-4a4c-9728-a90c426e141d"
+            tp = os.path.join(td, "transcript.jsonl")
+            with open(tp, "w", encoding="utf-8") as f:
+                f.write(json.dumps({"step_index": 1, "type": "USER_INPUT", "content": "<USER_REQUEST>\n[from codex:1298175] [NOTICE] permission prompt\n</USER_REQUEST>"}) + "\n")
+                f.write(json.dumps({"step_index": 2, "type": "PLANNER_RESPONSE", "content": "Please reply yes to approve upload.", "created_at": "2026-12-26T12:30:00Z"}) + "\n")
+
+            open(os.path.join(td, "wt_tab-direct-only.direct-only"), "w").close()
+            with mock.patch.dict(os.environ, {"AI_MGMT_SHOWREPLY_DIR": td}, clear=False), \
+                 mock.patch.object(sr, "find_tab_interop", return_value=("/run/WSL/1_interop", "tab-direct-only")), \
+                 mock.patch.object(sr, "is_live_pane", return_value=True):
+                os.environ.pop("AI_MGMT_SHOWREPLY_OFF", None)
+                os.environ.pop("AI_MGMT_SHOWREPLY_ALL", None)
+                # Agent/bridge turn with gate prompt is muted -> None, 0 log entries
+                self.assertIsNone(sr.on_stop("agy", 1262, session_name="ai safety MoC-T", transcript_path=tp, conv_id=cid))
+                self.assertFalse(os.path.exists(os.path.join(td, "wt_tab-direct-only.jsonl")))
+
+                # Direct user message still opens/records normally
+                with open(tp, "a", encoding="utf-8") as f:
+                    f.write(json.dumps({"step_index": 3, "type": "USER_INPUT", "content": "<USER_REQUEST>\ncodex is idle?\n</USER_REQUEST>"}) + "\n")
+                    f.write(json.dumps({"step_index": 4, "type": "PLANNER_RESPONSE", "content": "Codex is waiting on S5.", "created_at": "2026-12-26T12:31:00Z"}) + "\n")
+                res = sr.on_stop("agy", 1262, session_name="ai safety MoC-T", transcript_path=tp, conv_id=cid)
+                self.assertIsNotNone(res)
+                self.assertTrue(res["ok"])
+                lines = open(os.path.join(td, "wt_tab-direct-only.jsonl"), encoding="utf-8").read().splitlines()
+                self.assertEqual(len(lines), 1)
+                self.assertEqual(json.loads(lines[0])["kind"], "direct")
+                self.assertEqual(json.loads(lines[0])["question"], "codex is idle?")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

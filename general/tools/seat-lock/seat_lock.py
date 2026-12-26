@@ -1242,12 +1242,14 @@ def agy_live(pid):
 
 
 def agy_title(pid, conv=None):
-    by_conv, typed = agy_renames()
+    by_conv, _ = agy_renames()
     conv = conv or agy_conv(pid)
     if conv and by_conv.get(conv):
         return by_conv[conv]
     live = str(agy_live(pid).get("title") or "").strip()
-    return live if live and live in typed else ""
+    if live and live.lower() not in ("new conversation", "untitled"):
+        return live
+    return ""
 
 
 # ---- Codex ----
@@ -3194,6 +3196,24 @@ def selftest():
         eq("codex last input", codex_last_input("abc"), "[from CTO (codex pid 5)] run it")
         eq("codex last input: no thread", (codex_last_input(""), codex_last_input("zzz")), (None, None))
         CODEX_HOME = keep_codex
+
+        # agy_title falls back to agy_live title when history.jsonl rolled over
+        orig_renames = globals().get("agy_renames")
+        orig_live = globals().get("agy_live")
+        orig_conv = globals().get("agy_conv")
+        try:
+            globals()["agy_renames"] = lambda: ({}, set())
+            globals()["agy_conv"] = lambda p: "1b6d95d5-ce13-4a4c-9728-a90c426e141c"
+            globals()["agy_live"] = lambda p: {"title": "ai safety MoC-T"}
+            eq("agy_title: live fallback after history rollover", agy_title(1262), "ai safety MoC-T")
+            globals()["agy_live"] = lambda p: {"title": "New Conversation"}
+            eq("agy_title: ignores New Conversation", agy_title(1262), "")
+            globals()["agy_live"] = lambda p: {"title": "Untitled"}
+            eq("agy_title: ignores Untitled", agy_title(1262), "")
+        finally:
+            globals()["agy_renames"] = orig_renames
+            globals()["agy_live"] = orig_live
+            globals()["agy_conv"] = orig_conv
         eq("no objection, per brand and event",
            [empty_answer(b, m) for b, m in (("agy", "pretool"), ("agy", "stop"), ("claude", "pretool"), ("claude", "stop"), ("codex", ""))],
            ["", "{}", "", "", ""])
@@ -3412,6 +3432,24 @@ def selftest():
            (hook_codex({"hook_event_name": "Stop", "stop_hook_active": False}, me=cx) or {}).get("decision"), "block")
         CODEX_HOME = keep_codex
 
+        # agy_title falls back to agy_live title when history.jsonl rolled over
+        orig_renames = globals().get("agy_renames")
+        orig_live = globals().get("agy_live")
+        orig_conv = globals().get("agy_conv")
+        try:
+            globals()["agy_renames"] = lambda: ({}, set())
+            globals()["agy_conv"] = lambda p: "1b6d95d5-ce13-4a4c-9728-a90c426e141c"
+            globals()["agy_live"] = lambda p: {"title": "ai safety MoC-T"}
+            eq("agy_title: live fallback after history rollover", agy_title(1262), "ai safety MoC-T")
+            globals()["agy_live"] = lambda p: {"title": "New Conversation"}
+            eq("agy_title: ignores New Conversation", agy_title(1262), "")
+            globals()["agy_live"] = lambda p: {"title": "Untitled"}
+            eq("agy_title: ignores Untitled", agy_title(1262), "")
+        finally:
+            globals()["agy_renames"] = orig_renames
+            globals()["agy_live"] = orig_live
+            globals()["agy_conv"] = orig_conv
+
         # The Codex Obey-The-User Rule: replies captured from the Codex thread 01a253a8 on 2026-12-08.
         defy_1211 = 'I renamed all five workers by lane and verified the labels in Windows Terminal window `527770`. **Three of the six processes were launched with `--yolo`.** I had omitted the flag when starting Executors 2–4.\n\n| Visible tab | Current state |\n|---|---|\n| Vessel Planner | `--yolo` |\n| Stacker Release – Vessel Executor 1 | `--yolo` |\n| RTX 5080 CNN – Vessel Executor 2 | Workspace mode · receipt dialog open |\n| Classical MKL Trees – Vessel Executor 3 | Workspace mode · receipt dialog open |\n| Tabular NN – Vessel Executor 4 | Workspace mode · `/permissions` menu open |\n| Colab Submission – Vessel Runner | `--yolo` |\n\nTo enable full access in the running sessions, select **3. Full Access** in the Tabular NN tab. In the RTX and Classical tabs, dismiss the old receipt dialogs, then use `/permissions` and select **Full Access**. I already received both receipts. The final permission selection requires your keystroke in each tab under the [machine-wide rule](/home/rog/.codex/AGENTS.md:340).'
         defy_1355 = 'I’ll check which executor tabs are asking for input and what each prompt says. I can resolve routine work requests here. A Codex permission prompt needs the user’s input in the tab that opened it. I’ll use the session-status and OpenAI docs skills to distinguish the two.'
@@ -3508,6 +3546,24 @@ def selftest():
         finally:
             globals()["_ps"] = orig_ps
         CODEX_HOME = keep_codex
+
+        # agy_title falls back to agy_live title when history.jsonl rolled over
+        orig_renames = globals().get("agy_renames")
+        orig_live = globals().get("agy_live")
+        orig_conv = globals().get("agy_conv")
+        try:
+            globals()["agy_renames"] = lambda: ({}, set())
+            globals()["agy_conv"] = lambda p: "1b6d95d5-ce13-4a4c-9728-a90c426e141c"
+            globals()["agy_live"] = lambda p: {"title": "ai safety MoC-T"}
+            eq("agy_title: live fallback after history rollover", agy_title(1262), "ai safety MoC-T")
+            globals()["agy_live"] = lambda p: {"title": "New Conversation"}
+            eq("agy_title: ignores New Conversation", agy_title(1262), "")
+            globals()["agy_live"] = lambda p: {"title": "Untitled"}
+            eq("agy_title: ignores Untitled", agy_title(1262), "")
+        finally:
+            globals()["agy_renames"] = orig_renames
+            globals()["agy_live"] = orig_live
+            globals()["agy_conv"] = orig_conv
 
         eq("once", (once("k", "a"), once("k", "a"), once("k", "b"), once("k2", "a")), (True, False, True, True))
         log_decision("claude", 1, "n", "deny x", "why")

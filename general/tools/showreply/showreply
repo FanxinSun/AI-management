@@ -684,7 +684,7 @@ def detect_user_gate_prompt(answer):
     return True, label, ask_sentence
 
 
-def extract_agy_turns(transcript_path, conv_id="", last_user_input="", limit=1, backfill=False, include_kind=False):
+def extract_agy_turns(transcript_path, conv_id="", last_user_input="", limit=1, backfill=False, include_kind=False, allow_gate=True):
     """Return oldest-to-newest list of direct/user-gate agy Q&A turns."""
     rows = _read_agy_rows_for_turn(transcript_path) if (not backfill and limit == 1) else _tail_jsonl_rows(transcript_path, max_bytes=MAX_TAIL_WINDOW)
     if not rows:
@@ -735,7 +735,7 @@ def extract_agy_turns(transcript_path, conv_id="", last_user_input="", limit=1, 
             kind = "direct"
             question = "\n\n".join(span_inputs)
         else:
-            is_gate, gate_label, _ = detect_user_gate_prompt(answer)
+            is_gate, gate_label, _ = detect_user_gate_prompt(answer) if allow_gate else (False, "", "")
             if is_gate:
                 kind = "gate"
                 sender = _extract_bridge_sender(raw_inputs)
@@ -806,7 +806,7 @@ def _read_claude_rows_for_turn(path):
         win = min(MAX_TAIL_WINDOW, win * 2)
 
 
-def extract_claude_turns(transcript_path, session_id="", last_user_input="", limit=1, backfill=False, include_kind=False):
+def extract_claude_turns(transcript_path, session_id="", last_user_input="", limit=1, backfill=False, include_kind=False, allow_gate=True):
     """Return oldest-to-newest list of direct/user-gate Claude Code turns."""
     rows = _read_claude_rows_for_turn(transcript_path) if (not backfill and limit == 1) else _tail_jsonl_rows(transcript_path, max_bytes=MAX_TAIL_WINDOW)
     if not rows:
@@ -840,7 +840,7 @@ def extract_claude_turns(transcript_path, session_id="", last_user_input="", lim
             kind = "direct"
             question = "\n\n".join(span_inputs)
         else:
-            is_gate, gate_label, _ = detect_user_gate_prompt(answer)
+            is_gate, gate_label, _ = detect_user_gate_prompt(answer) if allow_gate else (False, "", "")
             if not is_gate:
                 continue
             kind = "gate"
@@ -933,7 +933,7 @@ def _read_codex_rows_for_turn(path):
         win = min(MAX_TAIL_WINDOW, win * 2)
 
 
-def extract_codex_turns(rollout_path, thread_id="", last_user_input="", limit=1, backfill=False, include_kind=False):
+def extract_codex_turns(rollout_path, thread_id="", last_user_input="", limit=1, backfill=False, include_kind=False, allow_gate=True):
     """Return oldest-to-newest list of direct/user-gate Codex turns."""
     rows = _read_codex_rows_for_turn(rollout_path) if (not backfill and limit == 1) else _tail_jsonl_rows(rollout_path, max_bytes=MAX_TAIL_WINDOW)
     if not rows:
@@ -971,7 +971,7 @@ def extract_codex_turns(rollout_path, thread_id="", last_user_input="", limit=1,
             kind = "direct"
             question = "\n\n".join(span_inputs)
         else:
-            is_gate, gate_label, _ = detect_user_gate_prompt(answer)
+            is_gate, gate_label, _ = detect_user_gate_prompt(answer) if allow_gate else (False, "", "")
             if not is_gate:
                 if not backfill:
                     break
@@ -1175,6 +1175,7 @@ def _tab_paths(key, state_dir=STATE_DIR):
         "log": os.path.join(state_dir, f"{key}.jsonl"),
         "pid": os.path.join(state_dir, f"{key}.pane.pid"),
         "mute": os.path.join(state_dir, f"{key}.muted"),
+        "direct_only": os.path.join(state_dir, f"{key}.direct-only"),
         "lock": os.path.join(state_dir, f"{key}.lock"),
     }
 
@@ -1384,26 +1385,31 @@ def is_supervisor_sidebar_session(session_name):
     return any(w in _SIDEBAR_SUPERVISOR_MARKERS for w in words)
 
 
-def on_stop(brand, pid, session_name="", data=None, transcript_path="", rollout_path="", conv_id=""):
+def on_stop(brand, pid, session_name="", data=None, transcript_path="", rollout_path="", conv_id="", state_dir=None):
     """Hook entry called by seat_lock.py when a turn ends cleanly (`Stop`)."""
     if os.environ.get("AI_MGMT_SHOWREPLY_OFF") == "1":
         return None
     if os.environ.get("AI_MGMT_SHOWREPLY_ALL") != "1" and not is_supervisor_sidebar_session(session_name):
         return None
+    eff_state_dir = os.path.expanduser(state_dir or os.environ.get("AI_MGMT_SHOWREPLY_DIR") or STATE_DIR)
+    _, wt_session = find_tab_interop(start_pid=pid or None)
+    key = _tab_key(wt_session, brand, pid, conv_id=conv_id)
+    paths = _tab_paths(key, state_dir=eff_state_dir)
+    allow_gate = not os.path.exists(paths["direct_only"])
     data = data or {}
     last_inp = str(data.get("lastUserInput") or "")
     if brand == "agy":
         tp = transcript_path or str(data.get("transcriptPath") or "")
         cid = conv_id or str(data.get("conversationId") or "")
-        turns = extract_agy_turns(tp, conv_id=cid, last_user_input=last_inp, limit=1, include_kind=True)
+        turns = extract_agy_turns(tp, conv_id=cid, last_user_input=last_inp, limit=1, include_kind=True, allow_gate=allow_gate)
     elif brand == "claude":
         tp = transcript_path or str(data.get("transcript_path") or "")
         sid = conv_id or str(data.get("session_id") or "")
-        turns = extract_claude_turns(tp, session_id=sid, last_user_input=last_inp, limit=1, include_kind=True)
+        turns = extract_claude_turns(tp, session_id=sid, last_user_input=last_inp, limit=1, include_kind=True, allow_gate=allow_gate)
     elif brand == "codex":
         rp = rollout_path or str(data.get("transcript_path") or "")
         tid = conv_id or str(data.get("session_id") or os.environ.get("CODEX_THREAD_ID") or "")
-        turns = extract_codex_turns(rp, thread_id=tid, last_user_input=last_inp, limit=1, include_kind=True)
+        turns = extract_codex_turns(rp, thread_id=tid, last_user_input=last_inp, limit=1, include_kind=True, allow_gate=allow_gate)
     else:
         return None
     if not turns:
@@ -2587,6 +2593,8 @@ def main(argv=None):
     p.add_argument("--pin", nargs=2, metavar=("TITLE", "MESSAGE"), help="Pin a highlighted question/decision note to the sidebar")
     p.add_argument("--mute", action="store_true", help="Mute auto-opening and close any live sidebar on the tab")
     p.add_argument("--unmute", action="store_true", help="Unmute auto-opening and open/re-open the sidebar")
+    p.add_argument("--direct-only", action="store_true", help="Mute agent-message/gate replies on this tab while keeping direct user messages active")
+    p.add_argument("--allow-gates", action="store_true", help="Re-enable agent-message user-gate replies on this tab")
     p.add_argument("--close", action="store_true", help="Close any live sidebar on the tab without muting")
     p.add_argument("--pane", action="store_true", help="Internal viewer mode")
     p.add_argument("--log", default="", help="Internal viewer log file")
@@ -2638,6 +2646,27 @@ def main(argv=None):
         print(json.dumps({"ok": True, "action": "muted" if args.mute else "closed", "closed_pane": closed, "key": key}))
         return 0
 
+    if args.allow_gates:
+        if os.path.exists(paths["direct_only"]):
+            try:
+                os.unlink(paths["direct_only"])
+            except OSError:
+                pass
+        if not args.direct_only:
+            print(json.dumps({"ok": True, "action": "allow_gates", "key": key}))
+            return 0
+
+    if args.direct_only:
+        os.makedirs(STATE_DIR, mode=0o700, exist_ok=True)
+        with open(paths["direct_only"], "w", encoding="utf-8") as fh:
+            fh.write(f"{int(time.time())}\n")
+        if os.path.exists(paths["mute"]):
+            try:
+                os.unlink(paths["mute"])
+            except OSError:
+                pass
+
+    allow_gate = not os.path.exists(paths["direct_only"])
     entries = []
     if args.pin:
         q_txt, a_txt = args.pin
@@ -2653,11 +2682,11 @@ def main(argv=None):
         })
     elif tp and os.path.isfile(tp) and args.backfill > 0:
         if brand == "agy":
-            turns = extract_agy_turns(tp, conv_id=conv_id, limit=args.backfill, backfill=True, include_kind=True)
+            turns = extract_agy_turns(tp, conv_id=conv_id, limit=args.backfill, backfill=True, include_kind=True, allow_gate=allow_gate)
         elif brand == "claude":
-            turns = extract_claude_turns(tp, session_id=conv_id, limit=args.backfill, backfill=True, include_kind=True)
+            turns = extract_claude_turns(tp, session_id=conv_id, limit=args.backfill, backfill=True, include_kind=True, allow_gate=allow_gate)
         elif brand == "codex":
-            turns = extract_codex_turns(tp, thread_id=conv_id, limit=args.backfill, backfill=True, include_kind=True)
+            turns = extract_codex_turns(tp, thread_id=conv_id, limit=args.backfill, backfill=True, include_kind=True, allow_gate=allow_gate)
         else:
             turns = []
         for tid_val, q, a, ts_val, kind_val in turns:
