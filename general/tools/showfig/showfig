@@ -11,10 +11,11 @@
 Options for side-pane mode:
   --target-pid PID   target the Windows Terminal tab owning PID (default: caller's own tab)
   --size FRAC        pane width fraction (default: $SHOWFIG_PANE_SIZE or 0.45)
-  --focus            keep focus on the figure's window even if another window was active
+  --focus            deprecated and ignored. Sidebars always open quietly.
   --keep-existing    do not close an earlier showfig pane on the same tab first
   --new-window       open in a brand-new Windows Terminal window instead of splitting this tab
 """
+import importlib.util
 import json
 import math
 import os
@@ -27,6 +28,7 @@ import sys
 import tempfile
 import time
 import uuid
+from pathlib import Path
 
 import numpy as np
 from PIL import Image
@@ -37,328 +39,16 @@ DEFAULT_PANE_SIZE = os.environ.get("SHOWFIG_PANE_SIZE", "0.45")
 WSL_DISTRO = os.environ.get("WSL_DISTRO_NAME", "Ubuntu")
 SELF = os.path.realpath(__file__)
 
-PS_HELPER = r'''
-[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
-$ErrorActionPreference = 'Stop'
-Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
-Add-Type -TypeDefinition @"
-using System;
-using System.Text;
-using System.Runtime.InteropServices;
-
-public static class WtWinApi {
-  [DllImport("kernel32.dll")] public static extern bool FreeConsole();
-  [DllImport("kernel32.dll", SetLastError=true)] public static extern bool AttachConsole(uint pid);
-  [DllImport("kernel32.dll", CharSet=CharSet.Unicode)] public static extern uint GetConsoleTitleW(StringBuilder sb, uint n);
-  [DllImport("kernel32.dll", SetLastError=true, CharSet=CharSet.Unicode)] public static extern bool SetConsoleTitleW(string title);
-  [DllImport("kernel32.dll")] public static extern uint GetCurrentThreadId();
-  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
-  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, IntPtr lpdwProcessId);
-  [DllImport("user32.dll")] public static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);
-  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
-  [DllImport("user32.dll")] public static extern bool BringWindowToTop(IntPtr hWnd);
-  [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
-  [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hWnd);
-  [DllImport("user32.dll")] public static extern void SwitchToThisWindow(IntPtr hWnd, bool fAltTab);
-  [DllImport("user32.dll")] public static extern bool AllowSetForegroundWindow(int dwProcessId);
-  [DllImport("user32.dll")] public static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
-
-  public static bool ForceForeground(IntPtr target) {
-    if (target == IntPtr.Zero) return false;
-    if (IsIconic(target)) ShowWindow(target, 9); // SW_RESTORE
-    AllowSetForegroundWindow(-1);
-    IntPtr fg = GetForegroundWindow();
-    if (fg == target) return true;
-    uint curTid = GetCurrentThreadId();
-    uint fgTid = (fg != IntPtr.Zero) ? GetWindowThreadProcessId(fg, IntPtr.Zero) : 0;
-    uint tgtTid = GetWindowThreadProcessId(target, IntPtr.Zero);
-    bool a1 = false, a2 = false;
-    try {
-      if (fgTid != 0 && fgTid != curTid) a1 = AttachThreadInput(curTid, fgTid, true);
-      if (tgtTid != 0 && tgtTid != curTid) a2 = AttachThreadInput(curTid, tgtTid, true);
-      BringWindowToTop(target);
-      SetForegroundWindow(target);
-    } finally {
-      if (a2) AttachThreadInput(curTid, tgtTid, false);
-      if (a1) AttachThreadInput(curTid, fgTid, false);
-    }
-    if (GetForegroundWindow() == target) return true;
-    // Alt key press/release unlocks Windows foreground lock if AttachThreadInput was blocked
-    keybd_event(0x12, 0, 0, UIntPtr.Zero);
-    keybd_event(0x12, 0, 2, UIntPtr.Zero);
-    SwitchToThisWindow(target, true);
-    SetForegroundWindow(target);
-    return GetForegroundWindow() == target;
-  }
-}
-"@
-
-function Strip-Spinner([string]$s) {
-  if (-not $s) { return "" }
-  $t = $s -replace '[\u2800-\u28FF\u23F9\uFE0F\u2733]', ''
-  return $t.Trim()
-}
-
-function Quote-Arg([string]$a) {
-  if ($a -eq '') { return '""' }
-  if ($a -notmatch '[\s"]') { return $a }
-  $sb = New-Object System.Text.StringBuilder
-  [void]$sb.Append('"')
-  $bs = 0
-  foreach ($ch in $a.ToCharArray()) {
-    if ($ch -eq '\') {
-      $bs++
-    } elseif ($ch -eq '"') {
-      [void]$sb.Append(('\' * ($bs * 2 + 1)))
-      [void]$sb.Append('"')
-      $bs = 0
-    } else {
-      if ($bs -gt 0) { [void]$sb.Append(('\' * $bs)); $bs = 0 }
-      [void]$sb.Append($ch)
-    }
-  }
-  if ($bs -gt 0) { [void]$sb.Append(('\' * ($bs * 2))) }
-  [void]$sb.Append('"')
-  return $sb.ToString()
-}
-
-$action = $env:SHOWFIG_PS_ACTION
-if ($action -eq "restore") {
-  $prevHwnd = [IntPtr]([int64]$env:SHOWFIG_PREV_HWND)
-  if ($prevHwnd -ne [IntPtr]::Zero) {
-    [WtWinApi]::ForceForeground($prevHwnd) | Out-Null
-  }
-  Write-Output '{"ok":true,"action":"restore"}'
-  exit 0
-}
-
-# Find parent wsl.exe for this WSL_INTEROP tab
-$curPid = $PID
-$wslPid = 0
-for ($depth = 0; $depth -lt 8 -and $curPid -gt 0; $depth++) {
-  $proc = Get-CimInstance Win32_Process -Filter ("ProcessId=" + $curPid)
-  if (-not $proc) { break }
-  if ($depth -gt 0 -and $proc.Name -match '^wsl(\.exe)?$') {
-    $wslPid = [uint32]$proc.ProcessId
-    break
-  }
-  $curPid = [int]$proc.ParentProcessId
-}
-if ($wslPid -eq 0) {
-  Write-Output '{"ok":false,"error":"no wsl.exe ancestor found for caller interop"}'
-  exit 1
-}
-
-[WtWinApi]::FreeConsole() | Out-Null
-if (-not [WtWinApi]::AttachConsole($wslPid)) {
-  Write-Output ('{"ok":false,"error":"AttachConsole(' + $wslPid + ') failed"}')
-  exit 1
-}
-
-$sb = New-Object System.Text.StringBuilder 1024
-[WtWinApi]::GetConsoleTitleW($sb, 1024) | Out-Null
-$origTitle = $sb.ToString()
-
-$root = [System.Windows.Automation.AutomationElement]::RootElement
-$winCond = New-Object System.Windows.Automation.PropertyCondition(
-  [System.Windows.Automation.AutomationElement]::ClassNameProperty,
-  "CASCADIA_HOSTING_WINDOW_CLASS"
-)
-$tabCond = New-Object System.Windows.Automation.PropertyCondition(
-  [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
-  [System.Windows.Automation.ControlType]::TabItem
-)
-
-$marker = "__SHOWFIG_" + [Guid]::NewGuid().ToString("N").Substring(0, 10) + "__"
-$targetWin = $null
-$targetTab = $null
-$targetHwnd = [IntPtr]::Zero
-$targetTabIdx = -1
-$matchMethod = ""
-
-try {
-  for ($attempt = 0; $attempt -lt 4 -and -not $targetTab; $attempt++) {
-    [WtWinApi]::SetConsoleTitleW($marker) | Out-Null
-    foreach ($delayMs in @(45, 75, 110)) {
-      Start-Sleep -Milliseconds $delayMs
-      $wins = $root.FindAll([System.Windows.Automation.TreeScope]::Children, $winCond)
-      foreach ($w in $wins) {
-        $tabs = $w.FindAll([System.Windows.Automation.TreeScope]::Descendants, $tabCond)
-        for ($ti = 0; $ti -lt $tabs.Count; $ti++) {
-          $t = $tabs.Item($ti)
-          if ($t.Current.Name -eq $marker) {
-            $targetWin = $w
-            $targetTab = $t
-            $targetHwnd = [IntPtr]([int64]$w.Current.NativeWindowHandle)
-            $targetTabIdx = $ti
-            $matchMethod = "title_marker"
-            break
-          }
-        }
-        if ($targetTab) { break }
-      }
-      if ($targetTab) { break }
-    }
-  }
-} finally {
-  [WtWinApi]::SetConsoleTitleW($origTitle) | Out-Null
-}
-
-# Fallback ONLY when title updates are suppressed and origTitle is uniquely identifiable
-if (-not $targetTab -and $origTitle) {
-  $cleanOrig = Strip-Spinner $origTitle
-  $exactMatches = @()
-  $cleanMatches = @()
-  $wins = $root.FindAll([System.Windows.Automation.TreeScope]::Children, $winCond)
-  foreach ($w in $wins) {
-    $tabs = $w.FindAll([System.Windows.Automation.TreeScope]::Descendants, $tabCond)
-    for ($ti = 0; $ti -lt $tabs.Count; $ti++) {
-      $t = $tabs.Item($ti)
-      $tn = $t.Current.Name
-      if ($tn -eq $origTitle) {
-        $exactMatches += ,@($w, $t, $ti)
-      } elseif ($cleanOrig -and (Strip-Spinner $tn) -eq $cleanOrig) {
-        $cleanMatches += ,@($w, $t, $ti)
-      }
-    }
-  }
-  $chosen = $null
-  if ($exactMatches.Count -eq 1) {
-    $chosen = $exactMatches[0]
-    $matchMethod = "unique_exact_title"
-  } elseif ($exactMatches.Count -eq 0 -and $cleanMatches.Count -eq 1) {
-    $chosen = $cleanMatches[0]
-    $matchMethod = "unique_clean_title"
-  }
-  if ($chosen) {
-    $targetWin = $chosen[0]
-    $targetTab = $chosen[1]
-    $targetHwnd = [IntPtr]([int64]$targetWin.Current.NativeWindowHandle)
-    $targetTabIdx = [int]$chosen[2]
-  }
-}
-
-if (-not $targetTab) {
-  $errObj = @{
-    ok = $false
-    error = "could not uniquely locate caller Windows Terminal tab (refusing blind -w 0 split)"
-    orig_title = $origTitle
-    wsl_pid = $wslPid
-  }
-  Write-Output ($errObj | ConvertTo-Json -Compress)
-  exit 1
-}
-
-$wasSelected = $false
-try {
-  $wasSelected = [bool]$targetTab.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Current.IsSelected
-} catch {}
-
-if ($action -eq "locate") {
-  $res = @{
-    ok = $true
-    action = "locate"
-    hwnd = [int64]$targetHwnd
-    tab_index = $targetTabIdx
-    tab_title = $origTitle
-    was_selected = $wasSelected
-    match_method = $matchMethod
-    foreground_hwnd = [int64]([WtWinApi]::GetForegroundWindow())
-  }
-  Write-Output ($res | ConvertTo-Json -Compress)
-  exit 0
-}
-
-# Action: split
-$prevFg = [WtWinApi]::GetForegroundWindow()
-try {
-  $targetTab.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
-} catch {}
-
-$focused = $false
-for ($tryFg = 0; $tryFg -lt 6; $tryFg++) {
-  [WtWinApi]::ForceForeground($targetHwnd) | Out-Null
-  try { $targetWin.SetFocus() } catch {}
-  Start-Sleep -Milliseconds 90
-  $selNow = $false
-  try {
-    $selNow = [bool]$targetTab.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Current.IsSelected
-  } catch {}
-  if ([WtWinApi]::GetForegroundWindow() -eq $targetHwnd -and $selNow) {
-    $focused = $true
-    break
-  }
-  try {
-    $targetTab.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
-  } catch {}
-}
-
-if (-not $focused) {
-  $errObj = @{
-    ok = $false
-    error = "fail-closed: target window/tab did not gain verified focus; refusing to call wt.exe -w 0"
-    target_hwnd = [int64]$targetHwnd
-    foreground_hwnd = [int64]([WtWinApi]::GetForegroundWindow())
-    tab_index = $targetTabIdx
-    tab_title = $origTitle
-  }
-  Write-Output ($errObj | ConvertTo-Json -Compress)
-  exit 1
-}
-
-$payloadJson = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String($env:SHOWFIG_PAYLOAD_B64))
-$payload = $payloadJson | ConvertFrom-Json
-
-$wtArgs = @(
-  "-w", "0",
-  "focus-tab", "-t", [string]$targetTabIdx,
-  ";",
-  "split-pane", "-V", "-s", [string]$payload.pane_size,
-  "--title", [string]$payload.title,
-  "wsl.exe", "-d", [string]$payload.distro,
-  "--", [string]$payload.self_path, "--pane"
-)
-if ($payload.ready_file) {
-  $wtArgs += @("--ready-file", [string]$payload.ready_file)
-}
-if ($payload.pid_file) {
-  $wtArgs += @("--pid-file", [string]$payload.pid_file)
-}
-foreach ($f in $payload.files) {
-  $wtArgs += [string]$f
-}
-
-$argLine = ($wtArgs | ForEach-Object { Quote-Arg $_ }) -join ' '
-$psi = New-Object System.Diagnostics.ProcessStartInfo
-$psi.FileName = [string]$payload.wt_win
-$psi.Arguments = $argLine
-$psi.UseShellExecute = $false
-$psi.RedirectStandardOutput = $true
-$psi.RedirectStandardError = $true
-$psi.CreateNoWindow = $true
-
-$proc = [System.Diagnostics.Process]::Start($psi)
-if (-not $proc.WaitForExit(15000)) {
-  try { $proc.Kill() } catch {}
-  Write-Output '{"ok":false,"error":"wt.exe timed out after 15s"}'
-  exit 1
-}
-
-$out = @{
-  ok = ($proc.ExitCode -eq 0)
-  action = "split"
-  wt_exit = $proc.ExitCode
-  hwnd = [int64]$targetHwnd
-  prev_hwnd = [int64]$prevFg
-  tab_index = $targetTabIdx
-  tab_title = $origTitle
-  match_method = $matchMethod
-  wt_stderr = $proc.StandardError.ReadToEnd().Trim()
-}
-Write-Output ($out | ConvertTo-Json -Compress)
-if ($proc.ExitCode -ne 0) { exit 1 }
-exit 0
-'''
+# Both installed commands share this file. The Stop hook loads the repository
+# copy by absolute path without putting the caller's working directory on sys.path.
+_helper = Path(SELF).with_name("_wt_sidebar.py")
+if not _helper.is_file():
+    _helper = _helper.parent.parent / _helper.name
+_spec = importlib.util.spec_from_file_location("_wt_sidebar", _helper)
+sidebar = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(sidebar)
+_terminal = sidebar.Terminal("SHOWFIG", POWERSHELL)
+_run_ps_helper = _terminal.run
 
 
 def resolve(p):
@@ -576,46 +266,6 @@ def find_tab_interop(start_pid=None):
     return "", wt_session
 
 
-def _run_ps_helper(interop_sock, action, extra_env=None):
-    env = os.environ.copy()
-    env["WSL_INTEROP"] = interop_sock
-    env["SHOWFIG_PS_ACTION"] = action
-    pass_keys = ["SHOWFIG_PS_ACTION"]
-    if extra_env:
-        env.update(extra_env)
-        pass_keys.extend(extra_env.keys())
-    existing_wslenv = env.get("WSLENV", "")
-    parts = [p for p in existing_wslenv.split(":") if p]
-    for k in pass_keys:
-        if k not in parts:
-            parts.append(k)
-    env["WSLENV"] = ":".join(parts)
-    res = subprocess.run(
-        [POWERSHELL, "-NoProfile", "-Command", PS_HELPER],
-        env=env,
-        stdin=subprocess.DEVNULL,
-        capture_output=True,
-        text=True,
-        timeout=25,
-        check=False,
-    )
-    lines = [ln.strip() for ln in res.stdout.splitlines() if ln.strip()]
-    data = None
-    for ln in reversed(lines):
-        if ln.startswith("{") and ln.endswith("}"):
-            try:
-                data = json.loads(ln)
-                break
-            except json.JSONDecodeError:
-                pass
-    if data is None:
-        data = {
-            "ok": False,
-            "error": (res.stderr.strip() or res.stdout.strip() or f"powershell exited {res.returncode}"),
-        }
-    return res.returncode, data
-
-
 def _pid_file_for_tab(wt_session, hwnd, tab_index):
     key = re.sub(r"[^A-Za-z0-9_-]", "", wt_session) if wt_session else f"h{hwnd}_t{tab_index}"
     return os.path.join(tempfile.gettempdir(), f"showfig_pane_{key}.pid")
@@ -755,18 +405,21 @@ def open_new_window(files, pane_size):
     return 1
 
 
-def open_pane(files, target_pid=None, pane_size=DEFAULT_PANE_SIZE, keep_focus=False, keep_existing=False):
-    import base64
-
+def open_pane(files, target_pid=None, pane_size=DEFAULT_PANE_SIZE, keep_focus=False,
+              keep_existing=False, *, _pending=None):
     interop_sock, wt_session = find_tab_interop(start_pid=target_pid)
     if not interop_sock:
         print(
             "showfig: cannot locate caller's WSL_INTEROP socket (refusing blind wt.exe -w 0 split). "
-            "Pass --target-pid <agent_pid>, --new-window, or --here in a plain shell.",
+            "Pass --target-pid <agent_pid> or use --here in a plain shell.",
             file=sys.stderr,
         )
         return 1
 
+    # keep_focus is an ignored legacy keyword.
+    if sidebar.is_management_session(pid=target_pid, cwd="" if target_pid else os.getcwd()):
+        print("AI-management session excluded.")
+        return 0
     if wt_session:
         pid_file = _pid_file_for_tab(wt_session, 0, 0)
     else:
@@ -775,7 +428,54 @@ def open_pane(files, target_pid=None, pane_size=DEFAULT_PANE_SIZE, keep_focus=Fa
             print(f"showfig: failed to locate caller tab: {loc.get('error', loc)}", file=sys.stderr)
             return 1
         pid_file = _pid_file_for_tab("", loc.get("hwnd", 0), loc.get("tab_index", 0))
-    if not keep_existing:
+    state = Path.home() / ".ai-management" / "showfig"
+    state.mkdir(parents=True, mode=0o700, exist_ok=True)
+    lock = str(state / (Path(pid_file).stem + ".lock"))
+    options = dict(files=files, target_pid=target_pid, pane_size=pane_size, keep_existing=keep_existing)
+    with sidebar.locked(lock):
+        if _pending:
+            if (_pending["lock"] != lock or _pending["socket"] != interop_sock or not sidebar.current(_pending)):
+                return 1
+        else:
+            sidebar.cancel(lock)
+        return _open_locked(interop_sock, pid_file, lock, options, _pending)
+
+
+def _retry_open(job):
+    if all(os.path.isfile(f) for f in job["options"]["files"]):
+        if open_pane(**job["options"], _pending=job) == "deferred":
+            return "deferred"
+    return "done"
+
+
+def _open_locked(interop_sock, pid_file, lock, options, pending):
+    import base64
+
+    def queue(info):
+        if pending:
+            return "deferred"
+        if sidebar.defer(SELF, lock, interop_sock, options["target_pid"], info, options):
+            print("Queued figure pane until the original tab is active.")
+            return 0
+        print("showfig: cannot queue figure pane", file=sys.stderr)
+        return 1
+
+    files = options["files"]
+    pane_size = options["pane_size"]
+    target = sidebar.target_env(pending)
+    if not options["keep_existing"] and os.path.isfile(pid_file):
+        rc, check = _run_ps_helper(interop_sock, "check", extra_env=target)
+        if rc or not check.get("ok"):
+            print("showfig: cannot verify target tab", file=sys.stderr)
+            return 1
+        if check.get("action") == "deferred":
+            return queue(check)
+        if check.get("action") == "excluded_ai_management":
+            print("AI-management session excluded.")
+            return 0
+        if check.get("action") != "ready":
+            return 1
+        target = sidebar.target_env(check)
         _close_existing_pane(pid_file)
 
     ready_file = os.path.join(tempfile.gettempdir(), f"showfig_ready_{os.getpid()}_{uuid.uuid4().hex[:8]}.json")
@@ -791,9 +491,17 @@ def open_pane(files, target_pid=None, pane_size=DEFAULT_PANE_SIZE, keep_focus=Fa
         "files": files,
     }
     b64 = base64.b64encode(json.dumps(payload).encode("utf-8")).decode("ascii")
-    rc, info = _run_ps_helper(interop_sock, "split", extra_env={"SHOWFIG_PAYLOAD_B64": b64})
+    rc, info = _run_ps_helper(interop_sock, "split", extra_env={"SHOWFIG_PAYLOAD_B64": b64, **target})
     if rc != 0 or not info.get("ok"):
         print(f"showfig: split failed (no stray split executed): {info.get('error', info)}", file=sys.stderr)
+        return 1
+
+    if info.get("action") == "deferred":
+        return queue(info)
+    if info.get("action") == "excluded_ai_management":
+        print("AI-management session excluded.")
+        return 0
+    if info.get("action") != "split":
         return 1
 
     ready_data = None
@@ -801,7 +509,7 @@ def open_pane(files, target_pid=None, pane_size=DEFAULT_PANE_SIZE, keep_focus=Fa
     while time.time() < deadline:
         if os.path.isfile(ready_file):
             try:
-                ready_data = json.loads(open(ready_file, "r", encoding="utf-8").read())
+                ready_data = json.loads(Path(ready_file).read_text(encoding="utf-8"))
             except Exception:
                 ready_data = {}
             try:
@@ -811,12 +519,7 @@ def open_pane(files, target_pid=None, pane_size=DEFAULT_PANE_SIZE, keep_focus=Fa
             break
         time.sleep(0.1)
 
-    prev_hwnd = int(info.get("prev_hwnd") or 0)
     hwnd = int(info.get("hwnd") or 0)
-    restore_opt = os.environ.get("SHOWFIG_RESTORE_FOCUS", "1") != "0"
-    if restore_opt and not keep_focus and prev_hwnd and hwnd and prev_hwnd != hwnd:
-        _run_ps_helper(interop_sock, "restore", extra_env={"SHOWFIG_PREV_HWND": str(prev_hwnd)})
-
     if ready_data is None:
         print(
             f"showfig: wt.exe exited 0 on HWND={hwnd} tab[{info.get('tab_index')}] "
@@ -845,6 +548,8 @@ def cmd_locate(target_pid=None):
 
 
 def main(argv):
+    if argv == ["--wait-for-tab"]:
+        return _terminal.wait(_retry_open)
     if not argv or argv[0] in ("-h", "--help"):
         print(__doc__)
         return 0
@@ -852,7 +557,6 @@ def main(argv):
     cols = 80
     pane_size = DEFAULT_PANE_SIZE
     target_pid = None
-    keep_focus = False
     keep_existing = False
     new_window = False
     ready_file = ""
@@ -873,7 +577,7 @@ def main(argv):
             i += 1
             target_pid = int(argv[i])
         elif a == "--focus":
-            keep_focus = True
+            pass  # Accepted for compatibility. Never change window focus.
         elif a == "--keep-existing":
             keep_existing = True
         elif a == "--new-window":
@@ -924,7 +628,6 @@ def main(argv):
         files,
         target_pid=target_pid,
         pane_size=pane_size,
-        keep_focus=keep_focus,
         keep_existing=keep_existing,
     )
 

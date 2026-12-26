@@ -16,6 +16,10 @@ Never open, refresh, backfill, or pin routine agent reports, acknowledgments, di
 
 Automatic delivery is limited to **MoC, Committee, and Council** sessions in agy, Claude Code, and Codex. The Stop hook and agy statusline use the same filter. `AI_MGMT_SHOWREPLY_ALL=1` broadens session eligibility only. The `--direct-only` setting keeps agy acknowledgments terse while allowing both cases above. The default 22pt view shows an abstract. Press `f` for full text or `c` to copy.
 
+## Open quietly
+
+Never bring a window forward, restore a minimized window, select another tab, simulate keys, or open a separate window to get attention. This applies to manual requests and pending approvals too. If the result says `deferred`, the answer is saved and the tool will wait for the user to return to that tab. Do not retry or report the pane as open. Closing or muting cancels the wait. The legacy `--focus` flag has no effect.
+
 ## Commands
 
 - **Open / backfill last 5 direct Q&As on the caller's tab (add `--full` to start in full-text view):**

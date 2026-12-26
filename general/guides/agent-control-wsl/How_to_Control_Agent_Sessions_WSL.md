@@ -209,9 +209,9 @@ When an `agy`, Claude Code, Codex, or Gemini session opens a Windows Terminal sp
 - **Exact tab-targeting pattern for any WSL tool that must run `wt.exe` on its own tab:**
   1. Resolve the caller's `WSL_INTEROP` socket from `/proc/<pid>`'s `Relay(<N>)` ancestor (and for Codex `0.171+` `app-server`, match the live `codex` TUI process first).
   2. Launch `powershell.exe -NoProfile </dev/null` through that `WSL_INTEROP` (listing any custom env vars in `WSLENV`, otherwise WSL strips them before `powershell.exe` starts!).
-  3. Attach to the parent `wsl.exe` console (`FreeConsole` + `AttachConsole`), set a temporary unique `SetConsoleTitleW` marker (always restored in `finally:`), and scan `CASCADIA_HOSTING_WINDOW_CLASS` `TabItem`s via UI Automation to obtain the exact `(HWND, tab_index)` — works even on background windows, unselected tabs, and animated spinner titles.
-  4. Select the `TabItem` via UIA `SelectionItemPattern`, focus `HWND`, and **fail closed** if `GetForegroundWindow() != HWND` or `IsSelected != true` (never execute `wt.exe -w 0` on an unverified window).
-  5. Run `wt.exe -w 0 focus-tab -t <tab_index> ; split-pane ...` **synchronously** (`WaitForExit`), wait for a viewer ready-file handshake, and restore the previous foreground `HWND` if another window had focus.
+  3. Use [the shared sidebar helper](../../tools/_wt_sidebar.py) to identify the original tab with an invisible title marker, the window handle and UI Automation tab ID. AI-management sessions stay sidebar-free.
+  4. **Open silently.** Never bring a window forward, restore a minimized window, select a tab, simulate a keystroke or use a separate window to get attention. This applies even to manual opens and pending user decisions. Let `showreply` and `showfig` queue inactive tabs. Do not force a retry.
+  5. Wait until the user returns to the correct window and tab, the terminal has keyboard focus and input has been idle for 750 ms. Verify the original target immediately before splitting. Return keyboard focus to the original pane in the same command and wait for the viewer's ready signal. Distinguish a queued request from a confirmed open.
 
 ## Dual-stack WSL2 + Windows host actions & safe external USB drive eject (2026-12-15)
 

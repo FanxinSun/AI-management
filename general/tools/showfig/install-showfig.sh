@@ -4,17 +4,20 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 SRC_BIN="$SCRIPT_DIR/showfig"
+SRC_SIDEBAR="$SCRIPT_DIR/../_wt_sidebar.py"
 SRC_SKILL="$SCRIPT_DIR/SKILL.md"
 SKILL_NAME="showfig"
 
-if [ ! -f "$SRC_BIN" ] || [ ! -f "$SRC_SKILL" ]; then
-  echo "error: missing showfig or SKILL.md in $SCRIPT_DIR" >&2
+if [ ! -f "$SRC_SIDEBAR" ] || [ ! -f "$SRC_BIN" ] || [ ! -f "$SRC_SKILL" ]; then
+  echo "error: missing _wt_sidebar.py, showfig or SKILL.md in $SCRIPT_DIR" >&2
   exit 1
 fi
 
 LOCAL_BIN_DIR="${LOCAL_BIN_DIR:-$HOME/.local/bin}"
 DST_BIN="$LOCAL_BIN_DIR/showfig"
 mkdir -p "$LOCAL_BIN_DIR"
+install -m 0644 "$SRC_SIDEBAR" "$LOCAL_BIN_DIR/_wt_sidebar.py"
+diff -u "$SRC_SIDEBAR" "$LOCAL_BIN_DIR/_wt_sidebar.py"
 install -m 0755 "$SRC_BIN" "$DST_BIN"
 echo "installed $DST_BIN"
 
