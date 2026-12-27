@@ -48,6 +48,37 @@ cat > "$H.partial" <<'EOF'
 set -u
 mode="${1:-pretool}"
 input="$(cat 2>/dev/null || true)"
+is_grok_caller() {
+  local pid="$$" hops=0 line ppid cmd exe base
+  while [ "$hops" -lt 10 ] && [ -n "$pid" ] && [ "$pid" -gt 1 ] 2>/dev/null; do
+    line="$(ps -o ppid=,args= -p "$pid" 2>/dev/null | head -n 1)" || break
+    line="${line#"${line%%[![:space:]]*}"}"
+    ppid="${line%%[[:space:]]*}"
+    cmd="${line#"$ppid"}"
+    cmd="${cmd#"${cmd%%[![:space:]]*}"}"
+    exe="${cmd%%[[:space:]]*}"
+    base="${exe##*/}"
+    case "$base" in
+      claude) return 1 ;;
+      grok) return 0 ;;
+    esac
+    case "$cmd" in
+      *"@anthropic-ai/claude-code"*) return 1 ;;
+      *xai-grok-agent-host*|*"/.grok/"*|*grok-agent-host*) return 0 ;;
+    esac
+    [ "$ppid" = "$pid" ] && break
+    pid="$ppid"
+    hops=$((hops + 1))
+  done
+  if [ "${CURSOR_VERSION:-}" = "headless" ] && [ -n "${CURSOR_PROJECT_DIR:-}" ]; then
+    return 0
+  fi
+  if [ -n "${1:-}" ] && command -v jq >/dev/null 2>&1 && printf '%s' "$1" | jq -e '.cursor_version == "headless"' >/dev/null 2>&1; then
+    return 0
+  fi
+  return 1
+}
+is_grok_caller "$input" && exit 0
 ENGINE="@ENGINE@"
 [ "${AI_MGMT_SEAT_LOCK_OFF:-0}" = 1 ] && exit 0
 [ -f "$ENGINE" ] || exit 0
@@ -93,6 +124,8 @@ echo '{"stop_hook_active":false}'                       | as "e1 executor" stop 
 sed "s|^ENGINE=.*|ENGINE=\"$T/none.py\"|" "$H" > "$T/h1.sh"; chmod +x "$T/h1.sh"
 call CronCreate '{}' | AI_MGMT_SEAT_LOCK_TEST_NAME="e1 Committee" "$T/h1.sh" pretool | silent     # a missing engine
 grep -q "deny CronCreate" "$T/decisions.log"
+jq -n '{tool_name:"CronCreate",tool_input:{},cursor_version:"headless"}' | as "e1 Committee" pretool | silent
+call CronCreate '{"cron":"*/5 * * * *"}' | CURSOR_VERSION=headless CURSOR_PROJECT_DIR="$T" as "e1 Committee" pretool | silent
 echo "self-test passed: $H"
 
 # ---- wiring ----

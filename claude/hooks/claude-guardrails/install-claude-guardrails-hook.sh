@@ -24,6 +24,37 @@ set -u
 
 mode="${1:-SessionStart}"
 input="$(cat 2>/dev/null || true)"
+is_grok_caller() {
+  local pid="$$" hops=0 line ppid cmd exe base
+  while [ "$hops" -lt 10 ] && [ -n "$pid" ] && [ "$pid" -gt 1 ] 2>/dev/null; do
+    line="$(ps -o ppid=,args= -p "$pid" 2>/dev/null | head -n 1)" || break
+    line="${line#"${line%%[![:space:]]*}"}"
+    ppid="${line%%[[:space:]]*}"
+    cmd="${line#"$ppid"}"
+    cmd="${cmd#"${cmd%%[![:space:]]*}"}"
+    exe="${cmd%%[[:space:]]*}"
+    base="${exe##*/}"
+    case "$base" in
+      claude) return 1 ;;
+      grok) return 0 ;;
+    esac
+    case "$cmd" in
+      *"@anthropic-ai/claude-code"*) return 1 ;;
+      *xai-grok-agent-host*|*"/.grok/"*|*grok-agent-host*) return 0 ;;
+    esac
+    [ "$ppid" = "$pid" ] && break
+    pid="$ppid"
+    hops=$((hops + 1))
+  done
+  if [ "${CURSOR_VERSION:-}" = "headless" ] && [ -n "${CURSOR_PROJECT_DIR:-}" ]; then
+    return 0
+  fi
+  if [ -n "${1:-}" ] && command -v jq >/dev/null 2>&1 && printf '%s' "$1" | jq -e '.cursor_version == "headless"' >/dev/null 2>&1; then
+    return 0
+  fi
+  return 1
+}
+is_grok_caller "$input" && exit 0
 REPO="@REPO@"
 LINT_PY="@LINT_PY@"
 BRIDGE_SH="@BRIDGE_SH@"
@@ -120,6 +151,8 @@ fi
 # Self-tests
 out_ask="$(echo '{"tool_name":"AskUserQuestion","tool_input":{}}' | "$H" askguard)"
 printf '%s' "$out_ask" | jq -e '.hookSpecificOutput.permissionDecision == "deny"' >/dev/null
+[ -z "$(echo '{"tool_name":"AskUserQuestion","tool_input":{},"cursor_version":"headless"}' | "$H" askguard)" ]
+[ -z "$(echo '{"session_id":"grok-test","cursor_version":"headless"}' | "$H" SessionStart)" ]
 
 T="$(mktemp -d)"
 trap 'rm -rf "$T"' EXIT
@@ -127,6 +160,7 @@ wr() { jq -n --arg f "$1" --arg c "$2" '{tool_name:"Write", tool_input:{file_pat
 denied() { jq -e '.hookSpecificOutput.permissionDecision == "deny"' >/dev/null; }
 
 wr "$T/new1.py" 'y = 1 - stats.norm.cdf(z)' | "$H" codehygiene | denied          # a new tail bug is refused
+[ -z "$(wr "$T/new1.py" 'y = 1 - stats.norm.cdf(z)' | CURSOR_VERSION=headless CURSOR_PROJECT_DIR="$T" "$H" codehygiene)" ]
 wr "$T/new_tup.py" $'def cls_tail(sq, sqa):\n    p_sb, p_b = stats.norm.sf(sq), stats.norm.cdf(sq - sqa)\n    return float(p_sb / (1 - p_b)) if p_b < 1 else 0.0\n' | "$H" codehygiene | denied  # tuple unpacking
 wr "$T/new_branch.py" $'def br(cond, z):\n    if cond:\n        p_b = stats.norm.cdf(z)\n    else:\n        p_b = 0.0\n    return 1 - p_b\n' | "$H" codehygiene | denied  # sibling branch taint
 wr "$T/new2.py" 'p = 1 - stats.chi2.cdf(q, 1)' | "$H" codehygiene | denied       # for any distribution

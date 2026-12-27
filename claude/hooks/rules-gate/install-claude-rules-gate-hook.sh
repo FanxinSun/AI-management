@@ -38,6 +38,37 @@ MAXB=45000
 case "${AI_MGMT_READ_MAX_BYTES:-}" in ''|*[!0-9]*) ;; *) [ "$AI_MGMT_READ_MAX_BYTES" -lt "$MAXB" ] && MAXB="$AI_MGMT_READ_MAX_BYTES" ;; esac
 
 if [ "$mode" = status ]; then input=""; else input="$(cat 2>/dev/null || true)"; fi
+is_grok_caller() {
+  local pid="$$" hops=0 line ppid cmd exe base
+  while [ "$hops" -lt 10 ] && [ -n "$pid" ] && [ "$pid" -gt 1 ] 2>/dev/null; do
+    line="$(ps -o ppid=,args= -p "$pid" 2>/dev/null | head -n 1)" || break
+    line="${line#"${line%%[![:space:]]*}"}"
+    ppid="${line%%[[:space:]]*}"
+    cmd="${line#"$ppid"}"
+    cmd="${cmd#"${cmd%%[![:space:]]*}"}"
+    exe="${cmd%%[[:space:]]*}"
+    base="${exe##*/}"
+    case "$base" in
+      claude) return 1 ;;
+      grok) return 0 ;;
+    esac
+    case "$cmd" in
+      *"@anthropic-ai/claude-code"*) return 1 ;;
+      *xai-grok-agent-host*|*"/.grok/"*|*grok-agent-host*) return 0 ;;
+    esac
+    [ "$ppid" = "$pid" ] && break
+    pid="$ppid"
+    hops=$((hops + 1))
+  done
+  if [ "${CURSOR_VERSION:-}" = "headless" ] && [ -n "${CURSOR_PROJECT_DIR:-}" ]; then
+    return 0
+  fi
+  if [ -n "${1:-}" ] && command -v jq >/dev/null 2>&1 && printf '%s' "$1" | jq -e '.cursor_version == "headless"' >/dev/null 2>&1; then
+    return 0
+  fi
+  return 1
+}
+[ "$mode" != status ] && is_grok_caller "$input" && exit 0
 [ "${AI_MGMT_RULES_GATE_OFF:-0}" = 1 ] && exit 0
 [ "$mode" = SubagentStart ] && exit 0          # a subagent rides on its session's record
 command -v jq >/dev/null 2>&1 || exit 0
@@ -295,4 +326,7 @@ rm -f "$T/ack/claude-install-test"
 rows="$(ack --list 2>/dev/null | awk '$1 ~ /^claude-install-test/ { print $1, $2 }')"
 [ "$rows" = "claude-install-test READ" ] || { echo "self-test FAILED: ack-rules.sh --list gives: $rows" >&2; exit 1; }
 echo '{"session_id":"install-test-2"}' | gate SessionStart | jq -e '.hookSpecificOutput.additionalContext | contains("AI-MANAGEMENT RULES GATE")' >/dev/null
+[ -z "$(call Bash | CURSOR_VERSION=headless CURSOR_PROJECT_DIR="$T" gate PreToolUse)" ]
+[ -z "$(echo '{"session_id":"grok-test"}' | CURSOR_VERSION=headless CURSOR_PROJECT_DIR="$T" gate SessionStart)" ]
+[ -z "$(jq -n '{session_id:"grok-test",tool_name:"Shell",tool_input:{},cursor_version:"headless"}' | gate PreToolUse)" ]
 echo "self-test passed: $H"
