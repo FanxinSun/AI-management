@@ -25,15 +25,20 @@ Before declaring any step, handover, or milestone `DONE` / sealed:
   - When a closed plan step requires follow-up tuning or an unexpected fix, **mint the next sequential sub-plan step** (preserving increase-only `PLAN.md` history) rather than reopening a `DONE` step into an ambiguous half-`DONE` / half-`NOT YET` state.
   - Fence each executor handover to a clear single step/scope, and isolate git/housekeeping cleanups from scientific/algorithmic changes.
 
+**Reconcile records at milestones (CS-007, `E16`, `E38`/`P35`).** CS-007 found 138 external audit reports missing from the role ledger. On receipt and at milestones, index audit and research reports under `/mnt/<drive>/` in the owning role's in-repo ledger, including holds and retirements. Record the actual run roots in `PLAN.md`. Start `STATUS.md` with fewer than 15 lines covering the live decision, current metric, active wave and latest receipt. Mark obsolete headers and footers retired in place with a date and reason (`E5`). Use these events without setting a manager timer.
+
 ## 3. Token-Silent Relays & Host/Sibling Self-Reliance (`E36`, `P28`, `P33`, `¬D4`, `+G6`)
 
 - **Zero idle polling (`P28`) & `[NO-REPLY]` silence:** Managers set zero polling timers on themselves (`P28`). When an incoming bridge broadcast or notice explicitly states `[NO-REPLY]` or `"no reply needed"`, apply any required rule/tool check locally (`E35`) and send **zero** `"ACK"` message back over `send_to_tty` unless blocked or reporting a defect — saving tokens and avoiding interruption of the sender's active turn.
 - **Exhaust host planes & sibling knowledge before asking the user (`E36`, `P33`):** Before claiming a host, mount, browser, cloud, or environment step needs manual user intervention, check every non-interactive control plane on the machine (e.g., elevated Windows `powershell.exe -NoProfile </dev/null` alongside WSL2 Linux, `colab-acct`, `chrome-ai --slot 1|2`, `gcp-cpu-ctl`) and check whether a sibling session/guide in `~/AI-management` has already solved that exact host pattern.
+- **Separate direct answers from bridge traffic (CS-007).** Answer the user's question immediately in its own visible turn. Process routine `[from ...]` reports separately. Verify that `seat-lock check` recognizes the supervisor as `SEAT = manager`. In eligible supervisor tabs, [showreply](../../general/tools/showreply/README.md) is reserved for direct user requests and pending user decisions or approvals. Open silently when the user returns to the tab. AI-management sessions never open a sidebar.
 
 ## 4. Approval-Blind Cross-Brand Peer Audit (`E21`, `E31`, `P5`, `+G6`)
 
 - At major scientific, statistical, or release checkpoints — or whenever a single thread stagnates across two tuning rounds (`P14`) — commission a read-only **cross-brand** audit session (on an `audit`-tier model per `E31`/`P26`, writing to its own watermarked audit ledger).
 - **Approval-blind evaluation:** Brief the auditor on the raw files, primary specification, and claims to test — **without** priming it that "the builder/user already approved this." Prior conversational agreement in the builder thread carries zero weight against independent primary-source re-derivation (`P5`).
+- **Separate authorship from clearance (CS-007).** If an audit diagnostic assembles or compares candidate ensembles or specifications, have a builder independently reproduce any candidate selected for promotion. A separate independent reader then checks that reproduction cold. The originating auditor cannot clear their own candidate.
+- **Check timing and identity (CS-007).** Match the cold audit verdict to the exact final artifact hashes and compare its completion time with the upload or release receipt. A replay completed afterward counts only as post-release verification. Keep any required pre-release lead vote separate (Playbook 07 §3.2).
 
 ## 5. Part II for agy on complex browser tasks
 

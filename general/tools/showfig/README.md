@@ -22,9 +22,9 @@ By decision of the user (`2026-12-04 01:01 CST`, staying in Windows Terminal —
 
 **Fix in `showfig`:**
 1. **Caller tab discovery (`WSL_INTEROP`):** Walks `/proc` to the calling tab's `Relay(<N>)` interop socket (with Codex `0.171+` `app-server` TUI lookup matching `send_to_tty.sh`). Fails closed if no interop socket exists.
-2. **Exact `(HWND, tab_index)` lookup via `SetConsoleTitleW` + UI Automation:** Runs a PowerShell helper through the caller's `WSL_INTEROP` (passing helper env vars via `WSLENV`), attaches to the parent `wsl.exe` console, sets a temporary unique console title marker (`__SHOWFIG_<id>__`, immediately restored in `finally:`), and scans `CASCADIA_HOSTING_WINDOW_CLASS` `TabItem`s — immune to animated spinner titles and duplicate tab names, and works on background windows and unselected tabs.
-3. **Fail-closed focus gate before `wt.exe`:** Selects the target `TabItem` via UIA `SelectionItemPattern`, brings the target `HWND` to foreground, and **verifies** `GetForegroundWindow() == targetHwnd` and `IsSelected == True`. If verification fails, `showfig` exits `1` without calling `wt.exe`.
-4. **Synchronous split + ready handshake + focus restore:** Runs `wt.exe -w 0 focus-tab -t <idx> ; split-pane -V ...` synchronously, waits up to `6 s` for the viewer pane's `--ready-file` JSON handshake, cleanly replaces any prior `showfig` pane on the same tab (via per-tab PID file, trapping `SIGTERM` to `SystemExit(0)` so Windows Terminal's `closeOnExit: graceful` auto-closes the old pane instead of leaving `[process exited with code 143]`; opt out with `--keep-existing`), and restores the user's previous foreground window if another window was active (unless `--focus` or `SHOWFIG_RESTORE_FOCUS=0`).
+2. **Identify the tab.** [The shared sidebar helper](../_wt_sidebar.py) pairs a temporary invisible title marker with the window handle and UI Automation tab ID. It uses title-only matches for diagnostics. An unverified target gets no split. AI-management sessions stay sidebar-free.
+3. **Open quietly.** Wait until the user is already viewing the target tab in the foreground, keyboard focus is in the terminal, and input has been idle for 750 ms. A background request returns `Queued` and leaves any existing viewer in place. A newer request supersedes the previous queued figure set. The files must still exist when the user returns.
+4. **Verify delivery.** Recheck the target before replacing a viewer and immediately before splitting. The command returns focus to the original pane. A synchronous open waits up to six seconds for the viewer to signal readiness. Only a confirmed open reports `Opened`. Neither legacy `--focus` nor `SHOWFIG_RESTORE_FOCUS` overrides this rule.
 
 ## Modes & Usage
 
@@ -45,13 +45,10 @@ showfig --target-pid 3772 /abs/path/plot.png
 showfig --size 0.6 /abs/path/plot.png
 SHOWFIG_PANE_SIZE=0.6 showfig /abs/path/plot.png
 
-# Keep Windows focus on the figure's window (do not restore previous window)
-showfig --focus /abs/path/plot.png
-
 # Keep an earlier showfig pane on the same tab instead of replacing it
 showfig --keep-existing /abs/path/plot.png
 
-# Open in a brand-new standalone Windows Terminal window
+# Only for an explicit request for a standalone window
 showfig --new-window /abs/path/plot.png
 
 # Print Sixel inline in a plain shell tab (never from an agent tool shell)
@@ -70,7 +67,7 @@ Inside a multi-file side pane: `n` / `Space` next image, `p` previous image, `q`
 
 * Windows Terminal 1.22+ with Sixel enabled, `wt.exe`, and `powershell.exe` accessible from WSL
 * Python 3 with `Pillow` and `NumPy` (no `sudo` or extra system packages required)
-* Environment variables: `SHOWFIG_PANE_SIZE` (default `0.45`), `SHOWFIG_RESTORE_FOCUS` (default `1`; set `0` to keep focus on the target window)
+* `SHOWFIG_PANE_SIZE` defaults to `0.45`.
 
 ## Installation & Tests
 

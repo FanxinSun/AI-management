@@ -25,7 +25,7 @@ LIMIT = 24000
 TAIL = 512 * 1024
 MAX_TAIL = 4 * 1024 * 1024
 STALE_PENDING_SEC = 7200
-BRIDGE = re.compile(r"^\[from\s+[^]\n]+]", re.I)
+BRIDGE = re.compile(r"\[from[ \t]+[^]\r\n]+]", re.I)
 RESUME = re.compile(r"^(?:resume|continue|keep going|carry on|go on)[.! ]*$", re.I)
 REPEAT = re.compile(r"^(?:still (?:not|nothing|waiting)|why (?:haven't|hasn't|isn't)|any update\b)", re.I)
 CANCEL = re.compile(r"^(?:stop|cancel(?: it| that| the request)?|never mind|nevermind|forget it|do not proceed)[.! ]*$", re.I)
@@ -428,13 +428,16 @@ def process(state, event, rows, data, last_cp=0, direct_only=False):
                              "Do not act on unrelated, paused, stale or superseded instructions. " + GUIDE)
         elif not pending:
             state.pop("pending_sig", None)
-        if bridge and direct_only and not request.lower().startswith("[from agy-auto-resume]"):
+        # A terminal paste can leave the sender tag in the middle of its
+        # line. Keep separate queued user lines out of the terse-reply rule.
+        if (direct_only and request and not request.lower().startswith("[from agy-auto-resume]")
+                and all(BRIDGE.search(line) for line in request.splitlines() if line.strip())):
             notes.append(
-                "User rule for this tab (direct-only mode): this is an agent bridge message ([from ...]), "
-                "NOT a direct user message. Keep your local terminal reply muted/ultra-terse: 1 single line "
-                "(<=12 words, e.g. 'Ack.' or 'Dispatched X.'), zero bullets, zero status dumps. Put full details "
-                "only in files or bridge messages to workers, and reserve detailed replies + sidebar for direct "
-                "user messages."
+                "User rule for this tab (direct-only mode). Keep routine bridge replies to one line "
+                "(<=12 words). Put details in files or bridge messages. AI-management sessions never use "
+                "the sidebar. In other projects open or update the sidebar only "
+                "for an answer to the user's own direct request or a decision or approval the user must "
+                "give now. If a decision is needed, ask it clearly. Never pin routine agent updates."
             )
         return {"injectSteps": [{"systemMessage": {"systemMessage": n}} for n in notes]} if notes else {}
 

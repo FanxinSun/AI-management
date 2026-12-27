@@ -93,6 +93,20 @@ die() { echo "die: $*" >&2; exit 1; }
 agy_fn="$(sed -n "/^LOCK_HELD_DIR=/,/^deliver_linux()/p" "'"$SCRIPT_DIR"'/send_to_tty.sh" | sed '\''$d'\'')"
 eval "$agy_fn"
 
+# A comparison pasted through the Windows console must reach AGY intact.
+# The sender prefix belongs inside the paste. Enter remains a separate key.
+for op in "≤" "≥"; do
+  msg="[from peer] [NOTICE] tolerance ${op}1e-6. End of report."
+  expected=$(printf "\033[200~%s\033[201~" "$msg")
+  [ "$(wt_message_text "$msg" agy "")" = "$expected" ] || exit 51
+  [ "$(wt_message_text "$msg" agy 1)" = "$msg" ] || exit 52
+  [ "$(wt_message_text "$msg" codex "")" = "$msg" ] || exit 53
+  [ "$(wt_message_text "$msg" claude "")" = "$msg" ] || exit 54
+  if wt_message_text "$msg$(printf "\033[201~")" agy "" >/dev/null; then exit 55; fi
+done
+plain="[from peer] [NOTICE] job complete"
+[ "$(wt_message_text "$plain" agy "")" = "$plain" ] || exit 56
+
 R="──────────────────────────────"
 agy_empty="$(printf "Done\n%s\n>\n%s\n? for shortcuts\n" "$R" "$R")"
 [ "$(printf "%s" "$agy_empty" | agy_prompt_state)" = "empty" ] || exit 16

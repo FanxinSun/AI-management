@@ -6,8 +6,8 @@ tab without VT mouse-capture, altscreen, keyboard focus-steal, or [from <sender>
 inter-agent bridge noise.
 
 Usage:
-  showreply [--backfill N] [--target-pid PID] [--size FRAC] [--full] [--focus]
-  showreply --pin TITLE MESSAGE [--target-pid PID] [--size FRAC] [--focus]
+  showreply [--backfill N] [--target-pid PID] [--size FRAC] [--full]
+  showreply --pin TITLE MESSAGE [--target-pid PID] [--size FRAC]
   showreply --locate [--target-pid PID]
   showreply --mute | --unmute | --close [--target-pid PID]
   showreply --pane --log FILE --pid-file FILE [--ready-file FILE] [--mute-file FILE] [--full]
@@ -18,6 +18,7 @@ import datetime
 import fcntl
 import glob
 import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -35,6 +36,7 @@ import textwrap
 import time
 import tty
 import uuid
+from pathlib import Path
 
 DEFAULT_PANE_SIZE = os.environ.get("SHOWREPLY_PANE_SIZE", "0.42")
 WT_PROFILE_NAME = os.environ.get("SHOWREPLY_WT_PROFILE", "Direct Answers")
@@ -72,6 +74,7 @@ _WRAPPER_TAGS = (
     "collaboration_mode",
     "system-reminder",
     "task-notification",
+    "hook_prompt",
     "local-command-caveat",
     "local-command-stdout",
 )
@@ -80,7 +83,7 @@ _STRIP_XML_RE = re.compile(
     re.S | re.I,
 )
 _USER_REQ_RE = re.compile(r"<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>", re.S)
-_BRIDGE_LINE_RE = re.compile(r"^\s*\[from\s+[^\]\n]+\]", re.I)
+_BRIDGE_TAG_RE = re.compile(r"\[from[ \t]+([^\]\r\n]+)\]", re.I)
 _PIPE_LINE_RE = re.compile(r"^\s*\[(?:DOWNLOAD|PIPELINE)\b[^\]\n]*\]")
 _SEAT_PROOF_RE = re.compile(r"\(proof\s+[AB],\s*seat-proof-\d+-\d+\)", re.I)
 _SYSTEM_PREFIXES = (
@@ -93,330 +96,18 @@ _SLASH_ONLY_RE = re.compile(r"^\s*/([A-Za-z][\w:-]*)(?:\s+(.*))?$", re.S)
 _CONTROL_SLASH = frozenset({"rename", "model", "color", "effort", "clear", "compact", "exit", "quit", "usage", "status", "diff", "resume", "help", "credits"})
 _ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
 
-PS_HELPER = r'''
-[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
-$ErrorActionPreference = 'Stop'
-Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
-Add-Type -TypeDefinition @"
-using System;
-using System.Text;
-using System.Runtime.InteropServices;
-
-public static class WtReplyApi {
-  [DllImport("kernel32.dll")] public static extern bool FreeConsole();
-  [DllImport("kernel32.dll", SetLastError=true)] public static extern bool AttachConsole(uint pid);
-  [DllImport("kernel32.dll", CharSet=CharSet.Unicode)] public static extern uint GetConsoleTitleW(StringBuilder sb, uint n);
-  [DllImport("kernel32.dll", SetLastError=true, CharSet=CharSet.Unicode)] public static extern bool SetConsoleTitleW(string title);
-  [DllImport("kernel32.dll")] public static extern uint GetCurrentThreadId();
-  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
-  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, IntPtr lpdwProcessId);
-  [DllImport("user32.dll")] public static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);
-  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
-  [DllImport("user32.dll")] public static extern bool BringWindowToTop(IntPtr hWnd);
-  [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
-  [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hWnd);
-  [DllImport("user32.dll")] public static extern void SwitchToThisWindow(IntPtr hWnd, bool fAltTab);
-  [DllImport("user32.dll")] public static extern bool AllowSetForegroundWindow(int dwProcessId);
-  [DllImport("user32.dll")] public static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
-
-  public static bool ForceForeground(IntPtr target) {
-    if (target == IntPtr.Zero) return false;
-    if (IsIconic(target)) ShowWindow(target, 9);
-    AllowSetForegroundWindow(-1);
-    IntPtr fg = GetForegroundWindow();
-    if (fg == target) return true;
-    uint curTid = GetCurrentThreadId();
-    uint fgTid = (fg != IntPtr.Zero) ? GetWindowThreadProcessId(fg, IntPtr.Zero) : 0;
-    uint tgtTid = GetWindowThreadProcessId(target, IntPtr.Zero);
-    bool a1 = false, a2 = false;
-    try {
-      if (fgTid != 0 && fgTid != curTid) a1 = AttachThreadInput(curTid, fgTid, true);
-      if (tgtTid != 0 && tgtTid != curTid) a2 = AttachThreadInput(curTid, tgtTid, true);
-      BringWindowToTop(target);
-      SetForegroundWindow(target);
-    } finally {
-      if (a2) AttachThreadInput(curTid, tgtTid, false);
-      if (a1) AttachThreadInput(curTid, fgTid, false);
-    }
-    if (GetForegroundWindow() == target) return true;
-    keybd_event(0x12, 0, 0, UIntPtr.Zero);
-    keybd_event(0x12, 0, 2, UIntPtr.Zero);
-    SwitchToThisWindow(target, true);
-    SetForegroundWindow(target);
-    return GetForegroundWindow() == target;
-  }
-}
-"@
-
-function Strip-Spinner([string]$s) {
-  if (-not $s) { return "" }
-  $t = $s -replace '[\u2800-\u28FF\u23F9\uFE0F\u2733]', ''
-  return $t.Trim()
-}
-
-function Quote-Arg([string]$a) {
-  if ($a -eq '') { return '""' }
-  if ($a -notmatch '[\s"]') { return $a }
-  $sb = New-Object System.Text.StringBuilder
-  [void]$sb.Append('"')
-  $bs = 0
-  foreach ($ch in $a.ToCharArray()) {
-    if ($ch -eq '\') {
-      $bs++
-    } elseif ($ch -eq '"') {
-      [void]$sb.Append(('\' * ($bs * 2 + 1)))
-      [void]$sb.Append('"')
-      $bs = 0
-    } else {
-      if ($bs -gt 0) { [void]$sb.Append(('\' * $bs)); $bs = 0 }
-      [void]$sb.Append($ch)
-    }
-  }
-  if ($bs -gt 0) { [void]$sb.Append(('\' * ($bs * 2))) }
-  [void]$sb.Append('"')
-  return $sb.ToString()
-}
-
-$action = $env:SHOWREPLY_PS_ACTION
-if ($action -eq "restore") {
-  $prevHwnd = [IntPtr]([int64]$env:SHOWREPLY_PREV_HWND)
-  if ($prevHwnd -ne [IntPtr]::Zero) {
-    [WtReplyApi]::ForceForeground($prevHwnd) | Out-Null
-  }
-  Write-Output '{"ok":true,"action":"restore"}'
-  exit 0
-}
-
-$curPid = $PID
-$wslPid = 0
-for ($depth = 0; $depth -lt 8 -and $curPid -gt 0; $depth++) {
-  $proc = Get-CimInstance Win32_Process -Filter ("ProcessId=" + $curPid)
-  if (-not $proc) { break }
-  if ($depth -gt 0 -and $proc.Name -match '^wsl(\.exe)?$') {
-    $wslPid = [uint32]$proc.ProcessId
-    break
-  }
-  $curPid = [int]$proc.ParentProcessId
-}
-if ($wslPid -eq 0) {
-  Write-Output '{"ok":false,"error":"no wsl.exe ancestor found for caller interop"}'
-  exit 1
-}
-
-[WtReplyApi]::FreeConsole() | Out-Null
-if (-not [WtReplyApi]::AttachConsole($wslPid)) {
-  Write-Output ('{"ok":false,"error":"AttachConsole(' + $wslPid + ') failed"}')
-  exit 1
-}
-
-$sb = New-Object System.Text.StringBuilder 1024
-[WtReplyApi]::GetConsoleTitleW($sb, 1024) | Out-Null
-$origTitle = $sb.ToString()
-
-$root = [System.Windows.Automation.AutomationElement]::RootElement
-$winCond = New-Object System.Windows.Automation.PropertyCondition(
-  [System.Windows.Automation.AutomationElement]::ClassNameProperty,
-  "CASCADIA_HOSTING_WINDOW_CLASS"
-)
-$tabCond = New-Object System.Windows.Automation.PropertyCondition(
-  [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
-  [System.Windows.Automation.ControlType]::TabItem
-)
-
-$marker = "__SHOWREPLY_" + [Guid]::NewGuid().ToString("N").Substring(0, 10) + "__"
-$targetWin = $null
-$targetTab = $null
-$targetHwnd = [IntPtr]::Zero
-$targetTabIdx = -1
-$matchMethod = ""
-
-try {
-  for ($attempt = 0; $attempt -lt 4 -and -not $targetTab; $attempt++) {
-    [WtReplyApi]::SetConsoleTitleW($marker) | Out-Null
-    foreach ($delayMs in @(45, 75, 110)) {
-      Start-Sleep -Milliseconds $delayMs
-      $wins = $root.FindAll([System.Windows.Automation.TreeScope]::Children, $winCond)
-      foreach ($w in $wins) {
-        $tabs = $w.FindAll([System.Windows.Automation.TreeScope]::Descendants, $tabCond)
-        for ($ti = 0; $ti -lt $tabs.Count; $ti++) {
-          $t = $tabs.Item($ti)
-          if ($t.Current.Name -eq $marker) {
-            $targetWin = $w
-            $targetTab = $t
-            $targetHwnd = [IntPtr]([int64]$w.Current.NativeWindowHandle)
-            $targetTabIdx = $ti
-            $matchMethod = "title_marker"
-            break
-          }
-        }
-        if ($targetTab) { break }
-      }
-      if ($targetTab) { break }
-    }
-  }
-} finally {
-  [WtReplyApi]::SetConsoleTitleW($origTitle) | Out-Null
-}
-
-if (-not $targetTab -and $origTitle) {
-  $cleanOrig = Strip-Spinner $origTitle
-  $exactMatches = @()
-  $cleanMatches = @()
-  $wins = $root.FindAll([System.Windows.Automation.TreeScope]::Children, $winCond)
-  foreach ($w in $wins) {
-    $tabs = $w.FindAll([System.Windows.Automation.TreeScope]::Descendants, $tabCond)
-    for ($ti = 0; $ti -lt $tabs.Count; $ti++) {
-      $t = $tabs.Item($ti)
-      $tn = $t.Current.Name
-      if ($tn -eq $origTitle) {
-        $exactMatches += ,@($w, $t, $ti)
-      } elseif ($cleanOrig -and (Strip-Spinner $tn) -eq $cleanOrig) {
-        $cleanMatches += ,@($w, $t, $ti)
-      }
-    }
-  }
-  $chosen = $null
-  if ($exactMatches.Count -eq 1) {
-    $chosen = $exactMatches[0]
-    $matchMethod = "unique_exact_title"
-  } elseif ($exactMatches.Count -eq 0 -and $cleanMatches.Count -eq 1) {
-    $chosen = $cleanMatches[0]
-    $matchMethod = "unique_clean_title"
-  }
-  if ($chosen) {
-    $targetWin = $chosen[0]
-    $targetTab = $chosen[1]
-    $targetHwnd = [IntPtr]([int64]$targetWin.Current.NativeWindowHandle)
-    $targetTabIdx = [int]$chosen[2]
-  }
-}
-
-if (-not $targetTab) {
-  $errObj = @{
-    ok = $false
-    error = "could not uniquely locate caller Windows Terminal tab (refusing blind -w 0 split)"
-    orig_title = $origTitle
-    wsl_pid = $wslPid
-  }
-  Write-Output ($errObj | ConvertTo-Json -Compress)
-  exit 1
-}
-
-$wasSelected = $false
-try {
-  $wasSelected = [bool]$targetTab.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Current.IsSelected
-} catch {}
-
-if ($action -eq "locate") {
-  $res = @{
-    ok = $true
-    action = "locate"
-    hwnd = [int64]$targetHwnd
-    tab_index = $targetTabIdx
-    tab_title = $origTitle
-    was_selected = $wasSelected
-    match_method = $matchMethod
-    foreground_hwnd = [int64]([WtReplyApi]::GetForegroundWindow())
-  }
-  Write-Output ($res | ConvertTo-Json -Compress)
-  exit 0
-}
-
-$prevFg = [WtReplyApi]::GetForegroundWindow()
-try {
-  $targetTab.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
-} catch {}
-
-$focused = $false
-for ($tryFg = 0; $tryFg -lt 6; $tryFg++) {
-  [WtReplyApi]::ForceForeground($targetHwnd) | Out-Null
-  try { $targetWin.SetFocus() } catch {}
-  Start-Sleep -Milliseconds 90
-  $selNow = $false
-  try {
-    $selNow = [bool]$targetTab.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Current.IsSelected
-  } catch {}
-  if ([WtReplyApi]::GetForegroundWindow() -eq $targetHwnd -and $selNow) {
-    $focused = $true
-    break
-  }
-  try {
-    $targetTab.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
-  } catch {}
-}
-
-if (-not $focused) {
-  $errObj = @{
-    ok = $false
-    error = "fail-closed: target window/tab did not gain verified focus; refusing to call wt.exe -w 0"
-    target_hwnd = [int64]$targetHwnd
-    foreground_hwnd = [int64]([WtReplyApi]::GetForegroundWindow())
-    tab_index = $targetTabIdx
-    tab_title = $origTitle
-  }
-  Write-Output ($errObj | ConvertTo-Json -Compress)
-  exit 1
-}
-
-$payloadJson = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String($env:SHOWREPLY_PAYLOAD_B64))
-$payload = $payloadJson | ConvertFrom-Json
-
-$wtArgs = @(
-  "-w", "0",
-  "focus-tab", "-t", [string]$targetTabIdx,
-  ";",
-  "split-pane", "-V", "-s", [string]$payload.pane_size
-)
-if ($payload.wt_profile) {
-  $wtArgs += @("-p", [string]$payload.wt_profile)
-}
-$wtArgs += @(
-  "--title", [string]$payload.title,
-  "wsl.exe", "-d", [string]$payload.distro,
-  "--", [string]$payload.self_path, "--pane",
-  "--log", [string]$payload.log_file,
-  "--pid-file", [string]$payload.pid_file,
-  "--mute-file", [string]$payload.mute_file
-)
-if ($payload.ready_file) {
-  $wtArgs += @("--ready-file", [string]$payload.ready_file)
-}
-if ($payload.start_full) {
-  $wtArgs += @("--full")
-}
-$wtArgs += @(";", "move-focus", "left")
-
-$argLine = ($wtArgs | ForEach-Object { Quote-Arg $_ }) -join ' '
-$psi = New-Object System.Diagnostics.ProcessStartInfo
-$psi.FileName = [string]$payload.wt_win
-$psi.Arguments = $argLine
-$psi.UseShellExecute = $false
-$psi.RedirectStandardOutput = $true
-$psi.RedirectStandardError = $true
-$psi.CreateNoWindow = $true
-
-$proc = [System.Diagnostics.Process]::Start($psi)
-if (-not $proc.WaitForExit(15000)) {
-  try { $proc.Kill() } catch {}
-  Write-Output '{"ok":false,"error":"wt.exe timed out after 15s"}'
-  exit 1
-}
-
-$out = @{
-  ok = ($proc.ExitCode -eq 0)
-  action = "split"
-  wt_exit = $proc.ExitCode
-  hwnd = [int64]$targetHwnd
-  prev_hwnd = [int64]$prevFg
-  tab_index = $targetTabIdx
-  tab_title = $origTitle
-  match_method = $matchMethod
-  wt_stderr = $proc.StandardError.ReadToEnd().Trim()
-}
-Write-Output ($out | ConvertTo-Json -Compress)
-if ($proc.ExitCode -ne 0) { exit 1 }
-exit 0
-'''
+# Both installed commands share this file. The Stop hook loads the repository
+# copy by absolute path without putting the caller's working directory on sys.path.
+_helper = Path(SELF).with_name("_wt_sidebar.py")
+if not _helper.is_file():
+    _helper = _helper.parent.parent / _helper.name
+_spec = importlib.util.spec_from_file_location("_wt_sidebar", _helper)
+sidebar = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(sidebar)
+_terminal = sidebar.Terminal("SHOWREPLY", POWERSHELL)
+_run_ps_helper = _terminal.run
+_MANAGEMENT_NAME = sidebar.MANAGEMENT_NAME
+is_management_session = sidebar.is_management_session
 
 
 # --- Direct human input extraction & classification ---
@@ -443,7 +134,11 @@ def extract_direct_user_text(raw):
             if kept and kept[-1] != "":
                 kept.append("")
             continue
-        if _BRIDGE_LINE_RE.match(s) or _PIPE_LINE_RE.match(s):
+        # send_to_tty flattens each message to one line. AGY can rotate that
+        # line in the input buffer, leaving the sender tag after the report's
+        # tail. No part of that line proves a human asked anything. Separate
+        # queued lines can still contain real user requests.
+        if _BRIDGE_TAG_RE.search(s) or _PIPE_LINE_RE.match(s):
             continue
         if any(s.startswith(p) for p in _SYSTEM_PREFIXES):
             continue
@@ -500,8 +195,8 @@ def _read_agy_rows_for_turn(path):
         win = min(MAX_TAIL_WINDOW, win * 2)
 
 
-def _resolve_agy_full_content(transcript_path, step_index, fallback_content):
-    """Recover untruncated PLANNER_RESPONSE content from sibling transcript_full.jsonl."""
+def _resolve_agy_full_content(transcript_path, step_index, fallback_content, row_type="PLANNER_RESPONSE"):
+    """Recover an untruncated prompt or answer from sibling transcript_full.jsonl."""
     if not transcript_path or step_index is None:
         return fallback_content
     full_path = os.path.join(os.path.dirname(transcript_path), "transcript_full.jsonl")
@@ -509,7 +204,7 @@ def _resolve_agy_full_content(transcript_path, step_index, fallback_content):
         return fallback_content
     for win in (TAIL_WINDOW, MAX_TAIL_WINDOW, os.path.getsize(full_path) + 1):
         for row in reversed(_tail_jsonl_rows(full_path, max_bytes=win)):
-            if row.get("step_index") == step_index and row.get("type") == "PLANNER_RESPONSE":
+            if row.get("step_index") == step_index and row.get("type") == row_type:
                 c = row.get("content")
                 if isinstance(c, str) and c.strip():
                     return c.strip()
@@ -522,7 +217,7 @@ def _extract_bridge_sender(raw_inputs):
     """Return unique [from <sender>] tag(s) from bridge inputs (excluding trivial wrapper)."""
     senders = []
     for raw in raw_inputs:
-        for m in re.finditer(r"^\s*\[from\s+([^\]\n]+)\]", str(raw or ""), re.M | re.I):
+        for m in _BRIDGE_TAG_RE.finditer(str(raw or "")):
             tag = m.group(1).strip()
             if tag.lower() == "agy-auto-resume":
                 continue
@@ -547,14 +242,16 @@ _GATE_FUTURE_RE = re.compile(
 )
 _GATE_NEGATED_RE = re.compile(
     r"\b(?:no|zero|none)\s+(?:open\s+)?user\s+(?:gate|decision|approval)s?\b|"
-    r"\buser\s+(?:gate|decision|approval)s?\s*[:/—-]\s*(?:none|0|n/a|clear)\b|"
+    r"\b(?:user\s+)?(?:gate|decision|approval)s?\s*[:/—-]\s*(?:none|0|n/a|clear|closed|resolved|granted|passed)\b|"
+    r"\b(?:do(?:es)?\s+not|don['’]t|doesn['’]t|no\s+longer)\s+(?:need|require|await)\b|"
+    r"\b(?:already\s+approved|approval\s+(?:granted|received)|decision\s+(?:made|recorded))\b|"
     r"\bnot\s+asking\s+for\b|"
     r"\bno\s+(?:approval|action|decision)\s+(?:needed|required)\b",
     re.I,
 )
 _GATE_IMPERATIVE_RE = re.compile(
     r"\b(?:"
-    r"please\s+(?:confirm|approve|reply|choose|decide|pick|select|tell\s+me|let\s+me\s+know|review\s+and\s+approve)|"
+    r"please\s+(?:confirm|approve|choose|decide|pick|select|review\s+and\s+approve)|"
     r"reply\s+(?:with\s+)?[\"']?yes[\"']?|"
     r"say\s+[\"']?yes[\"']?(?:\s+to\b)?|"
     r"type\s+[\"']?yes[\"']?(?:\s+to\b)?|"
@@ -565,33 +262,25 @@ _GATE_IMPERATIVE_RE = re.compile(
     re.I,
 )
 _GATE_PRESENT_ASK_RE = re.compile(
-    r"\b(?:needs?|requires?|awaiting|waiting\s+(?:for|on)|requesting|asking\s+for)\s+your\s+"
+    r"\b(?:needs?|requires?|pending|awaiting|waiting\s+(?:for|on)|requesting|asking\s+for)\s+your\s+"
     r"(?:explicit\s+)?(?:yes|approval|permission|decision|confirmation|choice|go-ahead|sign-off|input|word)\b",
     re.I,
 )
-_GATE_ACTION_HANDOFF_RE = re.compile(
-    r"\b(?:"
-    r"run\s+the\s+command(?:s)?\s+below|"
-    r"stand(?:ing)?\s+by\s+until\s+you\s+(?:run|start|launch|reply|confirm|approve)|"
-    r"awaits?\s+your\s+(?:manual\s+)?(?:terminal\s+run|split\s+start|run|launch|command)|"
-    r"waiting\s+for\s+you\s+to\s+(?:run|start|launch)"
-    r")\b",
-    re.I,
-)
-_GATE_HEADING_RE = re.compile(
-    r"(?:^|\s)(?:#{1,4}\s+)?(?:actionable\s+open\s+)?"
-    r"(?:user\s+gate|user\s+decision|decision\s+needed|approval\s+needed|"
-    r"approval\s+required|confirmation\s+needed|action\s+needed)\b(?:\s*[:—-]|$)",
+_GATE_NEEDED_RE = re.compile(
+    r"^(?:#{1,4}\s+|[-*+]\s+)?(?:user\s+)?(?:approval|confirmation|decision|permission|gate)"
+    r"\s+(?:needed|required)\s*(?:[:—-]\s*|(?:for|to|on)\s+)"
+    r"(?!(?:none|0|n/a|clear|closed|resolved|no\s+open)\b)\S",
     re.I,
 )
 _GATE_QUESTION_KW_RE = re.compile(
     r"\b(?:"
-    r"approve|approval|permission|confirm|upload|submit|push|delete|remove|spend|budget|pay|"
-    r"option\s+[ab12]|prefer|choose|decide|"
-    r"which\s+(?:scale|option|one|approach|route|path)|"
+    r"(?:do|can|could|would|will)\s+you\s+(?:approve|allow|authorize|confirm|prefer|choose|decide|permit)|"
+    r"(?:do\s+you\s+want|would\s+you\s+like)\b[^?]{0,70}\b(?:upload|submit|push|delete|spend|pay|publish|send|proceed|or)|"
+    r"(?:can|may|shall|should)\s+(?:i|we)\b[^?]{0,65}\b(?:upload|submit|push|delete|remove|spend|pay|proceed|go\s+ahead|use|choose|send|publish)|"
+    r"approve\s+(?:the|this|an?|upload|submission|push|deletion)|"
+    r"which\s+(?:scale|option|one|approach|route|path)(?!\s+(?:did|was|has|had)\b)|"
     r"small\s*(?:/|,)\s*medium\s*(?:/|,?\s*or)\s*large|"
-    r"do\s+you\s+(?:approve|want|prefer)|would\s+you\s+like|"
-    r"shall\s+(?:i|we)\s+(?:upload|submit|push|delete|proceed)|"
+    r"option\s+[ab12]\s+or\s+(?:option\s+)?[ab12]|"
     r"proceed\s+with|go\s+ahead\s+with"
     r")\b",
     re.I,
@@ -614,8 +303,6 @@ def _classify_gate_label(text):
         return "User Gate: Protected Data Approval"
     if re.search(r"\b(?:option\s+[a-z1-9]|small|medium|large|choose|decide|decision|prefer|which\s+scale)\b", t):
         return "User Decision Needed"
-    if _GATE_ACTION_HANDOFF_RE.search(text):
-        return "User Action Needed"
     return "User Gate / Decision Needed"
 
 
@@ -632,7 +319,7 @@ def detect_user_gate_prompt(answer):
         s = ln.strip()
         if not s or s.startswith(">") or (s.startswith("|") and "|" in s[1:]):
             continue
-        if re.match(r"^(?:[-*+]\s+)?IDLE-REASON\b", s, re.I):
+        if _BRIDGE_TAG_RE.search(s) or re.match(r"^(?:[-*+]\s+)?IDLE-REASON\b", s, re.I):
             continue
         cleaned = _strip_long_parens(_clean_abstract_inline(_strip_markdown_noise(s)), preserve_values=False)
         if cleaned:
@@ -641,52 +328,32 @@ def detect_user_gate_prompt(answer):
     if not kept_lines:
         return False, "", ""
 
-    non_heading_asks = []
-    heading_asks = []
-    for idx, (is_heading, ln_txt) in enumerate(kept_lines):
+    asks = []
+    for is_heading, ln_txt in kept_lines:
         # Split line into sentences
         parts = [p.strip() for p in re.split(r"(?<=[.!?。！？])\s+", ln_txt) if p.strip()]
         if not parts:
             parts = [ln_txt]
-        for sent in parts:
+        for original in parts:
+            # Ignore quoted requests in a report. Keep the original options
+            # for display when the question itself is addressed to the user.
+            sent = re.sub(r'["“][^"”\n]*["”]', lambda m: " " if " " in m[0] else m[0], original)
             if _GATE_NEGATED_RE.search(sent) or _GATE_FUTURE_RE.search(sent):
                 continue
-            matched = False
-            score = 0
-            if _GATE_IMPERATIVE_RE.search(sent):
-                matched = True
+            if _GATE_IMPERATIVE_RE.search(sent) or _GATE_PRESENT_ASK_RE.search(sent):
                 score = 3
-            elif _GATE_PRESENT_ASK_RE.search(sent):
-                matched = True
-                score = 3
-            elif _GATE_ACTION_HANDOFF_RE.search(sent):
-                matched = True
-                score = 2
             elif sent.endswith("?") and _GATE_QUESTION_KW_RE.search(sent):
-                matched = True
                 score = 2
-            elif _GATE_HEADING_RE.search(sent):
-                # Skip a heading immediately followed by "None" / "0" / "No open"
-                nxt = kept_lines[idx + 1][1] if idx + 1 < len(kept_lines) else ""
-                if not re.match(r"^(?:none|0|n/a|clear|no\s+open)\b", nxt, re.I):
-                    matched = True
-                    score = 1
-            if matched:
-                if is_heading or score == 1:
-                    heading_asks.append((score, sent))
-                else:
-                    non_heading_asks.append((score, sent))
+            elif _GATE_NEEDED_RE.match(sent):
+                score = 1
+            else:
+                continue
+            asks.append((0 if is_heading else score, re.sub(r"^#{1,4}\s+", "", original).strip()))
 
-    if not non_heading_asks and not heading_asks:
+    if not asks:
         return False, "", ""
-
-    if non_heading_asks:
-        non_heading_asks.sort(key=lambda x: x[0], reverse=True)
-        ask_sentence = non_heading_asks[0][1]
-    else:
-        ask_sentence = re.sub(r"^#{1,4}\s+", "", heading_asks[0][1]).strip()
-
-    all_ask_text = " ".join(s for _, s in (non_heading_asks or heading_asks))
+    ask_sentence = max(asks, key=lambda item: item[0])[1]
+    all_ask_text = " ".join(s for _, s in asks)
     label = _classify_gate_label(all_ask_text)
     return True, label, ask_sentence
 
@@ -721,6 +388,10 @@ def extract_agy_turns(transcript_path, conv_id="", last_user_input="", limit=1, 
                 raw_inputs = []
             elif r.get("type") == "USER_INPUT":
                 raw_c = r.get("content")
+                if "content" in (r.get("truncated_fields") or []):
+                    # A clipping marker can manufacture a second, untagged
+                    # line from a single bridge message. Fail closed if lost.
+                    raw_c = _resolve_agy_full_content(transcript_path, r.get("step_index"), "", "USER_INPUT")
                 raw_inputs.append(raw_c)
                 dq = extract_direct_user_text(raw_c)
                 if dq:
@@ -835,7 +506,7 @@ def extract_claude_turns(transcript_path, session_id="", last_user_input="", lim
             dq = extract_direct_user_text(raw_c)
             if dq:
                 span_inputs.append(dq)
-        if not span_inputs and k == len(final_indices) - 1 and last_user_input:
+        if not raw_inputs and k == len(final_indices) - 1 and last_user_input:
             raw_inputs.append(last_user_input)
             dq = extract_direct_user_text(last_user_input)
             if dq:
@@ -1688,46 +1359,6 @@ def find_tab_interop(start_pid=None):
     return "", wt_session
 
 
-def _run_ps_helper(interop_sock, action, extra_env=None):
-    env = os.environ.copy()
-    env["WSL_INTEROP"] = interop_sock
-    env["SHOWREPLY_PS_ACTION"] = action
-    pass_keys = ["SHOWREPLY_PS_ACTION"]
-    if extra_env:
-        env.update(extra_env)
-        pass_keys.extend(extra_env.keys())
-    existing_wslenv = env.get("WSLENV", "")
-    parts = [p for p in existing_wslenv.split(":") if p]
-    for k in pass_keys:
-        if k not in parts:
-            parts.append(k)
-    env["WSLENV"] = ":".join(parts)
-    res = subprocess.run(
-        [POWERSHELL, "-NoProfile", "-Command", PS_HELPER],
-        env=env,
-        stdin=subprocess.DEVNULL,
-        capture_output=True,
-        text=True,
-        timeout=25,
-        check=False,
-    )
-    lines = [ln.strip() for ln in res.stdout.splitlines() if ln.strip()]
-    data = None
-    for ln in reversed(lines):
-        if ln.startswith("{") and ln.endswith("}"):
-            try:
-                data = json.loads(ln)
-                break
-            except json.JSONDecodeError:
-                pass
-    if data is None:
-        data = {
-            "ok": False,
-            "error": (res.stderr.strip() or res.stdout.strip() or f"powershell exited {res.returncode}"),
-        }
-    return res.returncode, data
-
-
 def _to_win_path(path):
     if len(path) > 2 and path[1] == ":" and path[0].isalpha():
         return path
@@ -1879,11 +1510,14 @@ def record_and_ensure(
     open_pane_now=True,
     open_only_if_new=False,
     pane_size=DEFAULT_PANE_SIZE,
-    keep_focus=False,
+    keep_focus=False,  # Legacy keyword. Never overrides the foreground check.
     start_full=False,
     state_dir=None,
+    _pending=None,
 ):
     """Persist direct-answer entries for the session's tab and ensure its sidebar is open."""
+    if is_management_session(session_name, pid):
+        return {"ok": True, "action": "excluded_ai_management"}
     if state_dir is None:
         state_dir = os.path.expanduser(os.environ.get("AI_MGMT_SHOWREPLY_DIR") or STATE_DIR)
     start_pid = pid or None
@@ -1892,8 +1526,10 @@ def record_and_ensure(
     paths = _tab_paths(key, state_dir=state_dir)
     os.makedirs(state_dir, mode=0o700, exist_ok=True)
 
-    with open(paths["lock"], "a", encoding="utf-8") as lock_fh:
-        fcntl.flock(lock_fh, fcntl.LOCK_EX)
+    with sidebar.locked(paths["lock"]):
+        if _pending and (_pending["lock"] != paths["lock"] or _pending["socket"] != interop_sock
+                         or not sidebar.current(_pending)):
+            return {"ok": True, "action": "cancelled"}
         added = _append_entries(paths["log"], entries)
 
         if force_open and os.path.exists(paths["mute"]):
@@ -1909,6 +1545,7 @@ def record_and_ensure(
         if os.path.exists(paths["mute"]):
             return {"ok": True, "action": "muted", "log": paths["log"]}
         if is_live_pane(paths["pid"]):
+            sidebar.cancel(paths["lock"])
             return {"ok": True, "action": "updated_live_pane", "log": paths["log"]}
         if IS_MACOS and not interop_sock:
             tty_path = _macos_tty_of_pid(start_pid)
@@ -1924,10 +1561,9 @@ def record_and_ensure(
             docked_parent_bounds, sidebar_bounds = _macos_compute_dock_layout(
                 orig_parent_bounds, loc["desktop_bounds"], pane_size=pane_size
             )
-            parent_is_active = bool(
+            show_now = bool(
                 (loc.get("front_app") in ("", "Terminal")) and int(loc.get("front_win_id") or 0) == parent_win_id
             )
-            show_now = bool(parent_is_active or keep_focus)
             docked_now = bool(show_now and docked_parent_bounds != orig_parent_bounds)
             if show_now and docked_now:
                 _macos_apply_dock_state(
@@ -1988,8 +1624,7 @@ def record_and_ensure(
                         pass
                     break
                 time.sleep(0.08)
-            if not keep_focus:
-                _macos_restore_focus(loc.get("front_win_id") or 0, loc.get("front_app") or "")
+            _macos_restore_focus(loc.get("front_win_id") or 0, loc.get("front_app") or "")
             if ready_data is None:
                 return {"ok": False, "error": "macOS companion window opened but did not signal ready within 6s", "window_id": win_id, "log": paths["log"]}
             return {
@@ -2025,16 +1660,31 @@ def record_and_ensure(
             "ready_file": ready_file,
         }
         b64 = base64.b64encode(json.dumps(payload).encode("utf-8")).decode("ascii")
-        rc, info = _run_ps_helper(interop_sock, "split", extra_env={"SHOWREPLY_PAYLOAD_B64": b64})
+        rc, info = _run_ps_helper(interop_sock, "split", extra_env={
+            "SHOWREPLY_PAYLOAD_B64": b64, **sidebar.target_env(_pending),
+        })
+        if info.get("action") == "excluded_ai_management":
+            return info
         if rc != 0 or not info.get("ok"):
             return {"ok": False, "error": info.get("error", info), "log": paths["log"]}
 
+        if info.get("action") == "deferred":
+            options = dict(brand=brand, pid=pid, session_name=session_name, conv_id=conv_id,
+                           pane_size=pane_size, start_full=start_full, state_dir=state_dir)
+            if not _pending and not sidebar.defer(SELF, paths["lock"], interop_sock, pid, info,
+                                                  options, paths["mute"]):
+                return {"ok": False, "error": "cannot queue sidebar", "log": paths["log"]}
+            return {"ok": True, "action": "deferred", "log": paths["log"]}
+        if info.get("action") != "split":
+            return {"ok": False, "error": "unexpected sidebar response", "log": paths["log"]}
+
+        sidebar.cancel(paths["lock"])
         ready_data = None
         deadline = time.time() + 6.0
         while time.time() < deadline:
             if os.path.isfile(ready_file):
                 try:
-                    ready_data = json.loads(open(ready_file, "r", encoding="utf-8").read())
+                    ready_data = json.loads(Path(ready_file).read_text(encoding="utf-8"))
                 except Exception:
                     ready_data = {}
                 try:
@@ -2044,17 +1694,12 @@ def record_and_ensure(
                 break
             time.sleep(0.08)
 
-        prev_hwnd = int(info.get("prev_hwnd") or 0)
-        hwnd = int(info.get("hwnd") or 0)
-        if not keep_focus and prev_hwnd and hwnd and prev_hwnd != hwnd:
-            _run_ps_helper(interop_sock, "restore", extra_env={"SHOWREPLY_PREV_HWND": str(prev_hwnd)})
-
         if ready_data is None:
             return {"ok": False, "error": "pane spawned but did not signal ready within 6s", "log": paths["log"]}
         return {
             "ok": True,
             "action": "opened_pane",
-            "hwnd": hwnd,
+            "hwnd": int(info.get("hwnd") or 0),
             "tab_index": info.get("tab_index"),
             "tab_title": info.get("tab_title"),
             "pane_pid": ready_data.get("pid"),
@@ -2066,7 +1711,9 @@ _SIDEBAR_SUPERVISOR_MARKERS = frozenset({"moc", "committee", "council"})
 
 
 def is_supervisor_sidebar_session(session_name):
-    """True only for MoC, Committee, or Council sessions (whole-word, case-insensitive)."""
+    """Return whether a title qualifies for the sidebar by default."""
+    if _MANAGEMENT_NAME.search(str(session_name or "")):
+        return False
     words = re.findall(r"[a-z]+", str(session_name or "").lower())
     return any(w in _SIDEBAR_SUPERVISOR_MARKERS for w in words)
 
@@ -2075,27 +1722,26 @@ def on_stop(brand, pid, session_name="", data=None, transcript_path="", rollout_
     """Hook entry called by seat_lock.py when a turn ends cleanly (`Stop`)."""
     if os.environ.get("AI_MGMT_SHOWREPLY_OFF") == "1":
         return None
+    data = data or {}
+    if is_management_session(session_name, pid, data.get("cwd") or data.get("workingDirectory") or data.get("workspaceRoot")):
+        return None
     if os.environ.get("AI_MGMT_SHOWREPLY_ALL") != "1" and not is_supervisor_sidebar_session(session_name):
         return None
-    eff_state_dir = os.path.expanduser(state_dir or os.environ.get("AI_MGMT_SHOWREPLY_DIR") or STATE_DIR)
-    _, wt_session = find_tab_interop(start_pid=pid or None)
-    key = _tab_key(wt_session, brand, pid, conv_id=conv_id)
-    paths = _tab_paths(key, state_dir=eff_state_dir)
-    allow_gate = not os.path.exists(paths["direct_only"])
-    data = data or {}
+    # The .direct-only marker keeps AGY's routine local replies terse.
+    # An actual decision addressed to the user still belongs in the pane.
     last_inp = str(data.get("lastUserInput") or "")
     if brand == "agy":
         tp = transcript_path or str(data.get("transcriptPath") or "")
         cid = conv_id or str(data.get("conversationId") or "")
-        turns = extract_agy_turns(tp, conv_id=cid, last_user_input=last_inp, limit=1, include_kind=True, allow_gate=allow_gate)
+        turns = extract_agy_turns(tp, conv_id=cid, last_user_input=last_inp, limit=1, include_kind=True)
     elif brand == "claude":
         tp = transcript_path or str(data.get("transcript_path") or "")
         sid = conv_id or str(data.get("session_id") or "")
-        turns = extract_claude_turns(tp, session_id=sid, last_user_input=last_inp, limit=1, include_kind=True, allow_gate=allow_gate)
+        turns = extract_claude_turns(tp, session_id=sid, last_user_input=last_inp, limit=1, include_kind=True)
     elif brand == "codex":
         rp = rollout_path or str(data.get("transcript_path") or "")
         tid = conv_id or str(data.get("session_id") or os.environ.get("CODEX_THREAD_ID") or "")
-        turns = extract_codex_turns(rp, thread_id=tid, last_user_input=last_inp, limit=1, include_kind=True, allow_gate=allow_gate)
+        turns = extract_codex_turns(rp, thread_id=tid, last_user_input=last_inp, limit=1, include_kind=True)
     else:
         return None
     if not turns:
@@ -2119,6 +1765,7 @@ def on_stop(brand, pid, session_name="", data=None, transcript_path="", rollout_
         session_name=session_name,
         conv_id=conv_id,
         open_only_if_new=True,
+        state_dir=state_dir,
     )
 
 
@@ -3131,8 +2778,15 @@ def _load_entries(log_path):
                     continue
                 try:
                     obj = json.loads(s)
-                    if isinstance(obj, dict):
-                        entries.append(obj)
+                    if not isinstance(obj, dict):
+                        continue
+                    # Hide misclassified legacy entries without rewriting logs.
+                    if obj.get("kind") == "direct" and _BRIDGE_TAG_RE.search(str(obj.get("question") or "")):
+                        question = extract_direct_user_text(obj["question"])
+                        if not question:
+                            continue
+                        obj["question"] = question
+                    entries.append(obj)
                 except ValueError:
                     continue
     except OSError:
@@ -3437,21 +3091,33 @@ def run_pane(
                     pass
 
 
+def _retry_open(job):
+    pid = job["pid"]
+    opts = job["options"]
+    if pid:
+        brand, _, title, conv, _ = _detect_caller_session(target_pid=pid)
+        if (is_management_session(title, pid) or (brand and opts["brand"] and brand != opts["brand"])
+                or (conv and opts["conv_id"] and conv != opts["conv_id"])):
+            return "cancelled"
+    return record_and_ensure([], _pending=job, **opts).get("action")
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(description="Direct-answer live Windows Terminal sidebar")
     p.add_argument("--target-pid", type=int, default=None, help="Target agent/session PID")
     p.add_argument("--sync-pid", type=int, default=None, help="Non-interactive live sync for target PID (opens only on new Q&A/gate)")
-    p.add_argument("--backfill", type=int, default=5, help="Number of recent direct Q&A turns to load when opening (default: 5)")
+    p.add_argument("--backfill", type=int, help="Number of recent direct answers and user gates to load when opening (default: 5)")
     p.add_argument("--size", default=DEFAULT_PANE_SIZE, help="Pane width fraction (default: 0.42)")
     p.add_argument("--full", action="store_true", help="Start in full-answer view instead of abstract view")
-    p.add_argument("--focus", action="store_true", help="Do not restore another window's focus after splitting")
+    p.add_argument("--focus", action="store_true", help="Deprecated and ignored. Sidebars always open quietly.")
     p.add_argument("--locate", action="store_true", help="Print caller/target Windows Terminal HWND & tab JSON and exit")
     p.add_argument("--pin", nargs=2, metavar=("TITLE", "MESSAGE"), help="Pin a highlighted question/decision note to the sidebar")
     p.add_argument("--mute", action="store_true", help="Mute auto-opening and close any live sidebar on the tab")
-    p.add_argument("--unmute", action="store_true", help="Unmute auto-opening and open/re-open the sidebar")
-    p.add_argument("--direct-only", action="store_true", help="Mute agent-message/gate replies on this tab while keeping direct user messages active")
-    p.add_argument("--allow-gates", action="store_true", help="Re-enable agent-message user-gate replies on this tab")
+    p.add_argument("--unmute", action="store_true", help="Resume auto-opening on the next direct answer or pending user decision")
+    p.add_argument("--direct-only", action="store_true", help="Keep AGY bridge acknowledgments terse. Direct answers and user decisions remain eligible")
+    p.add_argument("--allow-gates", action="store_true", help="Clear terse mode (legacy option). User decisions are eligible in both modes")
     p.add_argument("--close", action="store_true", help="Close any live sidebar on the tab without muting")
+    p.add_argument("--wait-for-tab", action="store_true", help=argparse.SUPPRESS)
     p.add_argument("--pane", action="store_true", help="Internal viewer mode")
     p.add_argument("--log", default="", help="Internal viewer log file")
     p.add_argument("--pid-file", default="", help="Internal viewer pid file")
@@ -3464,6 +3130,8 @@ def main(argv=None):
     p.add_argument("--parent-orig-bounds", default="", help="Internal macOS parent original bounds")
     args = p.parse_args(argv)
 
+    if args.wait_for_tab:
+        return _terminal.wait(_retry_open)
     if args.pane:
         run_pane(
             args.log,
@@ -3515,12 +3183,21 @@ def main(argv=None):
     paths = _tab_paths(key)
 
     if args.close or args.mute:
-        if args.mute:
-            os.makedirs(STATE_DIR, mode=0o700, exist_ok=True)
-            with open(paths["mute"], "w", encoding="utf-8") as fh:
-                fh.write(f"{int(time.time())}\n")
-        closed = _close_pane_pid(paths["pid"])
+        os.makedirs(STATE_DIR, mode=0o700, exist_ok=True)
+        with sidebar.locked(paths["lock"]):
+            sidebar.cancel(paths["lock"])
+            if args.mute:
+                with open(paths["mute"], "w", encoding="utf-8") as fh:
+                    fh.write(f"{int(time.time())}\n")
+            closed = _close_pane_pid(paths["pid"])
         print(json.dumps({"ok": True, "action": "muted" if args.mute else "closed", "closed_pane": closed, "key": key}))
+        return 0
+
+    # Stop before any mode changes, history reads or force_open. A standalone
+    # shell has no agent PID, so use its directory only for an untargeted call.
+    cwd = os.getcwd() if not sess_pid and args.target_pid is None else ""
+    if is_management_session(title, sess_pid, cwd):
+        print(json.dumps({"ok": True, "action": "excluded_ai_management", "key": key}))
         return 0
 
     conv_direct_only = (
@@ -3539,19 +3216,26 @@ def main(argv=None):
             print(json.dumps({"ok": True, "action": "allow_gates", "key": key}))
             return 0
 
-    if args.direct_only:
+    if args.direct_only or args.unmute:
         os.makedirs(STATE_DIR, mode=0o700, exist_ok=True)
-        for p_mk in (paths["direct_only"], conv_direct_only):
-            if p_mk:
-                with open(p_mk, "w", encoding="utf-8") as fh:
-                    fh.write(f"{int(time.time())}\n")
+        if args.direct_only:
+            for p_mk in (paths["direct_only"], conv_direct_only):
+                if p_mk:
+                    with open(p_mk, "w", encoding="utf-8") as fh:
+                        fh.write(f"{int(time.time())}\n")
         if os.path.exists(paths["mute"]):
             try:
                 os.unlink(paths["mute"])
             except OSError:
                 pass
 
-    allow_gate = not os.path.exists(paths["direct_only"])
+        if not args.pin and args.backfill is None:
+            action = "direct_only" if args.direct_only else "unmuted"
+            print(json.dumps({"ok": True, "action": action, "key": key}))
+            return 0
+
+    if args.backfill is None:
+        args.backfill = 5
     entries = []
     if args.pin:
         q_txt, a_txt = args.pin
@@ -3567,11 +3251,11 @@ def main(argv=None):
         })
     elif tp and os.path.isfile(tp) and args.backfill > 0:
         if brand == "agy":
-            turns = extract_agy_turns(tp, conv_id=conv_id, limit=args.backfill, backfill=True, include_kind=True, allow_gate=allow_gate)
+            turns = extract_agy_turns(tp, conv_id=conv_id, limit=args.backfill, backfill=True, include_kind=True)
         elif brand == "claude":
-            turns = extract_claude_turns(tp, session_id=conv_id, limit=args.backfill, backfill=True, include_kind=True, allow_gate=allow_gate)
+            turns = extract_claude_turns(tp, session_id=conv_id, limit=args.backfill, backfill=True, include_kind=True)
         elif brand == "codex":
-            turns = extract_codex_turns(tp, thread_id=conv_id, limit=args.backfill, backfill=True, include_kind=True, allow_gate=allow_gate)
+            turns = extract_codex_turns(tp, thread_id=conv_id, limit=args.backfill, backfill=True, include_kind=True)
         else:
             turns = []
         for tid_val, q, a, ts_val, kind_val in turns:
@@ -3594,7 +3278,6 @@ def main(argv=None):
         force_open=True,
         open_pane_now=True,
         pane_size=args.size,
-        keep_focus=args.focus,
         start_full=args.full,
     )
     print(json.dumps(res, ensure_ascii=False))
