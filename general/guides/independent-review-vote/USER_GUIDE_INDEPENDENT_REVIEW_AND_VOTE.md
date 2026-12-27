@@ -18,6 +18,13 @@ When you ask in plain everyday words for an independent review or multi-reviewer
 
 ---
 
+**What “apply the unanimous items” means.** The collector checks the named actions against the original
+ballot and each voter's actual return. For example, two votes to retire session A and one vote to retire
+either A or B give A only two explicit votes. Both sessions stay open under a unanimity-only instruction.
+If a session resumes, the collector can reassess the reason for retirement. A different retirement target
+stays a separate proposal. Other authorized actions can continue. The [exact assent check](../../templates/independent-review-vote/README.md#exact-assent)
+runs on the collector's side.
+
 ## 2. Which Tab to Type In (`Playbook 07` §3.1 — Zero Extra `Vote Council` Tab Needed)
 
 Always type your request in an **existing** project `MoC` tab from [`../../../workflow/playbooks/07-project-organizational-charts.md`](../../../workflow/playbooks/07-project-organizational-charts.md) (`E40`, `P37`):

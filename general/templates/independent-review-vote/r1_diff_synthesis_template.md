@@ -51,6 +51,16 @@ Copied verbatim via `/usr/bin/python3 -I -B ~/AI-management/general/rules/user-w
 
 ## 3. Contested Clauses / Candidate Reconciled Diff for `R1` (`<= 1` Round)
 
+- **Original R0 ballot path and SHA-256** — <path and original pin>. Retain its roster, counting method,
+  scope and exact action definitions. Record changed facts and the items they affect here.
+- **Proposals outside the decision** — <new targets, dependencies or changed conditions, or none>.
+  Keep them out of the vote and show them separately for the user.
+- For operational items each voter includes one unindented line for all disputed items. Use only
+  frozen IDs you still support exactly. Omit alternatives and conditional additions from `yes`.
+  Never carry an R0 assent into a disputed item in place of a missing R1 response.
+
+Vote-Assent: {"ballot":"<original R0 ballot SHA-256>","round":"R1","voter":"<your-slug>","yes":[]}
+
 *(Address urgent safety/leakage/blindness `HOLD`s first, then test lone minority counterexamples per `C-II.4`. Peer-vote-conditioned switches for unanimity are prohibited.)*
 
 ### Disputed Item `<K>` — `<Title>`
@@ -114,6 +124,11 @@ Copied verbatim via `/usr/bin/python3 -I -B ~/AI-management/general/rules/user-w
 
 ## 3. Adopted Reconciled Specification / Merged Repairs
 
+- **Per operational action** — <frozen ID, exact text, applicable round, receipt-backed count out of
+  all eligible voters, unresolved alternatives, prerequisites, live target and user authority>.
+  Run `general/rules/reviewer-vote-independence/check_unanimity.py` per Point 7 before claiming
+  unanimity and repeat it before acting. Use R0 for unchanged items and R1 for disputed items.
+  Keep proposals and failed checks separate. Agreement on a headcount identifies no individual target.
 - `<Exact adopted text, code diff, or verified step disposition with primary check citations>`
 
 ## Beyond the handover

@@ -25,3 +25,45 @@ Run `check_spec.py --strict` on every drafted `R0` ballot, `R1` reveal/diff ball
 ```bash
 /usr/bin/python3 -I -B ~/AI-management/general/tools/handover-lint/check_spec.py --strict <drafted-ballot-or-tally.md>
 ```
+
+<a id="exact-assent"></a>
+
+## 4. Checking exact assent for actions
+
+The collector prepares this for all brands when a vote could lead to an operational change. Ordinary
+review comments and direct user orders need no extra file. Keep using the existing ballot, original
+voter returns and stance-free receipts. See [Point 7](../../rules/reviewer-vote-independence/The_Reviewer_Vote_Independence_Rule.md#exact-assent).
+
+Insert one unindented JSON line in the frozen R0 ballot. The roster must match the full eligible list.
+IDs start with an ASCII letter or digit and may also contain dots, underscores and hyphens. Keep
+action text on one line. Here the two actions can be carried out independently.
+
+```text
+Vote-Scope: {"voters":["lee","sam"],"actions":{"A":"Retire session sut-17 after job 81 is handed off","B":"Keep session sut-29"}}
+```
+
+Publish the R0 ballot digest with the dispatch. Each voter writes one such line in their own return,
+in addition to their reasoning. Replace the example digest with the original ballot digest even in R1.
+Here Lee accepts B and leaves A undecided. Use an empty array for no exact matches.
+
+```text
+Vote-Assent: {"ballot":"<R0 ballot SHA-256>","round":"R1","voter":"lee","yes":["B"]}
+```
+
+Only **after verified reveal**, read the applicable returns. Compare markers against the prose, evidence,
+holds and verified sender for each receipt. Use the latest applicable version per voter. Pass the frozen
+ballot digest and the original receipt digests. Never regenerate pins from the files under test. For a
+carried item use R0. For a disputed item use R1 throughout. Omit missing or ineligible returns from the
+command and report why. The frozen denominator stays intact.
+
+```bash
+/usr/bin/python3 -I -B ~/AI-management/general/rules/reviewer-vote-independence/check_unanimity.py \
+  --ballot "$ballot_sha" "$ballot_path" --round R1 --action A \
+  --vote lee "$lee_sha" "$lee_path" --vote sam "$sam_sha" "$sam_path"
+```
+
+Run once per action before reporting unanimity and again before relying on it. Exit 0 means every
+eligible voter marked this exact ID. Exit 1 means incomplete support. Exit 2 means an invalid input,
+changed file or action outside scope. The checker reads local files and counts only. It cannot verify
+sender identity, interpret prose, detect a later instruction or authorize execution. Resolve conflicts
+against the originals and keep the affected action pending.

@@ -47,6 +47,15 @@ Read pinned repository files via `git -C <repo> show <commit_sha>:<relpath>` (ne
 
 ## 2. Neutral Questions / Options Under Review
 
+- **Scope from the user's words and referenced plan** — <permitted changes and exact targets> · <must stay unchanged> · <assumptions to recheck>.
+- **Counting method** — <eligible voter IDs above and weights fixed before dispatch>. Unanimity always requires every eligible voter's explicit assent.
+
+For operational decisions, replace the following line with one JSON record for the entire ballot.
+Use distinct permanent IDs for independently executable actions, one ID for any inseparable package.
+Keep alternative targets outside the user's scope separate. Omit the record for review alone.
+
+Vote-Scope: {"voters":["<voter-1-slug>","<voter-2-slug>","<voter-3-slug>"],"actions":{"A":"<verb, stable target ID, version and conditions>","B":"<other complete in-scope option>"}}
+
 *(Stated without historical tallies, voter-linked stances, prior-approval priming, or recommended outcomes, unless explicitly declared as a fixed candidate stress-test under `U3`.)*
 
 ### Item `1` — `<Neutral Question or Component Title>`
@@ -84,6 +93,12 @@ Read pinned repository files via `git -C <repo> show <commit_sha>:<relpath>` (ne
 
 ## 4. Mandatory Per-Item `R0` Return Schema — Primary Check & No Bare Vote (`E41`/`P38` Point 5, `C-II.2`)
 
+If the frozen ballot contains `Vote-Scope`, include exactly one unindented line in your sealed return.
+Replace the empty list with only the IDs you independently support as written. Keep it empty for no
+exact assent. An alternative, an added condition or a new target belongs in the reasoning.
+
+Vote-Assent: {"ballot":"<frozen R0 ballot SHA-256>","round":"R0","voter":"<your-slug>","yes":[]}
+
 Include `Ballot-Nonce: <64-hex>`, `Voter: <voter-slug>`, `Round: <ROUND_ID>`, `Exposure-Status: blind` at the top of your `R0` file, followed by one 4-field falsifiable card per item (`Item 1..K`):
 
 - **`Stance & Chosen Option`:** `<Option A | Option B | APPROVE | AMEND | DISAGREE | HOLD | ABSTAIN>`
@@ -98,6 +113,10 @@ Include `Ballot-Nonce: <64-hex>`, `Voter: <voter-slug>`, `Round: <ROUND_ID>`, `E
 ---
 
 ## 5. Simultaneous Verified Reveal, `<= 1` Diff-Only `R1` Cap & `2`-Option User Fork
+
+Apply Point 7 of the Reviewer Vote Independence Rule even at R0-only closure. After reveal, check
+each claim of operational unanimity with `general/rules/reviewer-vote-independence/check_unanimity.py`.
+Keep changed targets, guards or weights outside the tally for a separate user decision.
 
 1. After all required receipts arrive (or authorized closing time), the collector verifies `sha256sum` digests without displaying ballot bodies and sends `[R0 REVEAL]` containing all verified paths and `SHA-256` digests simultaneously (`R0_SHA256SUMS`). Voters re-verify hashes before reading peer ballots.
 2. If all items converge without contested defects, close directly after `R0`. Otherwise run **at most `1` diff-only `R1` synthesis round** restricted to disputed items and their direct dependencies (uncontested `R0` items carry forward unchanged).

@@ -290,6 +290,12 @@ keystroke (§1).
     shared `PLAN.md` (E20), any `<project>/viz/` sidecar separate (`README.md` section 6), E31 tier locks, and all six
     user gates intact.
 41. **E41 · Independent review and sealed multi-reviewer votes (A40, B45).** Seal independent votes or positions from two or more peer reviewers, including frozen-draft assessments (excluding sequential single-auditor P5 intake); label explicitly requested open deliberation `collaborative` (E24). Freeze neutral inputs, roster, quorum, and closure. Atomically rename private nonced `.partial` files into `R0` ballots (never edit sealed ballots) and send only stance-free `[NOTICE] [R0 SEALED <voter> sha256=<64-hex> path=<file>]` receipts (omit `[NOTICE]` for assigned `audit` replies); a voting collector sends its own receipt before verifying any peer digest. Until digest-verified `[R0 REVEAL]`, isolate current peer returns, voter and clerk screens, and bridge logs. Keep immutable `(item, voter, version)` `R0` records with `check` labels. Every independent review return, a single audit's included, supports its verdict; every objection, `HOLD`, or rejected option supplies exact replacement wording/repair or the primary blocker and falsifiable reopening test (incomplete objections/HOLDs still stand). Escalate urgent risks at once. Votes clear no `HOLD` and grant zero User Gates.
+    Freeze each proposed action, exact target, conditions and electorate before voting. A changed fact can
+    reopen that item. Substituting a target or changing weights requires a separate user decision. Never
+    split a package or count "either" as a vote for one target. For operational ballots, record exact assents
+    per Point 7. After reveal, run `general/rules/reviewer-vote-independence/check_unanimity.py` before
+    claiming or acting on unanimity. Verify the user's scope, original returns, live target and prerequisites.
+    "Apply unanimous" covers only matching actions. Leave disputed items pending and continue authorized work.
 ```
 <!-- END GENERATED -->
 

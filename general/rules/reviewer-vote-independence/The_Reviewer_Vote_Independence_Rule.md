@@ -36,6 +36,46 @@ whether `MoC`, `Manager`, `Committee`, `Audit`, or reviewer. It adds to every ot
 5. **Primary Checks, No Bare Vote & Immutable Per-Item `R0` Record:** Every `R0` material factual, numerical, code, or eligibility judgment cites its primary input, fresh check, result, and covered claims (`E1`, `E8`, `P5`; unverified claims abstain or `HOLD`). Frozen pre-ballot scripts under assessment may be inspected in `R0`, whereas peer concurrent scripts stay closed until reveal. Every tally or synthesized document preserves the original `R0` files untouched and appends an immutable **Round-0 Ballot & Dissent Table** keyed by `(item, voter, version)` with columns `item`, `voter`, `version`, `R0 stance`, `R0 sha256`, `check`, `final stance`, and `reason for change / dissent / HOLD` (`E5`/`P15`), distinguishing panel disposition from personal votes (silence, abstention, or a redraft grants zero assent). Each voter declares `check` per item as **`own`** (sole separate confirmation), **`peer-method`** (rerun or re-implementation of shared/peer analysis logic), **`text-diff`** (used in the permitted `R1` solely when factual basis, risk, and operative meaning are unchanged, naming the diff/read check), or **`none`**. Peer-vote-conditioned switches for unanimity are prohibited (evidence-contingent reversal criteria are valid; unrefuted concessions are logged `conceded, not refuted`, and any weakened `R0` guard records its primary evidence, replacement guard, or user ruling). **No bare vote or review return (multi-reviewer votes and single `audit` returns):** Every affirmative verdict (`YES`/`PASS`/`APPROVE`) names its `check` label, primary evidence, and supporting reason; for every rejected alternative (even within an affirmative choice) and every `NO`, `DISAGREE`, `AMEND`, `HOLD`, or abstention, identify the defect and supply **(a) exact drop-in replacement wording or concrete technical repair**, with the test showing the objection resolved, or — when no safe repair can be written — **(b) the exact primary blocker and the falsifiable evidence, prerequisite fix, or permissible user ruling needed to reopen** (every `HOLD` notes that the user's direct instruction lifts it: `P18`). Flag a return incomplete in the tally (or in the issuing manager's verdict record for a single audit) if an affirmative verdict lacks `check`/evidence/reason or if an objection, rejected branch, or abstention lacks both `(a)` and `(b)`: preserve the original, grant zero assent, keep every objection and `HOLD` in immediate force until the **User** resolves it, and supply missing information in a new linked version within the permitted `R1` (or single-audit supplement), escalating to the **User** without adding a round if unavailable.
 6. **User Gates, Sealed Inputs & `HOLD` Non-Waiver:** Authorized *non-gated* work under an agreed plan proceeds without a second request (`E2`/`A10a`). Neither a `2/3` nor a `3/3` reviewer vote clears a safety, blindness, data-leakage, or rule-eligibility `HOLD` (any open `HOLD` pauses the affected action at once and goes immediately to the **User**, whose direct instruction governs per `E24`/`P18`), grants any of the `6` User Gates ([`Playbook 07`](../../../workflow/playbooks/07-project-organizational-charts.md) §3 Principle 4, governed by existing `User Gates`, `E24`, and `E28`/`P23`), or authorizes reading or hashing **sealed holdout, `E6`-protected, or gate-locked artifacts** during checker/verifier dry-runs (`E23`/`P10`: dry-runs use synthetic or unsealed fixtures only until the prerequisite gate passes or the **User** explicitly authorizes access).
 
+<a id="exact-assent"></a>
+
+### 7. Exact assent and authority to act (2026-12-27, all brands)
+
+**Freeze the question.** Compare the user's words with the plan they referred to. Before dispatch, record
+what may change, what must stay, the eligible voters, weights, quorum and threshold. For actions that
+could be carried out from a vote, freeze each independently executable option with its verb, stable target
+identity, version and conditions. Give an inseparable package one ID. A session title or PID alone can
+change or be reused. Bind a session to its conversation ID and verify the current process before acting.
+
+**Keep amendments separate.** New evidence can reverse a recommendation or invalidate a premise. Reopen
+only the affected clauses within the existing round limit. Leave a substitute target, expanded action,
+changed condition or new counting method as a separate proposal for the user. Never import it into the
+original decision or recalculate votes by brand after reveal. E21 supplies no voting weights. A user who
+directly changes the scope governs that change. Preserve the previous record and do not transfer assents.
+
+**Count exact assents.** For an operational ballot use the [ballot and return format](../../templates/independent-review-vote/README.md#exact-assent).
+Each voter marks the frozen IDs they support as written. A choice of either session, agreement on a headcount,
+an added condition, or agreement only as part of a package gives zero assent to the individual action.
+Never infer a new common action from portions of different votes. Keep abstentions, missing, incomplete,
+contradictory and compromised returns out of the numerator and keep the original denominator. A majority or
+quorum can satisfy its own threshold without establishing unanimity.
+
+**Verify twice.** After reveal, before reporting operational unanimity and again immediately before acting
+on it, compare the original request and current user instructions with the frozen ballot, latest applicable
+verified returns and their evidence. Run [check_unanimity.py](check_unanimity.py) for each action using
+the original ballot pin and the voters' receipt pins. Report the exact action, count, dissent and remaining
+conditions. Never fill in a voter's assent yourself. For legacy ballots without structured records, quote
+each original vote with its source and count only explicit matches. If a premise has failed, the evidence
+conflicts or a required check fails, correct any earlier claim and leave that action pending.
+
+**Execute only within the user's instruction.** A direction to apply unanimous items covers only matching,
+separable actions that satisfy all the checks above. Recheck the live target, prerequisites, outstanding
+holds and user gates. Continue unrelated authorized work. A direct order for a specific action stands on
+its own under E24/P18. No vote or repeat approval is required by this rule for that order.
+
+For example, resuming one proposed retiree can remove the reason for retiring it. It does not put a
+previously retained session up for retirement. If two voters name one session and the third allows
+either session, report **2/3 explicit votes for that session**. Preserve both under a unanimity-only order.
+
 ---
 
 ## 2. Where It Is in Force & Related Playbooks
@@ -57,4 +97,5 @@ whether `MoC`, `Manager`, `Committee`, `Audit`, or reviewer. It adds to every ot
 ```bash
 /usr/bin/python3 -I -B ~/AI-management/general/tools/handover-lint/check_spec.py --rules ~/AI-management
 /usr/bin/python3 -I -B ~/AI-management/general/tools/handover-lint/check_spec.py --strict ~/AI-management/general/rules/reviewer-vote-independence/The_Reviewer_Vote_Independence_Rule.md
+/usr/bin/python3 -I -B ~/AI-management/general/rules/reviewer-vote-independence/test_check_unanimity.py
 ```
