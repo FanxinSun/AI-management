@@ -17,6 +17,7 @@ In accordance with `E11` (no bulk data in git) and `E29` / `P24` (WSL bulk datas
 | `CS-004` | Cross-brand response and process speed | 1,106 transcripts and 173,403 valid timed steps across 4 brands | Speed benchmark | `/mnt/d/workflow-case-studies/cross-brand-speed-benchmark/report-2026-12-15-cross-brand-model-effort-speed-benchmark.md` | Playbook 06 §7 and S6 |
 | `CS-005` | Zindi Vessel Noise fleet efficiency, queueing fan-out & organizational topologies | 36 sessions (`54,931` steps across `30` active files), `1,491` inbound worker messages, `154` Committee sends (`92` planner relays), `23` pivots (`CS-005 pivot 1..23`) | Fleet efficiency audit & `3/3` Workflow MoC `Revision 2.1` org-chart vote | `/mnt/d/workflow-case-studies/vessel-fleet-efficiency-audit/report-2026-12-15-vessel-fleet-efficiency-and-team-composition.md` | Category I `A39`/`B44`/`E40`/`P37` (mandatory project-start org-chart gate + on-demand roster adjustment) + Playbook 07 + Playbook 06 §8 + S7 |
 | `CS-006` | Three-Reviewer Vote Independence, Sealed Commit-Reveal & No-Bare-Vote Protocol | `29` historical multi-reviewer episodes (`251` reviewer-point rows: `191` Corpus A + `60` Corpus B) + `2` live sealed `CS-006` commit-reveal rounds (`v1-R0/R1` `48` cells, `v2-R0/R1` `12` cells) | Vote-independence audit & `2` live sealed `3/3` Workflow MoC commit-reveal rounds | `/mnt/d/workflow-case-studies/three-reviewer-vote-independence-audit/report-2026-12-16-three-reviewer-vote-independence-audit.md` | Category I `A40`/`B45`/`E41`/`P38` (`The_Reviewer_Vote_Independence_Rule.md`) + Playbook 06 §9 + Playbook 07 §3.1 + S8 (plus separate `E28`/`P23`/`E39`/`P36`/`AGY_BROWSER.md` explicit automatic-upload clause) |
+| `CS-007` | Two-lead Medium-fleet governance, wave handoffs & sealed blind verdict review | 9 agy conversations and 8 Codex threads across a four-brand inventory | One sealed `2/2` review with 8 blind item cards | `/mnt/d/workflow-case-studies/ai-safety-medium-fleet-verdict-review-20261226/2026-12-26-collected-r0-r1-tally.md` | Category II playbooks 03, 05, 06, 07 and S9 |
 
 ## CS-003 · Zindi Vessel Noise fleet audit
 
@@ -63,6 +64,18 @@ CS-006 audits pre-stance peer exposure, primary-check rates, and convergence mec
 - **Constructive no-bare-vote convergence & timing distributions:** Requiring `(a)` exact drop-in replacement wording/repair or `(b)` primary blocker + falsifiable reopening test on every rejected option or `NO`/`AMEND`/`HOLD` enabled `3/3` blind convergence in `1` diff-only `R1` round while preserving `2–1` policy trade-offs as explicit user forks. Single-voter Corpus A stance records `< 1,500 B` (`N = 24`) had `p50 = 47.6 s`, Type-7 `p90 = 167.8 s` vs `208.3 s` / `550.9 s` at `>= 1,500 B` (`N = 51`); across both corpora, the `16` primary-checked records `< 1,536 B` had `p50 = 64.7 s`, Type-7 `p90 = 424.9 s` (observational, non-causal).
 
 Audit report `/mnt/d/workflow-case-studies/three-reviewer-vote-independence-audit/report-2026-12-16-three-reviewer-vote-independence-audit.md`. Sealed tallies `/mnt/d/workflow-case-studies/three-reviewer-vote-independence-audit/votes-cs006/2026-12-16-collected-r0-r1-tally-and-final-proposal.md` (`R1_SHA256SUMS` `9/9 OK`) and `/mnt/d/workflow-case-studies/three-reviewer-vote-independence-audit/votes-cs006-v2/2026-12-16-v2-collected-tally-and-final-reconciled-package.md` (`V2_R1_SHA256SUMS` `9/9 OK`). Tables and checksums `/mnt/d/workflow-case-studies/three-reviewer-vote-independence-audit/data/SHA256SUMS` (`4/4 OK`).
+
+---
+
+## CS-007 · Two-lead Medium-fleet governance, wave handoffs & sealed blind verdict review
+
+The four-brand inventory recorded 9 agy conversations and 8 Codex threads. The Codex inventory included one visible lead tab and four `app-server` research threads. The inventory does not measure concurrent jobs. Claude Code had 0 project transcripts. A separate Gemini CLI workspace check found 0 matching histories.
+
+- **Traffic and attribution.** One lead received 28 `[NO-REPLY]` updates and 5 `[COLLABORATIVE]` notices in one afternoon. Separately, 28 advisory `codex_queue` warnings covered 18 orders without a defined Codex tier ceiling and 10 notices with an unverified `:0` sender.
+- **Automation and records.** Of 1,853 non-terminal reads targeting the exact process ID, 1,852 matched service starts for the 30-second `codex-auto-resume.timer` within five seconds. The remaining read was unmatched. The role ledgers had stopped updating while 138 external audit files remained unindexed.
+- **Blind review.** One live sealed `2/2` Workflow MoC review covered four items per voter and one diff-only `R1`. All 8/8 `R0` item cards were blind with 0 reported pre-reveal exposures. Reviewers falsified three initial claims and caught three omissions. Two concerned live defects (unrecognized manager role and potential auditor self-review). The third corrected the timing of a replay completed after upload.
+
+Local evidence outside Git includes the [sealed tally](/mnt/d/workflow-case-studies/ai-safety-medium-fleet-verdict-review-20261226/2026-12-26-collected-r0-r1-tally.md) and [checksum manifest](/mnt/d/workflow-case-studies/ai-safety-medium-fleet-verdict-review-20261226/SHA256SUMS).
 
 ## Adding Future Case Studies (`e1`–`e11`, HPC/Cloud Campaigns)
 

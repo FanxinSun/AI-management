@@ -12,6 +12,7 @@
 - When the user asks a direct question (`yes/no`, `how many`, `which file:line`, `is A larger than B`, `what formula is used`, `what does acronym X stand for`), **sentence 1 states the literal answer/verdict and key number** in the user's own terms.
 - Supporting `file:line` links, command receipts, and concise derivation follow in sentence 2+.
 - Never make the user read three paragraphs of methodology to excavate a single number, and never pad an answer with defensive narratives about earlier agent-caused bugs — state the root cause in one plain sentence and show the verified fix.
+- **Dedicated direct-answer turns in multi-agent supervisors (CS-007).** Answer the user first in a separate visible turn. Never fold a delayed answer into a reply processing multiple `[from ...]` worker reports. Sidebar extractors can keep a mixed message together or suppress the entire routine bridge turn.
 
 ## 2. Explicit Self-Correction Diffs (`E38`, `P35`, `¬D3`)
 
