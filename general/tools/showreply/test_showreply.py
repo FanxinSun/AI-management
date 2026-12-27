@@ -1040,6 +1040,127 @@ class ShowReplyTests(unittest.TestCase):
                 self.assertEqual(json.loads(lines[0])["kind"], "direct")
                 self.assertEqual(json.loads(lines[0])["question"], "codex is idle?")
 
+    def test_macos_terminal_app_support(self):
+        # 1. Default 22pt macOS font & non-overlapping geometry docking
+        self.assertEqual(sr.MAC_FONT_SIZE, 22)
+        p_right, s_right = sr._macos_compute_dock_layout([0, 40, 900, 800], [0, 0, 1504, 846], "0.42")
+        self.assertEqual((p_right, s_right), ([0, 40, 900, 800], [904, 40, 1284, 800]))
+        p_left, s_left = sr._macos_compute_dock_layout([600, 40, 1500, 800], [0, 0, 1504, 846], "0.42")
+        self.assertEqual((p_left, s_left), ([600, 40, 1500, 800], [216, 40, 596, 800]))
+        p_split, s_split = sr._macos_compute_dock_layout([0, 25, 1494, 787], [0, 0, 1504, 846], "0.42")
+        self.assertLess(p_split[2], s_split[0])  # zero overlap when parent spans screen
+        self.assertLessEqual(s_split[2], 1504)
+
+        # 2. Clipboard uses pbcopy on macOS
+        called = []
+
+        def fake_run(cmd, **kw):
+            called.append((cmd, kw.get("input")))
+            return mock.Mock(returncode=0, stdout="", stderr="")
+
+        with mock.patch.object(sr, "IS_MACOS", True), \
+             mock.patch.object(sr, "PBCOPY", "/usr/bin/pbcopy"), \
+             mock.patch.object(sr.subprocess, "run", side_effect=fake_run):
+            self.assertTrue(sr._copy_clipboard("hello"))
+        self.assertEqual(called, [(["/usr/bin/pbcopy"], "hello")])
+
+        # 3. record_and_ensure opens hidden when parent is inactive, visible+docked when parent is active,
+        #    and _close_pane_pid restores parent bounds and closes the companion window.
+        with tempfile.TemporaryDirectory() as td:
+            restored = []
+            closed = []
+            dock_calls = []
+            open_calls = []
+
+            def fake_open(title, cmd_line, bounds, font_size=22, hidden=False):
+                import re as _re
+                open_calls.append({"title": title, "cmd_line": cmd_line, "bounds": bounds, "font_size": font_size, "hidden": hidden})
+                m = _re.search(r"--ready-file\s+'([^']+)'|--ready-file\s+(\S+)", cmd_line)
+                rpath = m.group(1) or m.group(2)
+                with open(rpath, "w", encoding="utf-8") as fh:
+                    json.dump({"pid": 4242, "cols": 52, "rows": 30, "count": 1}, fh)
+                return {"ok": True, "window_id": 7777, "error": ""}
+
+            entry = {
+                "id": "agy:c9:step:1",
+                "ts": "2026-12-25T16:15:00+08:00",
+                "brand": "agy",
+                "session": "Santa MoC-T",
+                "kind": "direct",
+                "question": "q?",
+                "answer": "a.",
+            }
+            # 3a. Background parent tab (front_win_id != window_id) -> opens hidden without resizing parent
+            with mock.patch.object(sr, "IS_MACOS", True), \
+                 mock.patch.object(sr, "find_tab_interop", return_value=("", "")), \
+                 mock.patch.object(sr, "is_live_pane", return_value=False), \
+                 mock.patch.object(sr, "_macos_tty_of_pid", return_value="/dev/ttys011"), \
+                 mock.patch.object(sr, "_macos_find_tab", return_value={
+                     "ok": True, "action": "locate", "backend": "terminal.app",
+                     "window_id": 123, "tab_index": 0, "bounds": [0, 25, 1494, 787],
+                     "desktop_bounds": [0, 0, 1504, 846], "front_win_id": 4289,
+                     "front_app": "Terminal", "tab_title": "Santa MoC-T", "tty": "/dev/ttys011",
+                 }), \
+                 mock.patch.object(sr, "_macos_apply_dock_state", side_effect=lambda *a, **k: dock_calls.append((a, k))), \
+                 mock.patch.object(sr, "_macos_open_companion_window", side_effect=fake_open), \
+                 mock.patch.object(sr, "_macos_restore_focus", side_effect=lambda w, a: restored.append((w, a))):
+                res = sr.record_and_ensure(
+                    [entry], brand="agy", pid=41748, session_name="Santa MoC-T",
+                    open_pane_now=True, open_only_if_new=True, state_dir=td,
+                )
+            self.assertTrue(res["ok"])
+            self.assertEqual(res["backend"], "terminal.app")
+            self.assertEqual(res["window_id"], 7777)
+            self.assertFalse(res["visible"])
+            self.assertEqual(dock_calls, [])
+            self.assertTrue(open_calls[0]["hidden"])
+            self.assertEqual(open_calls[0]["font_size"], 22)
+            self.assertIn("--parent-win-id 123", open_calls[0]["cmd_line"])
+            self.assertIn("--parent-tty /dev/ttys011", open_calls[0]["cmd_line"])
+            self.assertIn("--title 'Direct Answers: Santa MoC-T'", open_calls[0]["cmd_line"])
+            self.assertEqual(restored, [(4289, "Terminal")])
+
+            # 3b. Active parent tab (front_win_id == window_id) -> docks parent and opens visible
+            open_calls.clear()
+            dock_calls.clear()
+            entry2 = dict(entry, id="agy:c9:step:2")
+            with mock.patch.object(sr, "IS_MACOS", True), \
+                 mock.patch.object(sr, "find_tab_interop", return_value=("", "")), \
+                 mock.patch.object(sr, "is_live_pane", return_value=False), \
+                 mock.patch.object(sr, "_macos_tty_of_pid", return_value="/dev/ttys011"), \
+                 mock.patch.object(sr, "_macos_find_tab", return_value={
+                     "ok": True, "action": "locate", "backend": "terminal.app",
+                     "window_id": 123, "tab_index": 0, "bounds": [0, 25, 1494, 787],
+                     "desktop_bounds": [0, 0, 1504, 846], "front_win_id": 123,
+                     "front_app": "Terminal", "tab_title": "Santa MoC-T", "tty": "/dev/ttys011",
+                 }), \
+                 mock.patch.object(sr, "_macos_apply_dock_state", side_effect=lambda *a, **k: dock_calls.append((a, k))), \
+                 mock.patch.object(sr, "_macos_open_companion_window", side_effect=fake_open), \
+                 mock.patch.object(sr, "_macos_restore_focus"):
+                res2 = sr.record_and_ensure(
+                    [entry2], brand="agy", pid=41748, session_name="Santa MoC-T",
+                    open_pane_now=True, open_only_if_new=True, state_dir=td,
+                )
+            self.assertTrue(res2["visible"])
+            self.assertFalse(open_calls[0]["hidden"])
+            self.assertEqual(dock_calls[0][0][0], "dock")
+
+            win_file = os.path.join(td, "agy_41748.pane.pid.win")
+            with open(win_file, "r", encoding="utf-8") as wfh:
+                meta = json.load(wfh)
+            self.assertEqual(meta["win_id"], 7777)
+            self.assertTrue(meta["docked"])
+
+            dock_calls.clear()
+            with mock.patch.object(sr, "IS_MACOS", True), \
+                 mock.patch.object(sr, "is_live_pane", return_value=False), \
+                 mock.patch.object(sr, "_macos_apply_dock_state", side_effect=lambda *a, **k: dock_calls.append((a, k))), \
+                 mock.patch.object(sr, "_macos_close_window", side_effect=lambda w: closed.append(w) or True):
+                self.assertTrue(sr._close_pane_pid(os.path.join(td, "agy_41748.pane.pid")))
+            self.assertEqual(closed, [7777])
+            self.assertEqual(dock_calls[0][0][0], "restore_parent")
+            self.assertFalse(os.path.exists(win_file))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

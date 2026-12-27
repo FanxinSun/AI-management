@@ -22,6 +22,7 @@ import json
 import os
 import re
 import select
+import shlex
 import shutil
 import signal
 import sqlite3
@@ -47,6 +48,12 @@ WSL_DISTRO = os.environ.get("WSL_DISTRO_NAME", "Ubuntu")
 WT = shutil.which("wt.exe") or "/mnt/c/Users/ROG/AppData/Local/Microsoft/WindowsApps/wt.exe"
 POWERSHELL = shutil.which("powershell.exe") or "/mnt/c/WINDOWS/System32/WindowsPowerShell/v1.0/powershell.exe"
 CLIP_EXE = shutil.which("clip.exe") or "/mnt/c/Windows/System32/clip.exe"
+IS_MACOS = sys.platform == "darwin"
+OSASCRIPT = shutil.which("osascript") or "/usr/bin/osascript"
+PBCOPY = shutil.which("pbcopy") or "/usr/bin/pbcopy"
+MAC_FONT_SIZE = int(os.environ.get("SHOWREPLY_MAC_FONT_SIZE", "22"))
+MAC_SIDEBAR_MIN_W = 380
+MAC_SIDEBAR_MAX_W = 660
 SELF = os.path.realpath(__file__)
 
 TAIL_WINDOW = 512 * 1024
@@ -995,13 +1002,567 @@ def extract_codex_turns(rollout_path, thread_id="", last_user_input="", limit=1,
 # --- Tab / WSL interop resolution (matches showfig fail-closed pattern) ---
 
 def _proc_stat(pid):
-    with open(f"/proc/{pid}/stat", "r", encoding="utf-8", errors="replace") as f:
-        s = f.read()
-    lp = s.find("(")
-    rp = s.rfind(")")
-    comm = s[lp + 1:rp]
-    fields = s[rp + 2:].split()
-    return comm, int(fields[1]), int(fields[4])
+    try:
+        with open(f"/proc/{pid}/stat", "r", encoding="utf-8", errors="replace") as f:
+            s = f.read()
+        lp = s.find("(")
+        rp = s.rfind(")")
+        comm = s[lp + 1:rp]
+        fields = s[rp + 2:].split()
+        return comm, int(fields[1]), int(fields[4])
+    except OSError:
+        if not IS_MACOS:
+            raise
+    res = subprocess.run(
+        ["ps", "-o", "ppid=,tty=,comm=", "-p", str(pid)],
+        capture_output=True,
+        text=True,
+        stdin=subprocess.DEVNULL,
+        timeout=3,
+        check=False,
+    )
+    line = (res.stdout or "").strip()
+    if res.returncode != 0 or not line:
+        raise OSError(f"pid {pid} not found")
+    parts = line.split(None, 2)
+    if len(parts) < 3:
+        raise OSError(f"unexpected ps output for pid {pid}: {line!r}")
+    ppid = int(parts[0])
+    tty_name = parts[1].strip()
+    comm = os.path.basename(parts[2].strip())
+    tty_nr = 0 if tty_name in ("", "?", "??") else 1
+    return comm, ppid, tty_nr
+
+
+def _pid_cmdline(pid):
+    try:
+        return open(f"/proc/{pid}/cmdline", "rb").read().decode("utf-8", errors="replace")
+    except OSError:
+        if not IS_MACOS:
+            return ""
+    res = subprocess.run(
+        ["ps", "-o", "args=", "-p", str(pid)],
+        capture_output=True,
+        text=True,
+        stdin=subprocess.DEVNULL,
+        timeout=3,
+        check=False,
+    )
+    return (res.stdout or "").strip() if res.returncode == 0 else ""
+
+
+def _pid_alive(pid):
+    try:
+        os.kill(int(pid), 0)
+        return True
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+
+
+def _macos_tty_of_pid(start_pid=None):
+    """Walk up from start_pid (or caller) to find the controlling /dev/tty* on macOS."""
+    cur = start_pid if start_pid is not None else os.getpid()
+    for _ in range(16):
+        res = subprocess.run(
+            ["ps", "-o", "ppid=,tty=", "-p", str(cur)],
+            capture_output=True,
+            text=True,
+            stdin=subprocess.DEVNULL,
+            timeout=3,
+            check=False,
+        )
+        line = (res.stdout or "").strip()
+        if res.returncode != 0 or not line:
+            break
+        parts = line.split()
+        if len(parts) >= 2:
+            tty_name = parts[1].strip()
+            if tty_name not in ("", "?", "??"):
+                return tty_name if tty_name.startswith("/dev/") else f"/dev/{tty_name}"
+        try:
+            ppid = int(parts[0])
+        except ValueError:
+            break
+        if ppid <= 1:
+            break
+        cur = ppid
+    return ""
+
+
+def _macos_compute_dock_layout(target_bounds, desktop_bounds, pane_size=DEFAULT_PANE_SIZE):
+    """Compute non-overlapping (docked_parent_bounds, sidebar_bounds) for Terminal.app."""
+    tx1, ty1, tx2, ty2 = (int(v) for v in target_bounds)
+    dx1, dy1, dx2, dy2 = (int(v) for v in desktop_bounds)
+    try:
+        frac = float(pane_size)
+    except (TypeError, ValueError):
+        frac = 0.42
+    frac = max(0.25, min(0.75, frac))
+    width = max(MAC_SIDEBAR_MIN_W, min(MAC_SIDEBAR_MAX_W, int(max(300, tx2 - tx1) * frac)))
+    top = max(dy1 + 25, ty1)
+    bot = min(dy2, max(top + 260, ty2))
+    gap = 4
+    if tx2 + gap + width <= dx2:
+        return [tx1, top, tx2, bot], [tx2 + gap, top, tx2 + gap + width, bot]
+    if tx1 - gap - width >= dx1:
+        return [tx1, top, tx2, bot], [tx1 - gap - width, top, tx1 - gap, bot]
+    parent_right = max(tx1 + 420, min(tx2, dx2) - gap - width)
+    side_left = parent_right + gap
+    side_right = min(dx2, max(side_left + MAC_SIDEBAR_MIN_W, max(tx2, side_left + width)))
+    return [tx1, top, parent_right, bot], [side_left, top, side_right, bot]
+
+
+def _macos_compute_bounds(target_bounds, desktop_bounds, pane_size=DEFAULT_PANE_SIZE):
+    """Compute side-by-side companion window bounds [x1, y1, x2, y2] beside target window."""
+    return _macos_compute_dock_layout(target_bounds, desktop_bounds, pane_size=pane_size)[1]
+
+
+_MAC_FIND_TAB_OSA = r'''
+on run argv
+  set tgt to item 1 of argv
+  set frontApp to ""
+  try
+    tell application "System Events"
+      set frontApp to name of first application process whose frontmost is true
+    end tell
+  end try
+  set deskBounds to {0, 0, 1440, 900}
+  try
+    tell application "Finder"
+      set deskBounds to bounds of window of desktop
+    end tell
+  end try
+  set frontWid to 0
+  try
+    tell application "Terminal"
+      if (count of windows) > 0 then set frontWid to id of front window
+    end tell
+  end try
+  tell application "Terminal"
+    repeat with w in windows
+      set tc to count of tabs of w
+      repeat with ti from 1 to tc
+        set t to tab ti of w
+        if tty of t is tgt then
+          set wb to bounds of w
+          set wid to id of w
+          set tname to ""
+          try
+            set tname to name of w
+          end try
+          return (wid as text) & "\t" & (ti as text) & "\t" & ((item 1 of wb) as text) & "," & ((item 2 of wb) as text) & "," & ((item 3 of wb) as text) & "," & ((item 4 of wb) as text) & "\t" & ((item 1 of deskBounds) as text) & "," & ((item 2 of deskBounds) as text) & "," & ((item 3 of deskBounds) as text) & "," & ((item 4 of deskBounds) as text) & "\t" & (frontWid as text) & "\t" & frontApp & "\t" & tname
+        end if
+      end repeat
+    end repeat
+  end tell
+  return "__TTY_NOT_FOUND__"
+end run
+'''
+
+_MAC_OPEN_COMPANION_OSA = r'''
+on run argv
+  set cmdLine to item 1 of argv
+  set titleStr to item 2 of argv
+  set x1 to (item 3 of argv) as integer
+  set y1 to (item 4 of argv) as integer
+  set x2 to (item 5 of argv) as integer
+  set y2 to (item 6 of argv) as integer
+  set fsz to (item 7 of argv) as integer
+  set hideInit to ((item 8 of argv) is "1")
+  tell application "Terminal"
+    set newTab to do script cmdLine
+    set newTty to tty of newTab
+    set newWid to 0
+    repeat with w in windows
+      repeat with t in tabs of w
+        if tty of t is newTty then
+          set newWid to id of w
+          try
+            set custom title of t to titleStr
+            set title displays custom title of t to true
+            set title displays device name of t to false
+            set title displays shell path of t to false
+            set title displays window size of t to false
+            set title displays file name of t to false
+            set title displays settings name of t to false
+          end try
+          try
+            set background color of t to {0, 0, 0}
+            set normal text color of t to {65535, 65535, 65535}
+          end try
+          try
+            set font size of t to fsz
+          end try
+          try
+            set bounds of w to {x1, y1, x2, y2}
+          end try
+          if hideInit then
+            try
+              set visible of w to false
+            end try
+          end if
+          exit repeat
+        end if
+      end repeat
+      if newWid > 0 then exit repeat
+    end repeat
+    return newWid as text
+  end tell
+end run
+'''
+
+_MAC_SYNC_BOUND_OSA = r'''
+on run argv
+  set parentWid to (item 1 of argv) as integer
+  set parentTty to item 2 of argv
+  set selfWid to (item 3 of argv) as integer
+  set deskBounds to {0, 0, 1440, 900}
+  try
+    tell application "Finder"
+      set deskBounds to bounds of window of desktop
+    end tell
+  end try
+  tell application "Terminal"
+    if not (exists window id parentWid) then return "GONE"
+    set pw to window id parentWid
+    set pTabTty to ""
+    try
+      set pTabTty to tty of selected tab of pw
+    end try
+    if pTabTty is not parentTty then
+      set tabStillExists to false
+      try
+        repeat with t in tabs of pw
+          if tty of t is parentTty then
+            set tabStillExists to true
+            exit repeat
+          end if
+        end repeat
+      end try
+      if not tabStillExists then return "GONE"
+    end if
+    set topWid to 0
+    set n to count of windows
+    repeat with i from 1 to n
+      set w to window i
+      if visible of w then
+        set wid to id of w
+        if wid is not selfWid then
+          set topWid to wid
+          exit repeat
+        end if
+      end if
+    end repeat
+    set isActive to "0"
+    if topWid is parentWid and pTabTty is parentTty then set isActive to "1"
+    set pb to bounds of pw
+    set selfVis to "0"
+    if selfWid > 0 and (exists window id selfWid) then
+      try
+        if visible of window id selfWid then set selfVis to "1"
+      end try
+    end if
+    return isActive & "|" & (topWid as text) & "|" & selfVis & "|" & ((item 1 of pb) as text) & "," & ((item 2 of pb) as text) & "," & ((item 3 of pb) as text) & "," & ((item 4 of pb) as text) & "|" & ((item 1 of deskBounds) as text) & "," & ((item 2 of deskBounds) as text) & "," & ((item 3 of deskBounds) as text) & "," & ((item 4 of deskBounds) as text)
+  end tell
+end run
+'''
+
+_MAC_APPLY_DOCK_OSA = r'''
+on run argv
+  set mode to item 1 of argv
+  set parentWid to (item 2 of argv) as integer
+  set selfWid to (item 3 of argv) as integer
+  set px1 to (item 4 of argv) as integer
+  set py1 to (item 5 of argv) as integer
+  set px2 to (item 6 of argv) as integer
+  set py2 to (item 7 of argv) as integer
+  set sx1 to (item 8 of argv) as integer
+  set sy1 to (item 9 of argv) as integer
+  set sx2 to (item 10 of argv) as integer
+  set sy2 to (item 11 of argv) as integer
+  set resizeParent to ((item 12 of argv) is "1")
+  set focusWid to (item 13 of argv) as integer
+  tell application "Terminal"
+    if mode is "dock" then
+      if resizeParent and (exists window id parentWid) then
+        try
+          set bounds of window id parentWid to {px1, py1, px2, py2}
+        end try
+      end if
+      if selfWid > 0 and (exists window id selfWid) then
+        try
+          set bounds of window id selfWid to {sx1, sy1, sx2, sy2}
+        end try
+        try
+          set visible of window id selfWid to true
+        end try
+      end if
+      if focusWid > 0 and (exists window id focusWid) then
+        try
+          set index of window id focusWid to 1
+        end try
+      end if
+    else if mode is "hide" then
+      if selfWid > 0 and (exists window id selfWid) then
+        try
+          set visible of window id selfWid to false
+        end try
+      end if
+      if resizeParent and (exists window id parentWid) then
+        try
+          set bounds of window id parentWid to {px1, py1, px2, py2}
+        end try
+      end if
+      if focusWid > 0 and (exists window id focusWid) then
+        try
+          set index of window id focusWid to 1
+        end try
+      end if
+    else if mode is "restore_parent" then
+      if resizeParent and (exists window id parentWid) then
+        try
+          set bounds of window id parentWid to {px1, py1, px2, py2}
+        end try
+      end if
+    end if
+  end tell
+  return "ok"
+end run
+'''
+
+_MAC_RESTORE_FOCUS_OSA = r'''
+on run argv
+  set prevWid to (item 1 of argv) as integer
+  set prevApp to item 2 of argv
+  if prevApp is "Terminal" and prevWid > 0 then
+    try
+      tell application "Terminal" to set index of window id prevWid to 1
+    end try
+  else if prevApp is not "" then
+    try
+      tell application prevApp to activate
+    end try
+  end if
+  return "ok"
+end run
+'''
+
+_MAC_CLOSE_WINDOW_OSA = r'''
+on run argv
+  set wid to (item 1 of argv) as integer
+  set prefix to item 2 of argv
+  tell application "Terminal"
+    try
+      set w to window id wid
+      set ct to custom title of selected tab of w
+      if ct starts with prefix then
+        close w saving no
+        return "closed"
+      end if
+    end try
+  end tell
+  return "skip"
+end run
+'''
+
+
+def _macos_find_tab(tty_path):
+    if not tty_path:
+        return {"ok": False, "error": "no controlling tty found for macOS Terminal.app tab"}
+    try:
+        res = subprocess.run(
+            [OSASCRIPT, "-", tty_path],
+            input=_MAC_FIND_TAB_OSA,
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+    except Exception as exc:
+        return {"ok": False, "error": f"osascript failed: {exc}"}
+    out = (res.stdout or "").strip()
+    if res.returncode != 0:
+        return {"ok": False, "error": (res.stderr or out or f"osascript exited {res.returncode}").strip()}
+    if not out or out == "__TTY_NOT_FOUND__":
+        return {"ok": False, "error": f"tty not found in Terminal.app: {tty_path}"}
+    parts = out.split("\t", 6)
+    if len(parts) < 7:
+        return {"ok": False, "error": f"unexpected osascript locate output: {out!r}"}
+    try:
+        wid = int(parts[0])
+        tab_idx = int(parts[1]) - 1
+        win_bounds = [int(x) for x in parts[2].split(",")]
+        desk_bounds = [int(x) for x in parts[3].split(",")]
+        front_wid = int(parts[4]) if parts[4].strip().isdigit() else 0
+    except ValueError as exc:
+        return {"ok": False, "error": f"failed parsing Terminal.app geometry: {exc}"}
+    return {
+        "ok": True,
+        "action": "locate",
+        "backend": "terminal.app",
+        "window_id": wid,
+        "tab_index": tab_idx,
+        "bounds": win_bounds,
+        "desktop_bounds": desk_bounds,
+        "front_win_id": front_wid,
+        "front_app": parts[5],
+        "tab_title": parts[6],
+        "tty": tty_path,
+    }
+
+
+def _macos_open_companion_window(title, cmd_line, bounds, font_size=MAC_FONT_SIZE, hidden=False):
+    x1, y1, x2, y2 = (int(v) for v in bounds)
+    try:
+        res = subprocess.run(
+            [OSASCRIPT, "-", cmd_line, title, str(x1), str(y1), str(x2), str(y2), str(int(font_size)), "1" if hidden else "0"],
+            input=_MAC_OPEN_COMPANION_OSA,
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False,
+        )
+    except Exception as exc:
+        return {"ok": False, "error": f"osascript open failed: {exc}"}
+    out = (res.stdout or "").strip()
+    if res.returncode != 0:
+        return {"ok": False, "error": (res.stderr or out or f"osascript exited {res.returncode}").strip()}
+    try:
+        wid = int(out)
+    except ValueError:
+        wid = 0
+    return {"ok": wid > 0, "window_id": wid, "error": "" if wid > 0 else f"did not get window id: {out!r}"}
+
+
+def _macos_poll_bound_state(parent_win_id, parent_tty, self_win_id):
+    try:
+        res = subprocess.run(
+            [OSASCRIPT, "-", str(int(parent_win_id)), str(parent_tty), str(int(self_win_id or 0))],
+            input=_MAC_SYNC_BOUND_OSA,
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+    except Exception:
+        return None
+    out = (res.stdout or "").strip()
+    if res.returncode != 0 or not out:
+        return None
+    if out == "GONE":
+        return {"gone": True}
+    parts = out.split("|", 4)
+    if len(parts) != 5:
+        return None
+    try:
+        return {
+            "gone": False,
+            "active": parts[0] == "1",
+            "top_win_id": int(parts[1]),
+            "self_visible": parts[2] == "1",
+            "parent_bounds": [int(x) for x in parts[3].split(",")],
+            "desktop_bounds": [int(x) for x in parts[4].split(",")],
+        }
+    except ValueError:
+        return None
+
+
+def _macos_apply_dock_state(
+    mode,
+    parent_win_id,
+    self_win_id,
+    parent_bounds=None,
+    side_bounds=None,
+    resize_parent=False,
+    focus_win_id=0,
+):
+    pb = parent_bounds or [0, 0, 0, 0]
+    sb = side_bounds or [0, 0, 0, 0]
+    argv = [
+        mode,
+        str(int(parent_win_id or 0)),
+        str(int(self_win_id or 0)),
+        str(int(pb[0])), str(int(pb[1])), str(int(pb[2])), str(int(pb[3])),
+        str(int(sb[0])), str(int(sb[1])), str(int(sb[2])), str(int(sb[3])),
+        "1" if resize_parent else "0",
+        str(int(focus_win_id or 0)),
+    ]
+    try:
+        subprocess.run(
+            [OSASCRIPT, "-"] + argv,
+            input=_MAC_APPLY_DOCK_OSA,
+            capture_output=True,
+            text=True,
+            timeout=8,
+            check=False,
+        )
+    except Exception:
+        pass
+
+
+def _read_macos_win_meta(win_file):
+    if not win_file or not os.path.isfile(win_file):
+        return {}
+    try:
+        with open(win_file, "r", encoding="utf-8") as fh:
+            raw = fh.read().strip()
+        if not raw:
+            return {}
+        if raw.startswith("{"):
+            obj = json.loads(raw)
+            return obj if isinstance(obj, dict) else {}
+        return {"win_id": int(raw)}
+    except Exception:
+        return {}
+
+
+def _write_macos_win_meta(win_file, meta):
+    if not win_file:
+        return
+    try:
+        tmp = f"{win_file}.{os.getpid()}.partial"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(meta, fh)
+        os.replace(tmp, win_file)
+    except OSError:
+        pass
+
+
+def _macos_restore_focus(prev_win_id, prev_app):
+    try:
+        subprocess.run(
+            [OSASCRIPT, "-", str(int(prev_win_id or 0)), str(prev_app or "")],
+            input=_MAC_RESTORE_FOCUS_OSA,
+            capture_output=True,
+            text=True,
+            timeout=8,
+            check=False,
+        )
+    except Exception:
+        pass
+
+
+def _macos_close_window(win_id, expected_prefix="Direct Answers:"):
+    try:
+        wid = int(win_id)
+    except (TypeError, ValueError):
+        return False
+    if wid <= 0:
+        return False
+    try:
+        res = subprocess.run(
+            [OSASCRIPT, "-", str(wid), expected_prefix],
+            input=_MAC_CLOSE_WINDOW_OSA,
+            capture_output=True,
+            text=True,
+            timeout=8,
+            check=False,
+        )
+        return res.returncode == 0 and (res.stdout or "").strip() == "closed"
+    except Exception:
+        return False
 
 
 def _proc_env_val(pid, key):
@@ -1018,16 +1579,34 @@ def _proc_env_val(pid, key):
 
 def _resolve_codex_tui_pid():
     cands = []
-    for entry in os.listdir("/proc"):
-        if not entry.isdigit():
-            continue
-        pid = int(entry)
-        try:
-            comm, _, tty_nr = _proc_stat(pid)
-        except OSError:
-            continue
-        if comm in ("codex", "codex-cli") and tty_nr != 0:
-            cands.append(pid)
+    if os.path.isdir("/proc"):
+        for entry in os.listdir("/proc"):
+            if not entry.isdigit():
+                continue
+            pid = int(entry)
+            try:
+                comm, _, tty_nr = _proc_stat(pid)
+            except OSError:
+                continue
+            if comm in ("codex", "codex-cli") and tty_nr != 0:
+                cands.append(pid)
+    elif IS_MACOS:
+        res = subprocess.run(
+            ["ps", "-e", "-o", "pid=,tty=,comm="],
+            capture_output=True,
+            text=True,
+            stdin=subprocess.DEVNULL,
+            timeout=3,
+            check=False,
+        )
+        for line in (res.stdout or "").splitlines():
+            parts = line.split(None, 2)
+            if len(parts) < 3 or not parts[0].isdigit():
+                continue
+            if parts[1] in ("", "?", "??"):
+                continue
+            if os.path.basename(parts[2].strip()) in ("codex", "codex-cli"):
+                cands.append(int(parts[0]))
     if len(cands) == 1:
         return cands[0]
     if len(cands) > 1:
@@ -1190,26 +1769,38 @@ def is_live_pane(pid_file):
         return False
     if old_pid <= 1 or old_pid == os.getpid():
         return False
-    try:
-        cmdline = open(f"/proc/{old_pid}/cmdline", "rb").read().decode("utf-8", errors="replace")
-    except OSError:
-        return False
+    cmdline = _pid_cmdline(old_pid)
     return "showreply" in cmdline and "--pane" in cmdline
 
 
 def _close_pane_pid(pid_file):
-    if not is_live_pane(pid_file):
-        return False
-    try:
-        old_pid = int(open(pid_file, "r", encoding="utf-8").read().strip())
-        os.kill(old_pid, signal.SIGTERM)
-        for _ in range(20):
-            if not os.path.exists(f"/proc/{old_pid}"):
-                break
-            time.sleep(0.05)
-        return True
-    except OSError:
-        return False
+    win_file = f"{pid_file}.win" if pid_file else ""
+    closed = False
+    if is_live_pane(pid_file):
+        try:
+            old_pid = int(open(pid_file, "r", encoding="utf-8").read().strip())
+            os.kill(old_pid, signal.SIGTERM)
+            for _ in range(20):
+                if not _pid_alive(old_pid):
+                    break
+                time.sleep(0.05)
+            closed = True
+        except OSError:
+            pass
+    if IS_MACOS and win_file and os.path.isfile(win_file):
+        meta = _read_macos_win_meta(win_file)
+        wid = int(meta.get("win_id") or 0)
+        pwid = int(meta.get("parent_win_id") or 0)
+        orig_pb = meta.get("orig_parent_bounds")
+        if meta.get("docked") and pwid > 0 and isinstance(orig_pb, list) and len(orig_pb) == 4:
+            _macos_apply_dock_state("restore_parent", pwid, wid, parent_bounds=orig_pb, resize_parent=True)
+        if wid > 0 and _macos_close_window(wid):
+            closed = True
+        try:
+            os.unlink(win_file)
+        except OSError:
+            pass
+    return closed
 
 
 def _recent_ids(log_path, limit=30):
@@ -1319,6 +1910,101 @@ def record_and_ensure(
             return {"ok": True, "action": "muted", "log": paths["log"]}
         if is_live_pane(paths["pid"]):
             return {"ok": True, "action": "updated_live_pane", "log": paths["log"]}
+        if IS_MACOS and not interop_sock:
+            tty_path = _macos_tty_of_pid(start_pid)
+            loc = _macos_find_tab(tty_path)
+            if not loc.get("ok"):
+                return {"ok": False, "error": loc.get("error", "Terminal.app tab not found"), "log": paths["log"]}
+            ready_file = os.path.join(state_dir, f"{key}.ready.{os.getpid()}.{uuid.uuid4().hex[:6]}.json")
+            win_file = f"{paths['pid']}.win"
+            title_label = session_name or f"{brand}:{pid}" if (brand and pid) else (brand or "session")
+            title = f"Direct Answers: {title_label}"[:80]
+            parent_win_id = int(loc.get("window_id") or 0)
+            orig_parent_bounds = [int(v) for v in loc["bounds"]]
+            docked_parent_bounds, sidebar_bounds = _macos_compute_dock_layout(
+                orig_parent_bounds, loc["desktop_bounds"], pane_size=pane_size
+            )
+            parent_is_active = bool(
+                (loc.get("front_app") in ("", "Terminal")) and int(loc.get("front_win_id") or 0) == parent_win_id
+            )
+            show_now = bool(parent_is_active or keep_focus)
+            docked_now = bool(show_now and docked_parent_bounds != orig_parent_bounds)
+            if show_now and docked_now:
+                _macos_apply_dock_state(
+                    "dock",
+                    parent_win_id,
+                    0,
+                    parent_bounds=docked_parent_bounds,
+                    resize_parent=True,
+                )
+            cmd_parts = [
+                sys.executable, SELF, "--pane",
+                "--log", paths["log"],
+                "--pid-file", paths["pid"],
+                "--mute-file", paths["mute"],
+                "--ready-file", ready_file,
+                "--title", title,
+                "--parent-win-id", str(parent_win_id),
+                "--parent-tty", tty_path,
+                "--self-win-file", win_file,
+                "--parent-orig-bounds", ",".join(str(v) for v in orig_parent_bounds),
+                "--size", str(pane_size),
+            ]
+            if start_full:
+                cmd_parts.append("--full")
+            cmd_line = "exec " + " ".join(shlex.quote(p) for p in cmd_parts)
+            opened = _macos_open_companion_window(
+                title, cmd_line, sidebar_bounds, font_size=MAC_FONT_SIZE, hidden=not show_now
+            )
+            if not opened.get("ok"):
+                if docked_now:
+                    _macos_apply_dock_state("restore_parent", parent_win_id, 0, parent_bounds=orig_parent_bounds, resize_parent=True)
+                return {"ok": False, "error": opened.get("error", "failed to open Terminal.app window"), "log": paths["log"]}
+            win_id = int(opened.get("window_id") or 0)
+            if win_id > 0:
+                _write_macos_win_meta(
+                    win_file,
+                    {
+                        "win_id": win_id,
+                        "parent_win_id": parent_win_id,
+                        "parent_tty": tty_path,
+                        "orig_parent_bounds": orig_parent_bounds,
+                        "docked": docked_now,
+                        "visible": show_now,
+                    },
+                )
+            ready_data = None
+            deadline = time.time() + 6.0
+            while time.time() < deadline:
+                if os.path.isfile(ready_file):
+                    try:
+                        with open(ready_file, "r", encoding="utf-8") as rfh:
+                            ready_data = json.load(rfh)
+                    except Exception:
+                        ready_data = {}
+                    try:
+                        os.unlink(ready_file)
+                    except OSError:
+                        pass
+                    break
+                time.sleep(0.08)
+            if not keep_focus:
+                _macos_restore_focus(loc.get("front_win_id") or 0, loc.get("front_app") or "")
+            if ready_data is None:
+                return {"ok": False, "error": "macOS companion window opened but did not signal ready within 6s", "window_id": win_id, "log": paths["log"]}
+            return {
+                "ok": True,
+                "action": "opened_pane",
+                "backend": "terminal.app",
+                "window_id": win_id,
+                "parent_window_id": parent_win_id,
+                "visible": show_now,
+                "tab_index": loc.get("tab_index"),
+                "tab_title": loc.get("tab_title"),
+                "bounds": sidebar_bounds,
+                "pane_pid": ready_data.get("pid"),
+                "log": paths["log"],
+            }
         if not interop_sock:
             return {"ok": False, "error": "no WSL_INTEROP socket found for tab", "log": paths["log"]}
 
@@ -1528,6 +2214,23 @@ def _detect_caller_session(target_pid=None):
                         break
                 except OSError:
                     pass
+        elif IS_MACOS:
+            lres = subprocess.run(
+                ["lsof", "-p", str(found_pid), "-Fn"],
+                capture_output=True,
+                text=True,
+                stdin=subprocess.DEVNULL,
+                timeout=5,
+                check=False,
+            )
+            for ln in (lres.stdout or "").splitlines():
+                m = re.search(r"(?:conversations|presence)/([0-9a-f-]{36})\.(?:db|lock)$", ln)
+                if m:
+                    conv_id = m.group(1)
+                    cand = os.path.join(AGY_HOME, "brain", conv_id, ".system_generated/logs/transcript.jsonl")
+                    if os.path.isfile(cand):
+                        tp = cand
+                    break
         if not conv_id or not tp:
             for hb_file in (
                 os.path.join(seat_dir, "live", f"agy-{found_pid}.json"),
@@ -1591,24 +2294,41 @@ def _detect_caller_session(target_pid=None):
             db_path = os.path.join(CODEX_HOME, "state_5.sqlite")
             if os.path.isfile(db_path):
                 try:
-                    proc_cwd = os.readlink(f"/proc/{found_pid}/cwd")
-                    conn = sqlite3.connect(db_path)
                     try:
-                        row = conn.execute(
-                            "SELECT id, name FROM threads WHERE cwd=? AND archived=0 AND source='cli' ORDER BY updated_at DESC LIMIT 1",
-                            (proc_cwd,),
-                        ).fetchone()
-                        if not row:
+                        proc_cwd = os.readlink(f"/proc/{found_pid}/cwd")
+                    except OSError:
+                        proc_cwd = ""
+                        if IS_MACOS:
+                            lres = subprocess.run(
+                                ["lsof", "-a", "-p", str(found_pid), "-d", "cwd", "-Fn"],
+                                capture_output=True,
+                                text=True,
+                                stdin=subprocess.DEVNULL,
+                                timeout=5,
+                                check=False,
+                            )
+                            for ln in (lres.stdout or "").splitlines():
+                                if ln.startswith("n"):
+                                    proc_cwd = ln[1:].strip()
+                                    break
+                    if proc_cwd:
+                        conn = sqlite3.connect(db_path)
+                        try:
                             row = conn.execute(
-                                "SELECT id, name FROM threads WHERE cwd=? AND archived=0 ORDER BY updated_at DESC LIMIT 1",
+                                "SELECT id, name FROM threads WHERE cwd=? AND archived=0 AND source='cli' ORDER BY updated_at DESC LIMIT 1",
                                 (proc_cwd,),
                             ).fetchone()
-                    finally:
-                        conn.close()
-                    if row:
-                        conv_id = str(row[0] or "")
-                        if not title and row[1]:
-                            title = str(row[1])
+                            if not row:
+                                row = conn.execute(
+                                    "SELECT id, name FROM threads WHERE cwd=? AND archived=0 ORDER BY updated_at DESC LIMIT 1",
+                                    (proc_cwd,),
+                                ).fetchone()
+                        finally:
+                            conn.close()
+                        if row:
+                            conv_id = str(row[0] or "")
+                            if not title and row[1]:
+                                title = str(row[1])
                 except Exception:
                     pass
         if conv_id and not title:
@@ -2431,16 +3151,30 @@ def _term_size():
 def _copy_clipboard(text):
     if not text:
         return False
+    cmd = [PBCOPY] if IS_MACOS else [CLIP_EXE]
     try:
-        res = subprocess.run([CLIP_EXE], input=text, text=True, stderr=subprocess.DEVNULL, timeout=3, check=False)
+        res = subprocess.run(cmd, input=text, text=True, stderr=subprocess.DEVNULL, timeout=3, check=False)
         return res.returncode == 0
     except Exception:
         return False
 
 
-def run_pane(log_path, pid_file, ready_file="", mute_file="", show_full=False):
+def run_pane(
+    log_path,
+    pid_file,
+    ready_file="",
+    mute_file="",
+    show_full=False,
+    title="",
+    parent_win_id=0,
+    parent_tty="",
+    self_win_file="",
+    parent_orig_bounds="",
+    pane_size=DEFAULT_PANE_SIZE,
+):
     """Run the interactive, mouse-friendly main-buffer sidebar viewer."""
     resized = [False]
+    close_self_win = False
 
     def _on_term(_sig, _frame):
         raise SystemExit(0)
@@ -2476,6 +3210,27 @@ def run_pane(log_path, pid_file, ready_file="", mute_file="", show_full=False):
     if os.isatty(fd):
         old_tty = termios.tcgetattr(fd)
         tty.setcbreak(fd)
+        if title:
+            sys.stdout.write(f"\033]1;{title}\007\033]2;{title}\007")
+            sys.stdout.flush()
+
+    mac_sync_enabled = bool(IS_MACOS and parent_win_id > 0 and parent_tty)
+    mac_meta = _read_macos_win_meta(self_win_file) if mac_sync_enabled else {}
+    mac_self_wid = int(mac_meta.get("win_id") or 0)
+    mac_orig_bounds = None
+    if parent_orig_bounds:
+        try:
+            pts = [int(v) for v in parent_orig_bounds.split(",")]
+            if len(pts) == 4:
+                mac_orig_bounds = pts
+        except ValueError:
+            mac_orig_bounds = None
+    if mac_orig_bounds is None and isinstance(mac_meta.get("orig_parent_bounds"), list) and len(mac_meta["orig_parent_bounds"]) == 4:
+        mac_orig_bounds = [int(v) for v in mac_meta["orig_parent_bounds"]]
+    mac_docked = bool(mac_meta.get("docked"))
+    mac_visible = bool(mac_meta.get("visible", True))
+    mac_last_docked_parent = None
+    next_mac_sync = time.time() + 0.8
 
     ready_written = False
 
@@ -2518,6 +3273,92 @@ def run_pane(log_path, pid_file, ready_file="", mute_file="", show_full=False):
                 status_msg = ""
                 redraw()
 
+            now = time.time()
+            if mac_sync_enabled and now >= next_mac_sync:
+                next_mac_sync = now + 0.8
+                if mac_self_wid <= 0 and self_win_file:
+                    mac_meta = _read_macos_win_meta(self_win_file)
+                    mac_self_wid = int(mac_meta.get("win_id") or 0)
+                    mac_docked = bool(mac_meta.get("docked"))
+                    mac_visible = bool(mac_meta.get("visible", mac_visible))
+                if mac_self_wid > 0:
+                    pst = _macos_poll_bound_state(parent_win_id, parent_tty, mac_self_wid)
+                    if pst is not None:
+                        if pst.get("gone"):
+                            close_self_win = True
+                            return
+                        active = bool(pst.get("active"))
+                        pbounds = pst.get("parent_bounds")
+                        dbounds = pst.get("desktop_bounds")
+                        top_wid = int(pst.get("top_win_id") or 0)
+                        if active:
+                            if not mac_visible:
+                                if mac_orig_bounds is None or not mac_docked:
+                                    mac_orig_bounds = list(pbounds)
+                                docked_p, side_b = _macos_compute_dock_layout(mac_orig_bounds, dbounds, pane_size=pane_size)
+                                need_resize = (docked_p != pbounds)
+                                _macos_apply_dock_state(
+                                    "dock",
+                                    parent_win_id,
+                                    mac_self_wid,
+                                    parent_bounds=docked_p,
+                                    side_bounds=side_b,
+                                    resize_parent=need_resize,
+                                    focus_win_id=parent_win_id,
+                                )
+                                mac_visible = True
+                                mac_docked = (docked_p != mac_orig_bounds)
+                                mac_last_docked_parent = list(docked_p)
+                                _write_macos_win_meta(
+                                    self_win_file,
+                                    {
+                                        "win_id": mac_self_wid,
+                                        "parent_win_id": parent_win_id,
+                                        "parent_tty": parent_tty,
+                                        "orig_parent_bounds": mac_orig_bounds,
+                                        "docked": mac_docked,
+                                        "visible": True,
+                                    },
+                                )
+                            elif mac_last_docked_parent is not None and pbounds != mac_last_docked_parent:
+                                # Parent moved/resized while active -> realign sidebar beside parent without resizing parent.
+                                _, side_b = _macos_compute_dock_layout(pbounds, dbounds, pane_size=pane_size)
+                                _macos_apply_dock_state(
+                                    "dock",
+                                    parent_win_id,
+                                    mac_self_wid,
+                                    parent_bounds=pbounds,
+                                    side_bounds=side_b,
+                                    resize_parent=False,
+                                    focus_win_id=parent_win_id,
+                                )
+                                mac_last_docked_parent = list(pbounds)
+                        else:
+                            if mac_visible or pst.get("self_visible"):
+                                need_restore = bool(mac_docked and mac_orig_bounds and len(mac_orig_bounds) == 4)
+                                _macos_apply_dock_state(
+                                    "hide",
+                                    parent_win_id,
+                                    mac_self_wid,
+                                    parent_bounds=mac_orig_bounds,
+                                    resize_parent=need_restore,
+                                    focus_win_id=top_wid,
+                                )
+                                mac_visible = False
+                                mac_docked = False
+                                mac_last_docked_parent = None
+                                _write_macos_win_meta(
+                                    self_win_file,
+                                    {
+                                        "win_id": mac_self_wid,
+                                        "parent_win_id": parent_win_id,
+                                        "parent_tty": parent_tty,
+                                        "orig_parent_bounds": mac_orig_bounds,
+                                        "docked": False,
+                                        "visible": False,
+                                    },
+                                )
+
             r, _, _ = select.select([fd], [], [], 0.25)
             if not r:
                 continue
@@ -2525,11 +3366,13 @@ def run_pane(log_path, pid_file, ready_file="", mute_file="", show_full=False):
             if not ch:
                 continue
             if ch in (b"q", b"Q", b"\x03"):
+                close_self_win = True
                 return
             if ch == b"\x1b":
                 # Wait briefly to distinguish bare Esc from arrow-key sequence
                 r2, _, _ = select.select([fd], [], [], 0.03)
                 if not r2:
+                    close_self_win = True
                     return
                 ch += os.read(fd, 16)
             if ch in (b"p", b"P", b"\x1b[D", b"\x1bOD"):
@@ -2569,16 +3412,29 @@ def run_pane(log_path, pid_file, ready_file="", mute_file="", show_full=False):
                             fh.write(f"{int(time.time())}\n")
                     except OSError:
                         pass
+                close_self_win = True
                 return
     finally:
         if old_tty is not None:
             termios.tcsetattr(fd, termios.TCSADRAIN, old_tty)
         if pid_file:
             try:
-                if os.path.isfile(pid_file) and open(pid_file, "r", encoding="utf-8").read().strip() == str(os.getpid()):
-                    os.unlink(pid_file)
+                if os.path.isfile(pid_file):
+                    with open(pid_file, "r", encoding="utf-8") as pfh:
+                        if pfh.read().strip() == str(os.getpid()):
+                            os.unlink(pid_file)
             except OSError:
                 pass
+        if mac_sync_enabled and close_self_win:
+            if mac_docked and mac_orig_bounds and len(mac_orig_bounds) == 4:
+                _macos_apply_dock_state("restore_parent", parent_win_id, mac_self_wid, parent_bounds=mac_orig_bounds, resize_parent=True)
+            if mac_self_wid > 0:
+                _macos_close_window(mac_self_wid)
+            if self_win_file:
+                try:
+                    os.unlink(self_win_file)
+                except OSError:
+                    pass
 
 
 def main(argv=None):
@@ -2601,10 +3457,27 @@ def main(argv=None):
     p.add_argument("--pid-file", default="", help="Internal viewer pid file")
     p.add_argument("--ready-file", default="", help="Internal viewer ready handshake file")
     p.add_argument("--mute-file", default="", help="Internal viewer mute flag file")
+    p.add_argument("--title", default="", help="Internal viewer clean title")
+    p.add_argument("--parent-win-id", type=int, default=0, help="Internal macOS parent window ID")
+    p.add_argument("--parent-tty", default="", help="Internal macOS parent tab TTY")
+    p.add_argument("--self-win-file", default="", help="Internal macOS companion window metadata file")
+    p.add_argument("--parent-orig-bounds", default="", help="Internal macOS parent original bounds")
     args = p.parse_args(argv)
 
     if args.pane:
-        run_pane(args.log, args.pid_file, ready_file=args.ready_file, mute_file=args.mute_file, show_full=args.full)
+        run_pane(
+            args.log,
+            args.pid_file,
+            ready_file=args.ready_file,
+            mute_file=args.mute_file,
+            show_full=args.full,
+            title=args.title,
+            parent_win_id=args.parent_win_id,
+            parent_tty=args.parent_tty,
+            self_win_file=args.self_win_file,
+            parent_orig_bounds=args.parent_orig_bounds,
+            pane_size=args.size,
+        )
         return 0
 
     if args.sync_pid is not None:
@@ -2624,6 +3497,10 @@ def main(argv=None):
 
     interop_sock, wt_session = find_tab_interop(start_pid=args.target_pid)
     if args.locate:
+        if IS_MACOS and not interop_sock:
+            loc = _macos_find_tab(_macos_tty_of_pid(args.target_pid))
+            print(json.dumps(loc))
+            return 0 if loc.get("ok") else 1
         if not interop_sock:
             print(json.dumps({"ok": False, "error": "no WSL_INTEROP socket found"}))
             return 1
