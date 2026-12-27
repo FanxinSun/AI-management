@@ -37,6 +37,7 @@ class Fixture(unittest.TestCase):
         self.stack.enter_context(patch.multiple(E, STATE_DIR=str(self.root), BRIDGE_HOME=str(self.root),
                                                CODEX_HOME=str(self.root), AGY_HOME=str(self.root),
                                                CLAUDE_HOME=str(self.root), AGY_CFG=str(self.root)))
+        self.mock('_mac_process_starts', lambda: None)  # use the fixture's synthetic PIDs
         self.mock('proc_stat', lambda p: ({90: 5748, 5748: 4427}.get(p, 0), "t%d" % p))
         self.mock('proc_comm', lambda p: 'codex' if p in (*TUIS, 5748) else 'bash')
         self.mock('proc_cmdline', lambda p: ['codex','app-server'] if p == 5748 else ['bash','-c','send_to_tty agy:877342 report'])
@@ -103,6 +104,38 @@ class MacCodex(Fixture):
         self.assertEqual(E._daemon_threads(), set())
         self.pidfile.with_name('app-server.pid').write_text(json.dumps(dict(pid=5748)))
         self.assertEqual(E._daemon_threads(), {THREAD, TARGET})
+
+
+class ReceiptIdentity(unittest.TestCase):
+    def test_mac_snapshot_skips_dead_and_recycled_pids(self):
+        events = [json.dumps(dict(lifecycle="delivered", classification="order",
+                                  sender=dict(pid=11, verified=True, lstart="a"),
+                                  recipient=dict(pid=i, lstart="b"), dedup_key=str(i),
+                                  ts_epoch=i, ts=str(i), msg_preview="run")) for i in (21, 22, 23)]
+        with patch.object(E, "proc_stat", side_effect=AssertionError("per-PID lookup")):
+            rows = E.parse_log("", events, process_starts={11: "a", 21: "b", 22: "new"})
+        self.assertEqual([row[3] for row in rows], [21])
+
+    def test_mac_snapshot_normalizes_spacing_and_falls_back_on_failure(self):
+        with patch.object(E.subprocess, "run") as run:
+            run.return_value.stdout = "  %d Sun Dec  6 09:00:00 2026   \n" % os.getpid()
+            self.assertEqual(E._mac_process_starts(), {os.getpid(): "Sun Dec 6 09:00:00 2026"})
+            run.side_effect = OSError("not available")
+            self.assertIsNone(E._mac_process_starts())
+
+    def test_lookup_once_per_pid_and_refresh_on_next_parse(self):
+        events = [json.dumps(dict(lifecycle="delivered", classification="order",
+                                  sender=dict(pid=11, verified=True, lstart="a"),
+                                  recipient=dict(pid=22, lstart="b"),
+                                  dedup_key=str(i), ts_epoch=i, ts=str(i), msg_preview="run"))
+                  for i in range(1000)]
+        starts = {11: "a", 22: "b"}
+        with patch.object(E, "proc_stat", side_effect=lambda pid: (1, starts[pid])) as stat:
+            self.assertEqual(len(E.parse_log("", events)), 1000)
+            self.assertEqual(stat.call_count, 2)
+            starts[22] = "reused"
+            self.assertEqual(E.parse_log("", events), [])
+            self.assertEqual(stat.call_count, 4)
 
 
 class MacEvidence(unittest.TestCase):
@@ -438,6 +471,60 @@ class Stop(Fixture):
         for brand in ('agy','claude','codex'):
             self.assertTrue(E.phantom_timer_reason(brand,self.worker,'Waiting for the remote job.',False))
             self.assertIsNone(E.phantom_timer_reason(brand,self.worker,'Waiting for user approval.',False))
+
+
+    def test_codex_pretool_fast_path_and_snapshot(self):
+        # 1. Warm PreToolUse uses live/codex-<pid>.json without calling read_log or codex_pid_for.
+        E.heartbeat('codex', 5619, {'thread': TARGET, 'event': 'Stop'})
+        self.mock('codex_title', lambda tid: 'Santa Colab executor 1' if tid == TARGET else '')
+        with patch.object(E, 'read_log', side_effect=AssertionError('read_log should not run')), \
+             patch.object(E, 'codex_pid_for', side_effect=AssertionError('codex_pid_for should not run')):
+            self.assertIsNone(E.hook_codex({'hook_event_name': 'PreToolUse', 'session_id': TARGET,
+                                            'tool_name': 'exec_command', 'tool_input': {'cmd': 'ls'}}))
+        # Manager title is still denied on PreToolUse without read_log or codex_pid_for.
+        self.mock('codex_title', lambda tid: 'santa MoC-S' if tid == TARGET else '')
+        with patch.object(E, 'read_log', side_effect=AssertionError('read_log should not run')), \
+             patch.object(E, 'codex_pid_for', side_effect=AssertionError('codex_pid_for should not run')):
+            deny = E.hook_codex({'hook_event_name': 'PreToolUse', 'session_id': TARGET,
+                                 'tool_name': 'sleep', 'tool_input': {'duration_ms': 600000}})
+            self.assertEqual((deny or {}).get('hookSpecificOutput', {}).get('permissionDecision'), 'deny')
+        # Even when pid == 0 (no live file and codex_pid_for returns 0), a manager is still denied.
+        (Path(E.STATE_DIR) / 'live' / 'codex-5619.json').unlink()
+        with patch.object(E, 'codex_pid_for', return_value=0):
+            deny0 = E.hook_codex({'hook_event_name': 'PreToolUse', 'session_id': TARGET,
+                                  'tool_name': 'sleep', 'tool_input': {'duration_ms': 600000}})
+            self.assertEqual((deny0 or {}).get('hookSpecificOutput', {}).get('permissionDecision'), 'deny')
+
+        # 2. parse_log shares one snapshot across multiple offline Codex threads (all_agents called once).
+        tids = [TARGET, '019a0000-0000-4000-8000-000000000002', '019a0000-0000-4000-8000-000000000003']
+        events = [json.dumps({'ts_epoch': 100 + i, 'ts': '2026-12-27 10:00:00',
+                              'lifecycle': 'queued', 'classification': 'order', 'msg_preview': 'hi',
+                              'dedup_key': f'k{i}',
+                              'sender': {'verified': True, 'pid': 806294, 'lstart': ''},
+                              'recipient': {'pid': 0, 'brand': 'codex', 'thread_or_conv': t, 'lstart': ''}})
+                  for i, t in enumerate(tids)]
+        calls = {'agents': 0}
+        def fake_agents():
+            calls['agents'] += 1
+            return [(5619, 'codex'), (5620, 'codex')]
+        with patch.object(E, 'all_agents', fake_agents), \
+             patch.object(E, '_terminal_codex_titles', return_value={}), \
+             patch.object(E, '_fd_targets', lambda p: [f'thread-writer-locks/{tids[0]}.lock'] if p == 5619 else []):
+            rows = E.parse_log('', events)
+        self.assertEqual(calls['agents'], 1)
+        self.assertEqual(len(rows), 1)
+
+        # 3. _received_threads parses send.log once per snapshot when osascript titles are empty.
+        parse_calls = {'n': 0}
+        orig_parse = E.parse_log
+        def counted_parse(*a, **kw):
+            parse_calls['n'] += 1
+            return orig_parse(*a, **kw)
+        with E._codex_snapshot_scope() as snap:
+            with patch.object(E, 'parse_log', counted_parse):
+                E._received_threads(5619, set(tids), snapshot=snap)
+                E._received_threads(5620, set(tids), snapshot=snap)
+        self.assertEqual(parse_calls['n'], 1)
 
 
 if __name__ == '__main__':

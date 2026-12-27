@@ -33,6 +33,7 @@ The off switch AI_MGMT_SEAT_LOCK_OFF=1 is the user's; an agent never sets it.
 Standard library only. Run it as: /usr/bin/python3 -I -B seat_lock.py ...
 """
 
+import contextlib
 import datetime
 import fcntl
 import glob
@@ -789,44 +790,77 @@ def terminal_dispatch(args):
     return 0
 
 
+def _mac_process_starts():
+    """One macOS process snapshot per receipt scan, including processes without TTYs."""
+    try:
+        result = subprocess.run(["ps", "-ww", "-axo", "pid=,lstart="], capture_output=True,
+                                text=True, timeout=2, check=True)
+        starts = {}
+        for line in result.stdout.splitlines():
+            pid, stamp = line.split(None, 1)
+            starts[int(pid)] = " ".join(stamp.split())
+        # If ps returned a partial or empty result, use the per-PID fallback.
+        return starts if os.getpid() in starts else None
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+
+
 def read_log(path=None):
     path = path or os.path.join(BRIDGE_HOME, "send.log")
     events = os.path.join(os.path.dirname(path), "events.jsonl")
-    return parse_log("\n".join(_tail_lines(path, LOG_TAIL_BYTES)), _tail_lines(events, LOG_TAIL_BYTES))
+    data = "\n".join(_tail_lines(path, LOG_TAIL_BYTES))
+    receipts = _tail_lines(events, LOG_TAIL_BYTES)
+    starts = _mac_process_starts() if receipts and sys.platform == "darwin" else None
+    return parse_log(data, receipts, process_starts=starts)
 
 
-def parse_log(data, events=()):
+def parse_log(data, events=(), *, process_starts=None):
     """First six fields retain the legacy tuple contract. Field 7 carries receipt metadata."""
     if isinstance(events, str):
         events = events.split("\n")
     seen, terminal, merged, codex_pid_cache = set(), set(), [], {}
-    for ev in _json_rows(events):
-        try:
-            if ev.get("terminal_hash"):
-                terminal.add(ev["terminal_hash"])
-            if ev.get("lifecycle") not in ("queued", "delivered", "completed", "acknowledged"):
+    # Reuse process identities only within this snapshot. Recheck on every
+    # new parse so a recycled PID cannot inherit the previous seat's history.
+    starts = {}
+
+    def stale(endpoint):
+        expected = endpoint.get("lstart")
+        if not expected:
+            return False
+        pid = int(endpoint["pid"])
+        if process_starts is not None:
+            return process_starts.get(pid) != expected
+        if pid not in starts:
+            starts[pid] = proc_stat(pid)[1]
+        return starts[pid] != expected
+    with _codex_snapshot_scope():
+        for ev in _json_rows(events):
+            try:
+                if ev.get("terminal_hash"):
+                    terminal.add(ev["terminal_hash"])
+                if ev.get("lifecycle") not in ("queued", "delivered", "completed", "acknowledged"):
+                    continue
+                a, b = ev["sender"], ev["recipient"]
+                if not b["pid"] and b.get("brand") == "codex" and b.get("thread_or_conv"):
+                    # A pending offline queue receipt becomes addressable when that exact thread resumes.
+                    tid = b["thread_or_conv"]
+                    if tid not in codex_pid_cache:
+                        codex_pid_cache[tid] = codex_pid_for(tid)
+                    b["pid"] = codex_pid_cache[tid]
+                if not a["verified"] or not a["pid"] or not b["pid"]:
+                    continue
+                if stale(a) or stale(b):
+                    continue
+                keys = {ev["dedup_key"], ev.get("queue_message_id")} - {None, ""}
+                if keys & seen:
+                    continue
+                seen.update(keys)
+                kind = ev["classification"]
+                if kind == "reply" and re.match(r"^\s*(?:\[[^]]*\b(?:STILL RUNNING|PROGRESS)\]|still running\b)", ev["msg_preview"], re.I):
+                    kind = "progress"
+                merged.append((float(ev["ts_epoch"]), ev["ts"], int(a["pid"]), int(b["pid"]), kind, ev["msg_preview"], ev))
+            except (KeyError, TypeError, ValueError):
                 continue
-            a, b = ev["sender"], ev["recipient"]
-            if not b["pid"] and b.get("brand") == "codex" and b.get("thread_or_conv"):
-                # A pending offline queue receipt becomes addressable when that exact thread resumes.
-                tid = b["thread_or_conv"]
-                if tid not in codex_pid_cache:
-                    codex_pid_cache[tid] = codex_pid_for(tid)
-                b["pid"] = codex_pid_cache[tid]
-            if not a["verified"] or not a["pid"] or not b["pid"]:
-                continue
-            if any(p.get("lstart") and proc_stat(int(p["pid"]))[1] != p["lstart"] for p in (a, b)):
-                continue
-            keys = {ev["dedup_key"], ev.get("queue_message_id")} - {None, ""}
-            if keys & seen:
-                continue
-            seen.update(keys)
-            kind = ev["classification"]
-            if kind == "reply" and re.match(r"^\s*(?:\[[^]]*\b(?:STILL RUNNING|PROGRESS)\]|still running\b)", ev["msg_preview"], re.I):
-                kind = "progress"
-            merged.append((float(ev["ts_epoch"]), ev["ts"], int(a["pid"]), int(b["pid"]), kind, ev["msg_preview"], ev))
-        except (KeyError, TypeError, ValueError):
-            continue
     rows = []
     for i, line in enumerate(data.split("\n")):
         if digest(line) in terminal:
@@ -912,6 +946,9 @@ def _ps(pid, field):
                               timeout=5).stdout.strip()
     except Exception:
         return ""
+
+
+_DEFAULT_PS = _ps
 
 
 def proc_comm(pid):
@@ -1022,8 +1059,11 @@ def _executing(path, chain):
     return any(active.values())
 
 
-def _daemon(pid):
-    args = proc_cmdline(pid)
+def _daemon(pid, snapshot=None):
+    if snapshot is not None and sys.platform == "darwin" and _ps is _DEFAULT_PS:
+        args = _snapshot_mac_procs(snapshot)["mac_args"].get(pid, [])
+    else:
+        args = proc_cmdline(pid)
     return "app-server" in args or any(os.path.basename(a) == "codex-code-mode-host" for a in args[:2])
 
 
@@ -1069,6 +1109,71 @@ def agent_ancestor(kinds=None, start=None):
     return 0
 
 
+_CODEX_SNAPSHOT = None
+
+
+@contextlib.contextmanager
+def _codex_snapshot_scope():
+    global _CODEX_SNAPSHOT
+    if _CODEX_SNAPSHOT is not None:
+        yield _CODEX_SNAPSHOT
+        return
+    _CODEX_SNAPSHOT = {}
+    try:
+        yield _CODEX_SNAPSHOT
+    finally:
+        _CODEX_SNAPSHOT = None
+
+
+def _snapshot_mac_procs(snapshot):
+    if "mac_tty_meta" in snapshot and "mac_args" in snapshot:
+        return snapshot
+    tty_meta, args_map = {}, {}
+    try:
+        text = subprocess.run(["ps", "-ww", "-axo", "pid=,tty=,pgid=,tpgid=,comm="], capture_output=True,
+                              text=True, timeout=5).stdout
+        for line in text.splitlines():
+            parts = line.split(None, 4)
+            if len(parts) == 5 and parts[0].isdigit():
+                tty_meta[int(parts[0])] = (parts[1], parts[2], parts[3], parts[4])
+    except Exception:
+        pass
+    try:
+        text = subprocess.run(["ps", "-ww", "-axo", "pid=,args="], capture_output=True,
+                              text=True, timeout=5).stdout
+        for line in text.splitlines():
+            parts = line.split(None, 1)
+            if len(parts) == 2 and parts[0].isdigit():
+                args_map[int(parts[0])] = parts[1].split()
+    except Exception:
+        pass
+    snapshot["mac_tty_meta"] = tty_meta
+    snapshot["mac_args"] = args_map
+    return snapshot
+
+
+def _batch_mac_fd_targets(pids):
+    targets = {int(p): [] for p in pids if isinstance(p, int) and p > 1}
+    if not targets:
+        return targets
+    try:
+        pid_arg = ",".join(str(p) for p in sorted(targets))
+        result = subprocess.run(["/usr/sbin/lsof", "-nP", "-a", "-p", pid_arg, "-F0pn"],
+                                capture_output=True, timeout=2)
+        cur = None
+        for field in result.stdout.split(b"\0"):
+            if field.startswith(b"p"):
+                try:
+                    cur = int(field[1:])
+                except ValueError:
+                    cur = None
+            elif cur is not None and field.startswith(b"n/"):
+                targets.setdefault(cur, []).append(os.fsdecode(field[1:]))
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return targets
+
+
 def all_agents():
     """[(pid, kind)] of the live agent sessions that have a terminal."""
     out = []
@@ -1078,16 +1183,16 @@ def all_agents():
                 kind = kind_of(int(d))
                 if kind:
                     out.append((int(d), kind))
-    else:
-        try:
-            text = subprocess.run(["ps", "-ww", "-axo", "pid=,comm="], capture_output=True, text=True, timeout=10).stdout
-        except Exception:
-            text = ""
-        for line in text.split("\n"):
-            cells = line.split(None, 1)
-            if len(cells) == 2 and os.path.basename(cells[1].strip()) in AGENT_COMMS:
-                out.append((int(cells[0]), AGENT_COMMS[os.path.basename(cells[1].strip())]))
-    return sorted((p, k) for p, k in out if proc_tty(p))
+        return sorted((p, k) for p, k in out if proc_tty(p))
+    try:
+        text = subprocess.run(["ps", "-ww", "-axo", "pid=,tty=,comm="], capture_output=True, text=True, timeout=10).stdout
+    except Exception:
+        text = ""
+    for line in text.split("\n"):
+        cells = line.split(None, 2)
+        if len(cells) == 3 and cells[1] not in ("?", "??", "") and os.path.basename(cells[2].strip()) in AGENT_COMMS:
+            out.append((int(cells[0]), AGENT_COMMS[os.path.basename(cells[2].strip())]))
+    return sorted(out)
 
 
 def _fd_targets(pid):
@@ -1121,6 +1226,9 @@ def _fd_targets(pid):
     except OSError:
         pass
     return out
+
+
+_DEFAULT_FD_TARGETS = _fd_targets
 
 
 def _read_json(path):
@@ -1261,10 +1369,23 @@ def rollout_paths(thread):
                                          "rollout-*-%s.jsonl" % thread)), reverse=True)
 
 
-def _writer_threads(pid, locks_only=False):
+def _writer_threads(pid, locks_only=False, snapshot=None):
     threads = set()
     lockdir = os.path.realpath(os.path.join(CODEX_HOME, "thread-writer-locks")) if locks_only else None
-    for target in _fd_targets(pid):
+    if snapshot is not None and sys.platform == "darwin" and _fd_targets is _DEFAULT_FD_TARGETS:
+        fd_map = snapshot.get("fd_targets")
+        if fd_map is None:
+            batch_pids = list(snapshot.get("codex_pids") or [])
+            if isinstance(pid, int) and pid > 1 and pid not in batch_pids:
+                batch_pids.append(pid)
+            fd_map = snapshot["fd_targets"] = _batch_mac_fd_targets(batch_pids)
+        targets = fd_map.get(pid)
+        if targets is None:
+            targets = _fd_targets(pid)
+            fd_map[pid] = targets
+    else:
+        targets = _fd_targets(pid)
+    for target in targets:
         m = re.search(r"(?:rollout-[^/]*-(%s)\.jsonl|thread-writer-locks/(%s)\.lock)$" % (_UUID, _UUID), target, re.I)
         if m and (not locks_only or (m.group(2) and os.path.realpath(os.path.dirname(target)) == lockdir)):
             threads.add((m.group(1) or m.group(2)).lower())
@@ -1502,11 +1623,14 @@ def _wsl_codex_titles(tuis=None, refresh=False):
     return titles
 
 
-def _terminal_thread(pid, live, titles):
+def _terminal_thread(pid, live, titles, snapshot=None):
     """A tab title can select a live indexed thread, never grant a seat itself."""
     # Only the foreground process group owns the terminal. A suspended
     # client on the same TTY must not inherit the current client's title.
-    proc = _ps(pid, "tty=,pgid=,tpgid=,comm").split(None, 3)
+    if snapshot is not None and sys.platform == "darwin" and _ps is _DEFAULT_PS:
+        proc = list(_snapshot_mac_procs(snapshot)["mac_tty_meta"].get(pid, ()))
+    else:
+        proc = _ps(pid, "tty=,pgid=,tpgid=,comm").split(None, 3)
     if (len(proc) != 4 or proc[0] in ("?", "??") or proc[1] != proc[2]
             or AGENT_COMMS.get(os.path.basename(proc[3])) != "codex"):
         return ""
@@ -1523,11 +1647,21 @@ def _terminal_thread(pid, live, titles):
     return matches[0] if len(matches) == 1 else ""
 
 
-def _received_threads(pid, threads):
+def _received_threads(pid, threads, snapshot=None):
     # Newer app-servers own *all* FDs. Match a unique timestamped bridge delivery
     # to an actual user-input record, never an echo in assistant/tool output.
-    rows = parse_log("\n".join(_tail_lines(os.path.join(BRIDGE_HOME, "send.log"), 500000)))
-    start = proc_stat(pid)[1]
+    if snapshot is not None and "send_rows" in snapshot:
+        rows = snapshot["send_rows"]
+    else:
+        rows = parse_log("\n".join(_tail_lines(os.path.join(BRIDGE_HOME, "send.log"), 500000)))
+        if snapshot is not None:
+            snapshot["send_rows"] = rows
+    if snapshot is not None and sys.platform == "darwin" and _ps is _DEFAULT_PS:
+        if "proc_starts" not in snapshot:
+            snapshot["proc_starts"] = _mac_process_starts() or {}
+        start = snapshot["proc_starts"].get(pid) or proc_stat(pid)[1]
+    else:
+        start = proc_stat(pid)[1]
     earliest = 0
     if LINUX and start.startswith("t") and start[1:].isdigit():
         earliest = time.time() - time.clock_gettime(time.CLOCK_BOOTTIME) + int(start[1:])/os.sysconf("SC_CLK_TCK") - 1
@@ -1547,18 +1681,27 @@ def _received_threads(pid, threads):
     if not received:
         return set()
     recent_msgs = received[-8:]
+    rollout_cache = snapshot.setdefault("rollout_users", {}) if snapshot is not None else None
     matches = set()
     for tid in threads:
-        for path in rollout_paths(tid)[:1]:
-            for row in _user_rows(path):
-                p = row.get("payload") or {}
-                if isinstance(p, dict) and (p.get("type") == "user_message" or p.get("role") == "user"):
-                    text = p.get("message") or "\n".join(c.get("text", "") for c in p.get("content", []) if isinstance(c, dict))
-                    if any(text.startswith(msg) and
-                           -15 < (_epoch(row.get("timestamp")) - ts) < 120 for msg, ts in recent_msgs):
-                        matches.add(tid)
-                        break
+        if rollout_cache is not None and tid in rollout_cache:
+            entries = rollout_cache[tid]
+        else:
+            entries = []
+            for path in rollout_paths(tid)[:1]:
+                for row in _user_rows(path):
+                    p = row.get("payload") or {}
+                    if isinstance(p, dict) and (p.get("type") == "user_message" or p.get("role") == "user"):
+                        text = p.get("message") or "\n".join(c.get("text", "") for c in p.get("content", []) if isinstance(c, dict))
+                        entries.append((_epoch(row.get("timestamp")), text))
+            if rollout_cache is not None:
+                rollout_cache[tid] = entries
+        if any(text.startswith(msg) and -15 < (rts - ts) < 120 for rts, text in entries for msg, ts in recent_msgs):
+            matches.add(tid)
     return matches
+
+
+_DEFAULT_RECEIVED_THREADS = _received_threads
 
 
 def _is_non_cli_thread(tid):
@@ -1580,20 +1723,28 @@ def _is_non_cli_thread(tid):
     return False
 
 
-def _direct_codex_threads(pid, live):
-    threads = _writer_threads(pid)
+def _direct_codex_threads(pid, live, snapshot=None):
+    cache = snapshot.setdefault("direct_threads", {}) if snapshot is not None else None
+    if cache is not None and pid in cache:
+        return cache[pid]
+    threads = _writer_threads(pid, snapshot=snapshot)
     if not threads and live:
-        args = proc_cmdline(pid)
+        if snapshot is not None and sys.platform == "darwin" and _ps is _DEFAULT_PS:
+            args = _snapshot_mac_procs(snapshot)["mac_args"].get(pid, [])
+        else:
+            args = proc_cmdline(pid)
         threads = {a for a in args if a in live} if "resume" in args else set()
         if not threads:
-            threads = _received_threads(pid, live)
+            threads = _received_threads(pid, live, snapshot=snapshot) if _received_threads is _DEFAULT_RECEIVED_THREADS else _received_threads(pid, live)
+    if cache is not None:
+        cache[pid] = threads
     return threads
 
 
 def codex_thread(pid, snapshot=None):
-    if not pid or _daemon(pid):
+    if not pid or _daemon(pid, snapshot=snapshot):
         return ""
-    threads = _writer_threads(pid)
+    threads = _writer_threads(pid, snapshot=snapshot)
     if not threads:
         if snapshot is None:
             snapshot = {}
@@ -1607,12 +1758,14 @@ def codex_thread(pid, snapshot=None):
                     if sys.platform == "darwin"
                     else _wsl_codex_titles(refresh=bool(snapshot.get("refresh_titles")))
                 )
-            matched = _terminal_thread(pid, live, snapshot["titles"])
+            matched = _terminal_thread(pid, live, snapshot["titles"], snapshot=snapshot)
             if matched is not None:
                 return matched  # conflicting evidence must not fall back to an old order
-        threads = _direct_codex_threads(pid, live)
+        threads = _direct_codex_threads(pid, live, snapshot=snapshot)
         if not threads and live:
-            tuis = [p for p, k in all_agents() if k == "codex"]
+            if "codex_pids" not in snapshot:
+                snapshot["codex_pids"] = [p for p, k in all_agents() if k == "codex"]
+            tuis = snapshot["codex_pids"]
             if pid in tuis:
                 claimed = set()
                 unbound = []
@@ -1620,7 +1773,7 @@ def codex_thread(pid, snapshot=None):
                     if other == pid:
                         unbound.append(other)
                         continue
-                    ot = _direct_codex_threads(other, live)
+                    ot = _direct_codex_threads(other, live, snapshot=snapshot)
                     if len(ot) == 1:
                         claimed.update(ot)
                     else:
@@ -1781,8 +1934,21 @@ def claude_tier_raw(rec):
 
 
 def codex_pid_for(thread, refresh=False):
-    snapshot = {"refresh_titles": True} if refresh else {}  # shared only within this lookup; never cache across tab switches
-    matches = [p for p, k in all_agents() if k == "codex" and thread and codex_thread(p, snapshot) == thread]
+    if not thread:
+        return 0
+    if _CODEX_SNAPSHOT is not None and not refresh:
+        snapshot = _CODEX_SNAPSHOT
+    else:
+        snapshot = {"refresh_titles": True} if refresh else {}  # shared only within this lookup; never cache across tab switches
+    if "codex_pids" not in snapshot:
+        snapshot["codex_pids"] = [p for p, k in all_agents() if k == "codex"]
+    by_pid = snapshot.setdefault("thread_by_pid", {})
+    matches = []
+    for p in snapshot["codex_pids"]:
+        if p not in by_pid:
+            by_pid[p] = codex_thread(p, snapshot)
+        if by_pid[p] == thread:
+            matches.append(p)
     return matches[0] if len(matches) == 1 else 0
 
 
@@ -1821,10 +1987,11 @@ def codex_state(pid, thread):
 
 
 class Session:
-    def __init__(self, pid, kind=None, conv=None):
+    def __init__(self, pid, kind=None, conv=None, rows=None):
         self.pid, self.kind = pid, kind or kind_of(pid)
         self.title = self.reg = self.model = self.effort = self.tier_source = self.state = ""
         self.conv = conv or ""
+        self._rows = rows
         if self.kind == "claude":
             rec = claude_record(pid)
             self.conv = self.conv or (rec or {}).get("sessionId", "")
@@ -1847,7 +2014,9 @@ class Session:
         if self.seat_source == "title" and self.seat in EXECUTOR_SEATS and reg in EXECUTOR_SEATS and self.seat != reg:
             self.seat_conflict = "title=%r (%s) vs registered=%r (%s)" % (self.title, self.seat, self.reg, reg)
         if not self.seat and pid:
-            self.seat = previous_assignment(pid, self.conv, read_log())
+            if self._rows is None:
+                self._rows = read_log()
+            self.seat = previous_assignment(pid, self.conv, self._rows)
             if self.seat:
                 self.seat_source = "bootstrap"
         self.mode = "unknown"
@@ -1899,9 +2068,10 @@ def log_decision(brand, pid, name, lock, what):
         pass
 
 
-def heartbeat(brand, pid, extra):
+def heartbeat(brand, pid, extra, start=None):
     try:
-        rec = {"pid": pid, "start": proc_stat(pid)[1] if pid else "", "ts": int(time.time())}
+        st = start if start is not None else (proc_stat(pid)[1] if pid else "")
+        rec = {"pid": pid, "start": st, "ts": int(time.time())}
         rec.update(extra)
         _write_json(os.path.join(STATE_DIR, "live", "%s-%s.json" % (brand, pid or "unknown")), rec)
     except OSError:
@@ -2358,7 +2528,7 @@ def stop_reason(me, sessions=None, rows=None, last_input=None, turn_text=""):
         if sessions is not None:
             return sessions.get(pid)
         if pid not in cache:
-            cache[pid] = Session(pid) if kind_of(pid) else None
+            cache[pid] = Session(pid, rows=rows) if kind_of(pid) else None
         return cache[pid]
 
     if from_bridge(last_input, me, rows) is False:
@@ -2538,47 +2708,93 @@ def hook_agy(mode, data, me=None):
     return None
 
 
+def _cached_codex_pid(thread):
+    """Return a unique verified live (pid, start) for thread from STATE_DIR/live, or (0, '')."""
+    if not thread:
+        return 0, ""
+    live_dir = os.path.join(STATE_DIR, "live")
+    try:
+        names = os.listdir(live_dir)
+    except OSError:
+        return 0, ""
+    matches = []
+    for fname in names:
+        if not fname.startswith("codex-") or not fname.endswith(".json") or fname == "codex-unknown.json":
+            continue
+        rec = _read_json(os.path.join(live_dir, fname))
+        if not isinstance(rec, dict) or rec.get("thread") != thread:
+            continue
+        pid = rec.get("pid")
+        start = rec.get("start") or ""
+        if isinstance(pid, int) and pid > 1 and start and proc_stat(pid)[1] == start:
+            matches.append((pid, start))
+    return matches[0] if len(matches) == 1 else (0, "")
+
+
 def hook_codex(data, me=None):
     event = data.get("hook_event_name", "")
     if event not in ("PreToolUse", "Stop"):
         return None
-    if me is None:
+    if me is None and event == "PreToolUse":
         thread = str(data.get("session_id") or os.environ.get("CODEX_THREAD_ID") or "").lower()
-        pid = codex_pid_for(thread) if thread else agent_ancestor({"codex"})
-        if event == "Stop" and thread and not pid and _is_showreply_supervisor(codex_title(thread)):
-            pid = codex_pid_for(thread, refresh=True)
-        me = Session(pid, "codex", conv=thread or None)
-        heartbeat("codex", pid, {"thread": thread, "event": event})
-    if event == "PreToolUse":
-        reason = decide_codex_tool(me.seat, me.hybrid, me.name, data.get("tool_name"), data.get("tool_input"))
-        if reason:
-            log_decision("codex", me.pid, me.name, "deny " + str(data.get("tool_name")), reason[:160])
-            return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
-                                           "permissionDecisionReason": reason}}
-    else:
-        thread = getattr(me, "conv", "")
-        rps = rollout_paths(thread)
-        notify_showreply("codex", data, me, transcript_path=rps[0] if rps else "")
-        if data.get("stop_hook_active"):
+        if thread:
+            title = codex_title(thread)
+            seat, hybrid = seat_of_name(title)
+            pid, start = _cached_codex_pid(thread)
+            if not pid:
+                unknown = _read_json(os.path.join(STATE_DIR, "live", "codex-unknown.json")) or {}
+                if not (seat != "manager" and unknown.get("thread") == thread
+                        and time.time() - _epoch(unknown.get("ts")) < 60):
+                    with _codex_snapshot_scope():
+                        pid = codex_pid_for(thread)
+                    start = proc_stat(pid)[1] if pid else ""
+            heartbeat("codex", pid, {"thread": thread, "event": event}, start=start)
+            name = title or ("codex:%s" % pid)
+            reason = decide_codex_tool(seat, hybrid, name, data.get("tool_name"), data.get("tool_input"))
+            if reason:
+                log_decision("codex", pid, name, "deny " + str(data.get("tool_name")), reason[:160])
+                return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                                               "permissionDecisionReason": reason}}
             return None
-        turn_text, has_timer_or_bg = _turn_rows_codex(thread)
-        reason = phantom_timer_reason("codex", me, turn_text, has_timer_or_bg)
-        if reason:
-            log_decision("codex", me.pid, me.name, "stop-phantom-timer", reason[:160])
-            return {"decision": "block", "reason": reason}
-        last_input = codex_last_input(thread)
-        reason = defy_reason("codex", me, turn_text)
-        if reason:
-            log_decision("codex", me.pid, me.name, "stop-defy", reason[:160])
-            return {"decision": "block", "reason": reason}
-        reason = offer_reason("codex", me, turn_text)
-        if reason:
-            log_decision("codex", me.pid, me.name, "stop-offer", reason[:160])
-            return {"decision": "block", "reason": reason}
-        reason = stop_reason(me, turn_text=turn_text, last_input=last_input)
-        if reason:
-            log_decision("codex", me.pid, me.name, "stop", reason[:160])
-            return {"decision": "block", "reason": reason}
+    with _codex_snapshot_scope():
+        if me is None:
+            thread = str(data.get("session_id") or os.environ.get("CODEX_THREAD_ID") or "").lower()
+            pid = codex_pid_for(thread) if thread else agent_ancestor({"codex"})
+            if event == "Stop" and thread and not pid and _is_showreply_supervisor(codex_title(thread)):
+                pid = codex_pid_for(thread, refresh=True)
+            me = Session(pid, "codex", conv=thread or None)
+            heartbeat("codex", pid, {"thread": thread, "event": event})
+        if event == "PreToolUse":
+            reason = decide_codex_tool(me.seat, me.hybrid, me.name, data.get("tool_name"), data.get("tool_input"))
+            if reason:
+                log_decision("codex", me.pid, me.name, "deny " + str(data.get("tool_name")), reason[:160])
+                return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                                               "permissionDecisionReason": reason}}
+        else:
+            thread = getattr(me, "conv", "")
+            rps = rollout_paths(thread)
+            notify_showreply("codex", data, me, transcript_path=rps[0] if rps else "")
+            if data.get("stop_hook_active"):
+                return None
+            turn_text, has_timer_or_bg = _turn_rows_codex(thread)
+            reason = phantom_timer_reason("codex", me, turn_text, has_timer_or_bg)
+            if reason:
+                log_decision("codex", me.pid, me.name, "stop-phantom-timer", reason[:160])
+                return {"decision": "block", "reason": reason}
+            last_input = codex_last_input(thread)
+            reason = defy_reason("codex", me, turn_text)
+            if reason:
+                log_decision("codex", me.pid, me.name, "stop-defy", reason[:160])
+                return {"decision": "block", "reason": reason}
+            reason = offer_reason("codex", me, turn_text)
+            if reason:
+                log_decision("codex", me.pid, me.name, "stop-offer", reason[:160])
+                return {"decision": "block", "reason": reason}
+            cached_rows = recent(me._rows) if getattr(me, "_rows", None) is not None else None
+            reason = stop_reason(me, rows=cached_rows, turn_text=turn_text, last_input=last_input)
+            if reason:
+                log_decision("codex", me.pid, me.name, "stop", reason[:160])
+                return {"decision": "block", "reason": reason}
     return None
 
 
@@ -2807,7 +3023,8 @@ def agy_proof_finding(w=None, version=None):
 
 
 def cmd_check(argv):
-    rows, findings = survey()
+    with _codex_snapshot_scope():
+        rows, findings = survey()
     note = agy_proof_finding()
     if note:
         findings.append(note)
