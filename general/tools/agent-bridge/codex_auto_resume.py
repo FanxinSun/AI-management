@@ -50,10 +50,17 @@ CODEX_HOME = Path(os.environ.get("CODEX_HOME", Path.home() / ".codex"))
 AGY_HOME = Path(os.environ.get("AGY_HOME", Path.home() / ".gemini" / "antigravity-cli"))
 SEAT_LOCK_AGY_DIR = Path(os.environ.get("SEAT_LOCK_AGY_DIR", Path.home() / ".ai-management" / "seat-lock" / "agy"))
 STATE_FILE = BRIDGE_DIR / "codex_resume_state.json"
+LOG_SCAN_CACHE_FILE = BRIDGE_DIR / "agy_log_scan_cache.json"
 LOG_FILE = BRIDGE_DIR / "codex_resume.log"
 
-# An agy halt older than this is history, not something to resume.
+# An agy halt older than this is history when it carries no weekly/future reset time.
 AGY_MAX_HALT_AGE = 12 * 3600
+# Weekly agy halts can sit open for up to 7 days before scheduled or unplanned reset.
+AGY_MAX_WEEKLY_HALT_AGE = 8 * 24 * 3600
+# Unplanned/early quota reset thresholds (prevent dust-fraction false resumes & Dec-24 loops).
+AGY_EARLY_RESET_MIN_FRAC = 0.90
+AGY_MIN_BUCKET_FRAC = 0.05
+AGY_EARLY_RESET_COOLDOWN = 900
 # Seconds after the reset time before the resume message is sent (as for Codex).
 RESET_SETTLE = 15
 # Tail window read from large agy logs to keep per-poll CPU minimal (avoids scanning multi-MB logs from byte 0).
@@ -741,10 +748,13 @@ def parse_agy_log_details(path, tail_bytes: int = AGY_LOG_TAIL_BYTES) -> dict | 
             # Fast substring pre-filter: skip ~99% of chatter lines before running regex or datetime parsing.
             is_fwd = "Forwarding user message to conversation" in line
             is_traj = "trajectory_id:" in line
-            is_quota = "RESOURCE_EXHAUSTED" in line or "Your AI credits balance is too low" in line
-            is_transient = (not is_quota) and _is_agy_transient_log_line(line)
+            is_user_input = "HandleUserInput called" in line
+            is_quota = (not is_user_input) and (
+                "RESOURCE_EXHAUSTED" in line or "Your AI credits balance is too low" in line
+            )
+            is_transient = (not is_user_input) and (not is_quota) and _is_agy_transient_log_line(line)
             is_alive = (not is_quota and not is_transient) and (
-                "HandleUserInput called" in line or "streamGenerateContent" in line
+                is_user_input or "streamGenerateContent" in line
             )
             if not (is_fwd or is_traj or is_quota or is_transient or is_alive):
                 continue
@@ -955,6 +965,7 @@ def parse_agy_screen_output(output: str) -> dict:
         "trajectory_id": "",
         "error_step": 0,
         "resets_in": 0,
+        "weekly_reset_hint": False,
         "model": "",
         "message": "",
     }
@@ -1019,6 +1030,12 @@ def parse_agy_screen_output(output: str) -> dict:
                 dm = re.search(r"Resets in ([0-9hms.]+)", s_ln)
                 if dm:
                     res["resets_in"] = parse_go_duration(dm.group(1))
+            if not res["weekly_reset_hint"] and re.search(
+                r"\bResets\s+[A-Z][a-z]{2}\s+\d{1,2}\b|\btomorrow\s+at\s+\d{1,2}:\d{2}",
+                s_ln,
+                re.I,
+            ):
+                res["weekly_reset_hint"] = True
         return res
     if any(tok.lower() in ln.lower() for ln in tail_above_footer for tok in ("esc Close", "Enter to confirm", "esc dismiss", "esc to dismiss", "enter/esc dismiss")):
         return res
@@ -1050,6 +1067,19 @@ def parse_agy_screen_output(output: str) -> dict:
         return res
 
     body_lines = [ln for idx, ln in non_empty if idx < body_end]
+    if not body_lines:
+        return res
+
+    # Strip trailing cancelled slash-command echoes (e.g. `> /model` + `⎿  Exited /model command`)
+    # so a quota halt directly above a dismissed /model or /usage check is still recognized.
+    while body_lines:
+        last_s = body_lines[-1].strip()
+        if re.match(r"^[⎿└]\s*Exited\s+/(?:model|usage|credits)\s+command$", last_s, re.I):
+            body_lines.pop()
+            if body_lines and re.match(r"^>\s*/(?:model|usage|credits)(?:\s|$)", body_lines[-1].strip(), re.I):
+                body_lines.pop()
+            continue
+        break
     if not body_lines:
         return res
 
@@ -1094,6 +1124,8 @@ def parse_agy_screen_output(output: str) -> dict:
             dm = re.search(r"Resets in ([0-9hms.]+)", banner_line)
             if dm:
                 res["resets_in"] = parse_go_duration(dm.group(1))
+            if re.search(r"\bResets\s+[A-Z][a-z]{2}\s+\d{1,2}\b|\btomorrow\s+at\s+\d{1,2}:\d{2}", banner_line, re.I):
+                res["weekly_reset_hint"] = True
     return res
 
 
@@ -1189,11 +1221,13 @@ def resolve_agy_usage_reset(
     error_ts: int,
     now: float,
     prev_waiting: int = 0,
+    halt_resets_at: int = 0,
 ) -> tuple[str, int, int]:
     """Determines (status, resets_at, seconds_remaining) for an agy halt using `agy usage --json`.
 
-    Handles both 5-hour and weekly buckets, including halts where `agy` logged HTTP 429
-    RESOURCE_EXHAUSTED ("Your AI credits balance is too low to continue.") without `Resets in`.
+    Handles 5-hour buckets, weekly buckets, low-AI-credits halts without `Resets in`, and
+    unplanned/early quota resets (when Google refills a bucket well before the originally
+    advertised reset time), while guarding against dust-fraction rolling-window loops.
     """
     group = match_agy_usage_group(usage, model)
     if not group:
@@ -1208,20 +1242,21 @@ def resolve_agy_usage_reset(
         elif w == "5h":
             fiveh = b
 
-    weekly_rem = float(weekly.get("remaining_fraction", 1.0)) if weekly else 1.0
-    weekly_reset = _parse_iso_ts(weekly.get("reset_time")) if weekly else 0
-    fiveh_disabled = bool(fiveh.get("disabled")) if fiveh else False
-    fiveh_rem = float(fiveh.get("remaining_fraction", 1.0)) if (fiveh and not fiveh_disabled) else 1.0
-    fiveh_reset = _parse_iso_ts(fiveh.get("reset_time")) if (fiveh and not fiveh_disabled) else 0
+    weekly_enabled = bool(weekly and not weekly.get("disabled"))
+    weekly_rem = float(weekly.get("remaining_fraction", 1.0)) if weekly_enabled else 1.0
+    weekly_reset = _parse_iso_ts(weekly.get("reset_time")) if weekly_enabled else 0
+    fiveh_enabled = bool(fiveh and not fiveh.get("disabled"))
+    fiveh_rem = float(fiveh.get("remaining_fraction", 1.0)) if fiveh_enabled else 1.0
+    fiveh_reset = _parse_iso_ts(fiveh.get("reset_time")) if fiveh_enabled else 0
 
     # 1. Weekly quota exhausted -> blocked until weekly reset
-    if weekly and not weekly.get("disabled") and weekly_rem <= 0.0:
+    if weekly_enabled and weekly_rem <= 0.0:
         if weekly_reset > 0:
             return "RATE_LIMITED", weekly_reset, max(0, int(weekly_reset - now))
         return "LIMITED_NO_RESET", 0, 0
 
     # 2. 5-hour quota exhausted -> blocked until 5h reset
-    if fiveh and not fiveh_disabled and fiveh_rem <= 0.0:
+    if fiveh_enabled and fiveh_rem <= 0.0:
         if fiveh_reset > 0:
             return "RATE_LIMITED", fiveh_reset, max(0, int(fiveh_reset - now))
         return "LIMITED_NO_RESET", 0, 0
@@ -1229,24 +1264,52 @@ def resolve_agy_usage_reset(
     # 3. Both weekly and 5h buckets currently report remaining_fraction > 0
     if prev_waiting > 0:
         if now < prev_waiting + RESET_SETTLE:
+            # Allow an unplanned/early full refill even while waiting for a future scheduled reset.
+            is_weekly_wait = (prev_waiting - error_ts) > 6 * 3600 or (halt_resets_at - error_ts) > 6 * 3600
+            early_refill = (
+                (not weekly_enabled or weekly_rem >= (AGY_EARLY_RESET_MIN_FRAC if is_weekly_wait else AGY_MIN_BUCKET_FRAC))
+                and (not fiveh_enabled or fiveh_rem >= AGY_EARLY_RESET_MIN_FRAC)
+                and (now - error_ts >= 60)
+            )
+            if early_refill:
+                return "READY_TO_RESUME", int(now - RESET_SETTLE), 0
             return "RATE_LIMITED", prev_waiting, max(0, int(prev_waiting - now))
         # Guard against server clock skew where the same near-empty 5h window hasn't rolled over yet
-        if fiveh_reset and fiveh_reset == prev_waiting and fiveh_rem < 0.05:
+        if fiveh_reset and fiveh_reset == prev_waiting and fiveh_rem < AGY_MIN_BUCKET_FRAC:
             return "RATE_LIMITED", prev_waiting, 0
+        if weekly_enabled and weekly_rem < AGY_MIN_BUCKET_FRAC:
+            return "RATE_LIMITED", weekly_reset or prev_waiting, max(0, int((weekly_reset or prev_waiting) - now))
         return "READY_TO_RESUME", prev_waiting, 0
 
-    # Missed the pre-reset window (e.g. daemon started/woke after reset): check if 5h window rolled over after error_ts
+    # 4. If either enabled bucket still has only dust headroom (<5%), do not resume on a rolling 5h reset_time.
+    if weekly_enabled and weekly_rem < AGY_MIN_BUCKET_FRAC and weekly_reset > now:
+        return "RATE_LIMITED", weekly_reset, max(0, int(weekly_reset - now))
+    if fiveh_enabled and fiveh_rem < AGY_MIN_BUCKET_FRAC and fiveh_reset > now:
+        return "RATE_LIMITED", fiveh_reset, max(0, int(fiveh_reset - now))
+
+    # 5. Missed the pre-reset window (e.g. daemon started/woke after reset): check if 5h window rolled over after error_ts
     if fiveh_reset > 0:
         window_start = fiveh_reset - 5 * 3600
         if window_start > error_ts - 60:
             if now < window_start + RESET_SETTLE:
                 return "RATE_LIMITED", window_start, max(0, int(window_start - now))
             return "READY_TO_RESUME", window_start, 0
-        # Still inside the same 5h window where the halt happened (e.g., <1% left, too small for prompt, or cache lag)
-        if fiveh_rem < 0.999 and fiveh_reset > now:
-            return "RATE_LIMITED", fiveh_reset, max(0, int(fiveh_reset - now))
 
-    # Fresh 100% full window with no active reset_time yet (no call made since reset)
+    # 6. Unplanned/early quota reset: Google refilled the exhausted bucket(s) before the scheduled reset time.
+    is_weekly_halt = (halt_resets_at > 0 and halt_resets_at - error_ts > 6 * 3600) or (
+        now - error_ts > 6 * 3600 and weekly_enabled
+    )
+    if now - error_ts >= 60:
+        weekly_ok = (not weekly_enabled) or weekly_rem >= (AGY_EARLY_RESET_MIN_FRAC if is_weekly_halt else AGY_MIN_BUCKET_FRAC)
+        fiveh_ok = (not fiveh_enabled) or fiveh_rem >= AGY_EARLY_RESET_MIN_FRAC
+        if weekly_ok and fiveh_ok:
+            return "READY_TO_RESUME", int(now - RESET_SETTLE), 0
+
+    # 7. Still inside the same 5h window where the halt happened (e.g., <1% left, too small for prompt, or cache lag)
+    if fiveh_reset > 0 and fiveh_rem < 0.999 and fiveh_reset > now:
+        return "RATE_LIMITED", fiveh_reset, max(0, int(fiveh_reset - now))
+
+    # 8. Fresh 100% full window with no active reset_time yet (no call made since reset)
     if fiveh_rem >= 0.999 and now - error_ts >= 60:
         return "READY_TO_RESUME", int(now - RESET_SETTLE), 0
 
@@ -1287,6 +1350,68 @@ def _recent_transient_attempts(state: dict, pid: int, now: float) -> list[int]:
     return [int(t) for t in raw if isinstance(t, (int, float)) and 0 <= now - t <= TRANSIENT_RETRY_WINDOW]
 
 
+def _load_log_scan_cache() -> dict:
+    try:
+        if LOG_SCAN_CACHE_FILE.exists():
+            data = json.loads(LOG_SCAN_CACHE_FILE.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                return data
+    except Exception:
+        pass
+    return {}
+
+
+def _save_log_scan_cache(cache: dict):
+    try:
+        LOG_SCAN_CACHE_FILE.parent.mkdir(parents=True, exist_ok=True)
+        tmp = LOG_SCAN_CACHE_FILE.with_suffix(".tmp")
+        tmp.write_text(json.dumps(cache), encoding="utf-8")
+        tmp.replace(LOG_SCAN_CACHE_FILE)
+    except Exception:
+        pass
+
+
+def _full_log_fallback_details(log: Path, cache: dict) -> tuple[dict | None, bool]:
+    """Returns full-log parsed details when the 256 KB tail missed older weekly errors, cached by (size, mtime_ns)."""
+    try:
+        st = log.stat()
+    except OSError:
+        return None, False
+    key = str(log)
+    sig = [st.st_size, st.st_mtime_ns]
+    cached = cache.get(key)
+    if isinstance(cached, dict) and cached.get("sig") == sig and isinstance(cached.get("details"), dict):
+        return cached["details"], False
+    full = parse_agy_log_details(log, tail_bytes=0)
+    if full is None:
+        return None, False
+    compact = {
+        "open_halt": full["open_halt"],
+        "last_error_ts": full["last_error_ts"],
+        "last_error_resets_at": full["last_error_resets_at"],
+        "last_error_msg": full["last_error_msg"],
+        "last_error_kind": full["last_error_kind"],
+        "error_timestamps": full["error_timestamps"][-32:],
+        "traj_to_conv": full["traj_to_conv"],
+        "traj_last_ts": full["traj_last_ts"],
+        "conversation": full["conversation"],
+        "truncated": False,
+    }
+    cache[key] = {"sig": sig, "details": compact}
+    return compact, True
+
+
+def _seat_lock_is_working(pid: int) -> bool:
+    sf = SEAT_LOCK_AGY_DIR / f"{pid}.json"
+    if not sf.exists():
+        return False
+    try:
+        data = json.loads(sf.read_text(encoding="utf-8", errors="ignore"))
+        return str(data.get("state") or "").lower() == "working"
+    except Exception:
+        return False
+
+
 def get_agy_records(now: float | None = None, state: dict | None = None, recover_transient: bool = True) -> list:
     now = time.time() if now is None else now
     state = state or {}
@@ -1302,6 +1427,8 @@ def get_agy_records(now: float | None = None, state: dict | None = None, recover
             log_counts[log] = log_counts.get(log, 0) + 1
 
     log_details_cache: dict[Path, dict | None] = {}
+    scan_cache = _load_log_scan_cache()
+    scan_cache_dirty = False
     usage_fetched = False
     usage_data = None
 
@@ -1319,6 +1446,7 @@ def get_agy_records(now: float | None = None, state: dict | None = None, recover
             "pid": pid, "tty": p["tty"], "target": p["target"], "log": str(log) if log else "",
             "status": "OK", "error_ts": 0, "resets_at": 0, "seconds_remaining": 0,
             "conversation": "", "error_id": "", "state_key": "", "halt_kind": "", "message": "",
+            "early_reset": False,
         }
         if log is None:
             rec["status"] = "NO_LOG"
@@ -1326,7 +1454,14 @@ def get_agy_records(now: float | None = None, state: dict | None = None, recover
             continue
 
         if log not in log_details_cache:
-            log_details_cache[log] = parse_agy_log_details(log)
+            det = parse_agy_log_details(log)
+            if det and det.get("truncated") and not det.get("open_halt") and not det.get("last_error_ts"):
+                full_det, dirty = _full_log_fallback_details(log, scan_cache)
+                if dirty:
+                    scan_cache_dirty = True
+                if full_det is not None:
+                    det = full_det
+            log_details_cache[log] = det
         details = log_details_cache[log]
         if not details:
             records.append(rec)
@@ -1335,36 +1470,46 @@ def get_agy_records(now: float | None = None, state: dict | None = None, recover
         shared_log = log_counts.get(log, 0) > 1
         open_halt = details["open_halt"]
         last_error_ts = details["last_error_ts"]
+        last_error_resets_at = int(details.get("last_error_resets_at") or 0)
         last_error_kind = details.get("last_error_kind") or "quota"
         has_tracked_wait = any(
             k.startswith(f"agy:{pid}:") and isinstance(v, dict) and (v.get("waiting_for_reset") or v.get("waiting_for_transient"))
             for k, v in state.items()
         )
 
-        # Only spend a screen read when this process's log has a recent eligible error or an active tracked wait.
-        err_max_age = TRANSIENT_MAX_AGE if last_error_kind == "transient" else AGY_MAX_HALT_AGE
+        # Only spend a screen read when this process's log has an eligible error (up to 8 days for weekly quota)
+        # or an active tracked wait, and skip when seat-lock already knows the session is actively working.
+        err_max_age = TRANSIENT_MAX_AGE if last_error_kind == "transient" else (
+            AGY_MAX_WEEKLY_HALT_AGE if (last_error_resets_at > last_error_ts + 6 * 3600 or last_error_resets_at > now or shared_log) else AGY_MAX_HALT_AGE
+        )
         recent_log_err = bool(
             last_error_ts
             and (now - last_error_ts <= err_max_age)
             and (last_error_kind != "transient" or recover_transient)
         )
+        open_halt_max_age = TRANSIENT_MAX_AGE if (open_halt and open_halt.get("kind") == "transient") else (
+            AGY_MAX_WEEKLY_HALT_AGE if (
+                open_halt and (open_halt.get("resets_at", 0) > open_halt.get("error_ts", 0) + 6 * 3600 or open_halt.get("resets_at", 0) > now)
+            ) else AGY_MAX_HALT_AGE
+        )
         open_halt_eligible = bool(
             open_halt
             and (not shared_log)
             and (open_halt.get("kind") != "transient" or recover_transient)
+            and (now - open_halt["error_ts"] <= open_halt_max_age or has_tracked_wait)
+        )
+        should_read_screen = bool(
+            not _seat_lock_is_working(pid)
             and (
-                now - open_halt["error_ts"] <= (TRANSIENT_MAX_AGE if open_halt.get("kind") == "transient" else AGY_MAX_HALT_AGE)
+                open_halt_eligible
+                or (shared_log and (recent_log_err or has_tracked_wait))
                 or has_tracked_wait
             )
         )
-        should_read_screen = bool(
-            open_halt_eligible
-            or (shared_log and (recent_log_err or has_tracked_wait))
-            or has_tracked_wait
-        )
         screen = inspect_agy_screen_for_limits(p["target"]) if should_read_screen else {
             "readable": False, "working": False, "halted": False, "halt_kind": "",
-            "error_id": "", "trajectory_id": "", "error_step": 0, "resets_in": 0, "model": "", "message": "",
+            "error_id": "", "trajectory_id": "", "error_step": 0, "resets_in": 0,
+            "weekly_reset_hint": False, "model": "", "message": "",
         }
 
         halt_error_ts = 0
@@ -1477,10 +1622,17 @@ def get_agy_records(now: float | None = None, state: dict | None = None, recover
 
         prev_waiting = int(prev_entry.get("waiting_for_reset") or 0)
 
-        # Enforce halt age limits: ignore untracked halts older than AGY_MAX_HALT_AGE,
-        # while allowing tracked weekly waits to survive until their reset + AGY_MAX_HALT_AGE.
+        # Enforce halt age limits: ignore untracked halts older than AGY_MAX_HALT_AGE
+        # (AGY_MAX_WEEKLY_HALT_AGE for weekly/future resets or screens showing a dated/weekly reset).
+        is_weekly_or_future = (
+            halt_resets_at > now
+            or halt_resets_at > halt_error_ts + 6 * 3600
+            or last_error_resets_at > now
+            or bool(screen.get("weekly_reset_hint"))
+        )
+        max_untracked_age = AGY_MAX_WEEKLY_HALT_AGE if is_weekly_or_future else AGY_MAX_HALT_AGE
         if halt_resets_at > 0:
-            if now >= halt_resets_at + RESET_SETTLE and now - halt_error_ts > AGY_MAX_HALT_AGE and now - halt_resets_at > AGY_MAX_HALT_AGE:
+            if now >= halt_resets_at + RESET_SETTLE and now - halt_error_ts > max_untracked_age and now - halt_resets_at > AGY_MAX_HALT_AGE:
                 records.append(rec)
                 continue
         else:
@@ -1488,7 +1640,7 @@ def get_agy_records(now: float | None = None, state: dict | None = None, recover
                 if now > prev_waiting + AGY_MAX_HALT_AGE:
                     records.append(rec)
                     continue
-            elif now - halt_error_ts > AGY_MAX_HALT_AGE:
+            elif now - halt_error_ts > max_untracked_age:
                 records.append(rec)
                 continue
 
@@ -1505,6 +1657,25 @@ def get_agy_records(now: float | None = None, state: dict | None = None, recover
 
         if halt_resets_at > 0:
             if now < halt_resets_at + RESET_SETTLE:
+                # Check `agy usage --json` in case Google issued an unplanned/early quota reset
+                # (while keeping sessions whose model group is still exhausted in RATE_LIMITED).
+                model = get_agy_model_for_proc(pid, p["cmd_str"], screen["model"])
+                early_entry = state.get(f"agy-early-reset:{pid}") or {}
+                in_early_cooldown = bool(
+                    isinstance(early_entry, dict) and now - float(early_entry.get("at") or 0) < AGY_EARLY_RESET_COOLDOWN
+                )
+                usage = get_usage()
+                if usage is not None and not in_early_cooldown:
+                    st, r_at, rem = resolve_agy_usage_reset(
+                        usage, model, halt_error_ts, now, prev_waiting=prev_waiting, halt_resets_at=halt_resets_at
+                    )
+                    if st == "READY_TO_RESUME":
+                        rec["status"] = "READY_TO_RESUME"
+                        rec["resets_at"] = r_at
+                        rec["seconds_remaining"] = 0
+                        rec["early_reset"] = True
+                        records.append(rec)
+                        continue
                 rec["status"] = "RATE_LIMITED"
                 rec["seconds_remaining"] = max(0, int(halt_resets_at - now))
             else:
@@ -1514,12 +1685,16 @@ def get_agy_records(now: float | None = None, state: dict | None = None, recover
             rec["resets_at"] = int(prev_entry["resumed_for_reset"])
         else:
             model = get_agy_model_for_proc(pid, p["cmd_str"], screen["model"])
-            st, r_at, rem = resolve_agy_usage_reset(get_usage(), model, halt_error_ts, now, prev_waiting=prev_waiting)
+            st, r_at, rem = resolve_agy_usage_reset(
+                get_usage(), model, halt_error_ts, now, prev_waiting=prev_waiting, halt_resets_at=halt_resets_at
+            )
             rec["status"] = st
             rec["resets_at"] = r_at
             rec["seconds_remaining"] = rem
 
         records.append(rec)
+    if scan_cache_dirty:
+        _save_log_scan_cache(scan_cache)
     return records
 
 
@@ -1551,16 +1726,25 @@ def _run_send_to_tty(cmd: list[str], timeout: int = 35) -> tuple[int, str]:
         raise
 
 
-def resume_agy_session(target: str, pid: int, resets_at: int) -> bool:
+def resume_agy_session(target: str, pid: int, resets_at: int, early_reset: bool = False) -> bool:
     send_cmd = find_send_to_tty()
     when = datetime.datetime.fromtimestamp(resets_at).strftime("%H:%M") if resets_at else "now"
-    msg = (
-        f"[from agy-auto-resume] Your quota reset at {when}. "
-        "Your last turn stopped on a quota error (RESOURCE_EXHAUSTED) before you answered. "
-        "Carry on with the user's last request and the task you were doing; "
-        "first check any file you were editing for a half-made change."
-    )
-    log_event(f"Resuming agy session {target} (pid {pid}) via {send_cmd} - quota reset at {when}")
+    if early_reset:
+        msg = (
+            "[from agy-auto-resume] Your quota reset early (usage is now refilled). "
+            "Your last turn stopped on a quota error (RESOURCE_EXHAUSTED) before you answered. "
+            "Carry on with the user's last request and the task you were doing; "
+            "first check any file you were editing for a half-made change."
+        )
+        log_event(f"Resuming agy session {target} (pid {pid}) via {send_cmd} - unplanned/early quota reset")
+    else:
+        msg = (
+            f"[from agy-auto-resume] Your quota reset at {when}. "
+            "Your last turn stopped on a quota error (RESOURCE_EXHAUSTED) before you answered. "
+            "Carry on with the user's last request and the task you were doing; "
+            "first check any file you were editing for a half-made change."
+        )
+        log_event(f"Resuming agy session {target} (pid {pid}) via {send_cmd} - quota reset at {when}")
     try:
         rc, out = _run_send_to_tty([send_cmd, target, msg], timeout=35)
         log_event(f"Resume command result for {target}: {out}")
@@ -1630,8 +1814,23 @@ def check_agy(state: dict, now: float, recover_transient: bool = True) -> tuple[
                 changed = True
         elif r["status"] == "READY_TO_RESUME":
             if not entry.get("resumed_for_reset"):
-                if resume_agy_session(r["target"], r["pid"], r["resets_at"]):
-                    state[key] = {"resumed_for_reset": r["resets_at"], "resumed_at": int(now), "halt_kind": "quota", "pid": r["pid"], "target": r["target"]}
+                is_early = bool(r.get("early_reset"))
+                ok = (
+                    resume_agy_session(r["target"], r["pid"], r["resets_at"], early_reset=True)
+                    if is_early
+                    else resume_agy_session(r["target"], r["pid"], r["resets_at"])
+                )
+                if ok:
+                    state[key] = {
+                        "resumed_for_reset": r["resets_at"],
+                        "resumed_at": int(now),
+                        "halt_kind": "quota",
+                        "pid": r["pid"],
+                        "target": r["target"],
+                        "early_reset": is_early,
+                    }
+                    if is_early:
+                        state[f"agy-early-reset:{r['pid']}"] = {"pid": r["pid"], "at": int(now), "key": key}
                     changed = True
         elif r["status"] == "TRANSIENT_WAIT":
             waiting = True
@@ -1689,6 +1888,13 @@ def check_agy(state: dict, now: float, recover_transient: bool = True) -> tuple[
             keep_resumed = bool(resumed_at and now - resumed_at <= 24 * 3600 and pid_alive(entry.get("pid") or 0))
             keep_recovered = bool(recovered_at and now - recovered_at <= TRANSIENT_MAX_AGE and pid_alive(entry.get("pid") or 0))
             if not (keep_resumed or keep_recovered):
+                state.pop(k, None)
+                changed = True
+        elif k.startswith("agy-early-reset:"):
+            entry = state.get(k) or {}
+            s_pid = entry.get("pid") if isinstance(entry, dict) else 0
+            at_ts = float(entry.get("at") or 0) if isinstance(entry, dict) else 0
+            if now - at_ts >= AGY_EARLY_RESET_COOLDOWN or not pid_alive(s_pid or 0):
                 state.pop(k, None)
                 changed = True
         elif k.startswith("agy-transient-hist:"):

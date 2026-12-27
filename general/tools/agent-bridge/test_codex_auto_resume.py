@@ -1413,6 +1413,137 @@ class TestAgyAutoResume(unittest.TestCase):
                 car.LOG_FILE = orig_log
                 car.subprocess.run, car.find_send_to_tty = orig_run, orig_find
 
+    def test_unplanned_early_reset_and_anti_loop_guards(self):
+        # 1. HandleUserInput echoing our own resume text ("RESOURCE_EXHAUSTED") must NOT count as a quota error
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp) / "cli-20261219_131135.log"
+            log.write_text(
+                'I1220 12:04:27.000000 1 input_loop.go:151] HandleUserInput called with text: '
+                '"[from agy-auto-resume] Your last turn stopped on a quota error (RESOURCE_EXHAUSTED) before you answered."\n'
+            )
+            det = car.parse_agy_log_details(log)
+            self.assertIsNone(det["open_halt"])
+            self.assertEqual(det["last_error_ts"], 0)
+
+        # 2. Trailing exited /model command echo right below Error ID (santa-M4c-explorer) still detects quota halt
+        scr_model_exit = (
+            "⚠ You've reached your Google AI Ultra quota limit. Resets Dec 26 at 12:14 PM.\n"
+            "Add AI credits:\n"
+            "https://antigravity.google/g1-credits?utm_source=antigravity&utm_medium=web&utm_campaign=\n"
+            "argon_insufficient_credits_add_credits&email=user%40example.com\n"
+            "Error ID: 04d2f3ce-c6e3-420e-b769-ed4c1337fd32-4902\n"
+            "> /model\n"
+            "  ⎿  Exited /model command\n"
+            "────────────────────────────────────────────────────────────\n>\n"
+            "────────────────────────────────────────────────────────────\n"
+            "? for shortcuts          auto · Gemini Hydrogen (High) · high    ⏹️ STOPPED     Santa M4c Explorer 0905\n"
+        )
+        r_me = car.parse_agy_screen_output(scr_model_exit)
+        self.assertTrue(r_me["halted"])
+        self.assertEqual(r_me["halt_kind"], "quota")
+        self.assertEqual(r_me["error_id"], "04d2f3ce-c6e3-420e-b769-ed4c1337fd32-4902")
+
+        # 3. Dec 24 loop guard: rolling 5h window with dust weekly_rem (0.002) MUST stay RATE_LIMITED
+        err_ts = car._parse_iso_ts("2026-12-24T02:47:06Z")
+        now_ts = err_ts + 120
+        future_weekly = datetime.datetime.fromtimestamp(err_ts + 49 * 3600, tz=datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        rolling_5h = datetime.datetime.fromtimestamp(now_ts + 5 * 3600 - 10, tz=datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        u_dust = {
+            "groups": [{
+                "name": "Gemini Models",
+                "description": "Models within this group: Gemini Hydrogen",
+                "buckets": [
+                    {"id": "gemini-weekly", "window": "weekly", "remaining_fraction": 0.002, "reset_time": future_weekly},
+                    {"id": "gemini-5h", "window": "5h", "remaining_fraction": 1.0, "reset_time": rolling_5h},
+                ],
+            }]
+        }
+        st_dust, _, _ = car.resolve_agy_usage_reset(u_dust, "Gemini Hydrogen (High)", err_ts, now_ts, halt_resets_at=err_ts + 49 * 3600)
+        self.assertEqual(st_dust, "RATE_LIMITED")
+
+        # 4. End-to-end unplanned early reset:
+        #    - Truncated >256KB log, weekly halt 25h old, future reset +24h -> Gemini refilled 100% => READY_TO_RESUME (early_reset=True)
+        #    - Claude Opus 5.5 halted on 3p-weekly 0% => stays RATE_LIMITED
+        #    - Cooldown blocks immediate re-resume for the same PID
+        halt_dt = datetime.datetime(2026, 12, 24, 10, 59, 51)
+        halt_ts = int(halt_dt.timestamp())
+        now_dt = halt_dt + datetime.timedelta(hours=25, minutes=23)
+        now = int(now_dt.timestamp())
+        gem_weekly_reset = datetime.datetime.fromtimestamp(now + 24 * 3600, tz=datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        gem_5h_reset = datetime.datetime.fromtimestamp(now + 5 * 3600 - 60, tz=datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        cl_weekly_reset = datetime.datetime.fromtimestamp(now + 4 * 3600, tz=datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        u_early = {
+            "groups": [
+                {
+                    "name": "Gemini Models",
+                    "description": "Models within this group: Gemini Hydrogen",
+                    "buckets": [
+                        {"id": "gemini-weekly", "window": "weekly", "remaining_fraction": 0.99999, "reset_time": gem_weekly_reset},
+                        {"id": "gemini-5h", "window": "5h", "remaining_fraction": 0.99996, "reset_time": gem_5h_reset},
+                    ],
+                },
+                {
+                    "name": "Claude and GPT models",
+                    "description": "Models within this group: Claude Opus 5.5",
+                    "buckets": [
+                        {"id": "3p-weekly", "window": "weekly", "remaining_fraction": 0.0, "reset_time": cl_weekly_reset},
+                        {"id": "3p-5h", "window": "5h", "disabled": True, "remaining_fraction": 1.0},
+                    ],
+                },
+            ]
+        }
+        chatter = "I1225 12:00:00.000000 1 http_helpers.go:850] URL: https://x/v1internal:fetchAvailableModels\n" * 4000
+        gem_log_text = (
+            "E1224 10:59:51.000000 1 errorreport.go:271] agent executor error: generating and executing: "
+            "transport error (ResourceExhausted, HTTP 429): Individual quota reached. Resets in 49h14m9s.: "
+            "RESOURCE_EXHAUSTED (code 429): Individual quota reached. Resets in 49h14m9s.\n"
+            + chatter
+        )
+        cl_log_text = (
+            "E1224 10:59:51.000000 2 errorreport.go:271] agent executor error: generating and executing: "
+            "transport error (ResourceExhausted, HTTP 429): Third-party quota reached. Resets in 29h0m0s.: "
+            "RESOURCE_EXHAUSTED (code 429): Third-party quota reached. Resets in 29h0m0s.\n"
+            + chatter
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            agy_home = Path(tmp) / "agy"
+            (agy_home / "log").mkdir(parents=True)
+            (agy_home / "log" / "cli-20261219_142240.log").write_text(gem_log_text)
+            (agy_home / "log" / "cli-20261219_131306.log").write_text(cl_log_text)
+            self.assertGreater((agy_home / "log" / "cli-20261219_142240.log").stat().st_size, car.AGY_LOG_TAIL_BYTES)
+            saved = {k: getattr(car, k) for k in (
+                "STATE_FILE", "LOG_SCAN_CACHE_FILE", "LOG_FILE", "AGY_HOME", "SEAT_LOCK_AGY_DIR",
+                "find_agy_processes", "inspect_agy_screen_for_limits", "fetch_agy_usage", "pid_alive",
+            )}
+            car.STATE_FILE = Path(tmp) / "state.json"
+            car.LOG_SCAN_CACHE_FILE = Path(tmp) / "scan_cache.json"
+            car.LOG_FILE = Path(tmp) / "log.txt"
+            car.AGY_HOME = agy_home
+            seat_dir = Path(tmp) / "seat"
+            seat_dir.mkdir()
+            (seat_dir / "94143.json").write_text(json.dumps({"state": "idle", "model": "Gemini Hydrogen (High)"}))
+            (seat_dir / "53292.json").write_text(json.dumps({"state": "idle", "model": "Claude Opus 5.5 (High)"}))
+            car.SEAT_LOCK_AGY_DIR = seat_dir
+            car.pid_alive = lambda pid: True
+            car.find_agy_processes = lambda: [
+                {"pid": 94143, "tty": "ttys032", "start": datetime.datetime(2026, 12, 19, 14, 22, 40), "name": "gem-exp", "target": "gem-exp", "cmd_str": "agy"},
+                {"pid": 53292, "tty": "ttys031", "start": datetime.datetime(2026, 12, 19, 13, 13, 6), "name": "cl-exp", "target": "cl-exp", "cmd_str": "agy"},
+            ]
+            car.inspect_agy_screen_for_limits = lambda target: car.parse_agy_screen_output("")
+            car.fetch_agy_usage = lambda: u_early
+            try:
+                recs = {r["target"]: r for r in car.get_agy_records(now=now, state={})}
+                self.assertEqual(recs["gem-exp"]["status"], "READY_TO_RESUME")
+                self.assertTrue(recs["gem-exp"]["early_reset"])
+                self.assertEqual(recs["cl-exp"]["status"], "RATE_LIMITED")
+
+                # Cooldown blocks immediate second early-reset resume for same PID
+                recs_cd = {r["target"]: r for r in car.get_agy_records(now=now, state={"agy-early-reset:94143": {"pid": 94143, "at": now - 60}})}
+                self.assertEqual(recs_cd["gem-exp"]["status"], "RATE_LIMITED")
+                self.assertFalse(recs_cd["gem-exp"]["early_reset"])
+            finally:
+                self._restore(saved)
+
 
 if __name__ == "__main__":
     unittest.main()
