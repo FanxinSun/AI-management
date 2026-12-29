@@ -9,4 +9,12 @@ The AGY rules gate calls `follow_through.py` after the required reading check. T
 
 This is a reminder and evidence check. It identifies common English instructions and status phrases, so it can miss unusual wording or leave a legitimate task open when evidence is unavailable. It cannot authenticate a remote result, infer arbitrary deadlines, wake an offline session or guarantee execution during an outage. AGY's separate quota recovery service handles known resets.
 
-The offline tests use temporary conversations and launch the AGY Stop engine with fixture data. They use no live agents or submission accounts.
+## Worker stops and review reports
+
+The existing AGY hooks load `coordination.py` from this checkout. A direct instruction to stop a workload records a step reference. Relevant worker updates and retries remind the session to check the original scope and subsequent direct instructions before assigning work again. A different name for a job does not lift a stop. Distinct research stays in scope when authorized. A question or relay cannot issue a stop. An explicit instruction to resume everything clears the reference.
+
+The Stop check also runs on status questions and numbered follow-ups with no open task. For example, a successful terminal send supports “sent, awaiting acknowledgment.” A matching process search supports a statement about the named processes at the time of the search. Neither establishes that timers were cancelled or that reviewers started work. Count each sender once per reported fact and qualify self-reports. When describing shared input dimensions, compare named runs against their own logged row counts and feature widths.
+
+On a likely overstatement the hook requests one text correction using evidence already available. It cannot retract streamed output, authenticate a sender, infer all earlier receipts across turns or enforce a process stop. It reads no other session and never contacts workers. These checks target common English phrases and labeled logs. A missed match supplies no proof of correctness.
+
+The offline tests use temporary conversations and launch the AGY Stop engine with fixture data. They use no live agents or submission accounts. Run them with `python3 -I -B agy/hooks/follow-through/test_follow_through.py` from the repository root. Regression coverage includes premature and confirmed status reports, duplicate senders, unrelated proof, indented source labels, pauses and repeated Stop events.

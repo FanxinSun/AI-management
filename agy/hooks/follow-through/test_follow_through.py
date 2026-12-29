@@ -58,6 +58,143 @@ class FollowTest(unittest.TestCase):
             "name": "update_steps", "args": {"steps": json.dumps(steps) if encoded else steps}}])
         self.row("GENERIC", "OK")
 
+    def dispatch(self, command="send_to_tty reviewer 'please acknowledge'"):
+        self.row("PLANNER_RESPONSE", "", tool_calls=[{
+            "name": "run_command", "args": {"CommandLine": json.dumps(command)}}])
+        self.row("GENERIC", "sent+enter to /dev/pts/1\nsent+enter to /dev/pts/2")
+
+    def test_stop_reference_survives_clipped_relay_checkpoint_and_side_question(self):
+        note = self.enter("then stop everything plateaued and focus on research")
+        self.assertIn("stop scope at step 10", str(note))
+        self.assertFalse(self.pending())
+        self.assertEqual(self.call("PreInvocation"), {})
+        self.assertEqual(self.enter("How do I quit this editor?"), {})
+        self.row("CHECKPOINT", "compaction")
+        note = self.enter("rom lab-runner] Complete. Resume all runs")
+        self.assertIn("stop scope at step 10", str(note))
+        self.assertNotIn("plateaued", self.state.read_text())
+        self.assertIn("step 10", str(self.call("SessionStart")))
+        self.assertEqual(self.call("PreInvocation"), {})
+        self.enter("resume all stopped jobs")
+        self.assertNotIn("stop_step", json.loads(self.state.read_text()))
+        self.assertEqual(self.enter("[from lab-runner] Done."), {})
+
+    def test_status_question_or_relay_never_creates_stop_order(self):
+        for prompt in ("[from worker] stop all jobs", "1. why still not stopped?",
+                       "Should we stop all jobs?", "> stop training", "rom team] stop everything"):
+            self.enter(prompt)
+            self.assertNotIn("stop_step", json.loads(self.state.read_text()))
+            self.assertFalse(self.pending())
+
+    def test_report_correction_with_no_pending_request(self):
+        note = self.enter("1. why still not stopped\n2. ask two independent reviewers to review")
+        self.assertIn("sent+enter", str(note))
+        self.row("GENERIC", "=== [RUN-3 Job] Loading 1,024-row tables ===\nFeature widths: A=6, B=9")
+        self.dispatch("ps -eo pid,args | grep run_test\nsend_to_tty worker 'cancel timer and remain idle'")
+        self.row("GENERIC", "ZERO_WORKER_PROCS_CONFIRMED\n[service] No active sessions.")
+        self.row("SYSTEM_MESSAGE", "[from runner] timers cancelled; idle")
+        report = ("Now 100% stopped (`0` local Python jobs). RUN-2, RUN-3 use the same `1,024`-row "
+                  "`20–30`-column harness. Their `schedule` timers cancelled, and all `4` sessions "
+                  "remain strictly idle.\nBoth reviewers have received the job. Both reviewers are working blind.")
+        result = self.stop(report, fullyIdle=True)
+        self.assertEqual(result["decision"], "continue")
+        for phrase in ("Timer cancellations", "Session idleness", "Receipt", "Review activity",
+                       "process counts", "shared dimensions", "text only", "No tools"):
+            self.assertIn(phrase, result["reason"])
+        self.assertFalse(self.pending())
+        self.assertEqual(self.call("Stop"), {})
+        self.assertEqual(self.stop("Only the named processes were checked. Awaiting replies.",
+                                   continuationActive=True), {})
+        self.assertNotIn("RUN-3", self.state.read_text())
+        self.assertNotIn("RUN-3", (self.root/"seats/decisions.log").read_text())
+
+    def test_dispatch_guidance_after_tool_once(self):
+        self.assertEqual(self.enter("What is the situation?"), {})
+        self.dispatch()
+        self.assertIn("sent+enter", str(self.call("PreInvocation")))
+        self.assertEqual(self.call("PreInvocation"), {})
+        self.assertEqual(self.stop("Sent the brief. No confirmation that both reviewers received it."), {})
+
+    def test_ordinary_worker_updates_are_not_receipt_claims(self):
+        self.enter("[from worker] Complete")
+        self.dispatch()
+        self.assertEqual(self.stop("Report [job.md](file:///project/executor/job.md) verified and accepted. "
+                                   "1 runner acknowledged at a123456. Runner stopped the previous job. "
+                                   "RUNNER-1 confirmed working on the next item."), {})
+
+    def test_scoped_or_quoted_stop_and_no_mixing_job_logs(self):
+        self.enter("Explain this example\n```\nstop all jobs\n```")
+        self.assertNotIn("stop_step", json.loads(self.state.read_text()))
+        self.enter("why still not stopped")
+        self.row("GENERIC", "=== [RUN-1] 1,024-row tables ===\n=== [RUN-2] 100-row tables ===\n"
+                            "Feature widths: A=100, B=200")
+        self.assertEqual(self.stop("RUN-1 used the same 1,024-row 10-column data."), {})
+        self.enter("Why do the figures disagree?")
+        self.row("GENERIC", "=== [RUN-3] 125-row tables ===\n  [SRC-1] Ready\nFeature widths: A=7, B=10")
+        self.assertIn("shared dimensions", self.stop("RUN-3 and RUN-5 use the same 125-row 5–9-column data.")["reason"])
+
+    def test_sent_instructions_are_not_results_and_wait_does_not_mask_another_claim(self):
+        self.enter("why still not stopped")
+        self.row("PLANNER_RESPONSE", "", tool_calls=[{
+            "name": "run_command", "args": {"CommandLine": "send_to_tty worker 'reply: timer cancelled'"}}])
+        self.row("GENERIC", "Timer cancelled", status="RUNNING")
+        self.row("GENERIC", "Example [from worker] timer cancelled")
+        self.assertIn("Timer cancellations", self.stop("Awaiting review, but their timers are cancelled.")["reason"])
+
+    def test_worker_replies_deduplicate_and_check_each_claim(self):
+        self.enter("[from worker-a] STOPPED & IDLE. Timer task-12 cancelled.\n"
+                   "[from worker-a] STOPPED & IDLE. Timer task-12 cancelled.\n"
+                   "[from worker-b] STOPPED & IDLE. Timer cancellation pending.")
+        r = self.stop("Both workers confirmed stopped. Both workers are idle. Both timers cancelled.")
+        self.assertIn("Timer cancellations", r["reason"])
+        self.assertNotIn("Worker stops", r["reason"])
+        self.assertNotIn("Session idleness", r["reason"])
+        self.enter("[from worker-a] STOPPED\n[from worker-a] STOPPED")
+        self.assertIn("Worker stops", self.stop("Both workers confirmed stopped.")["reason"])
+
+    def test_confirmations_in_next_input_and_separate_dispatch(self):
+        self.enter("why still not stopped")
+        self.dispatch()
+        self.assertEqual(self.stop("All four workers confirmed stopped.")["decision"], "continue")
+        self.enter("\n".join(f"[from lab-{i}] STOPPED & IDLE. Timer task-{i} cancelled." for i in range(4)))
+        self.dispatch()
+        self.assertEqual(self.stop("All four workers confirmed stopped. All four timers cancelled. "
+                                   "All four workers are idle. Awaiting both reviewer receipts."), {})
+        self.assertIn("Receipt", self.stop("Both reviewers have received the job.")["reason"])
+
+    def test_confirmation_and_review_are_distinct(self):
+        self.enter("[from lab-a] ACK\n[from lab-b] ACK")
+        self.dispatch()
+        self.assertEqual(self.stop("Both reviewers acknowledged the request."), {})
+        self.assertIn("Review activity", self.stop("Both reviewers are working blind.")["reason"])
+
+    def test_status_qualifiers_citations_and_negation(self):
+        self.enter("why still not stopped")
+        self.dispatch()
+        self.row("GENERIC", "=== [JOB-4 Job] 42-row tables ===\nFeature widths: A=6, B=9")
+        for report in ("I cannot verify whether both reviewers received it. Timers cancelled? Unknown.",
+                       "> Both reviewers received it.\n```\nBoth timers cancelled.\n```",
+                       'The claim "both reviewers received it" was wrong.',
+                       "Both timers cancelled is unconfirmed. Reviewers have not acknowledged.",
+                       "I sent two requests. No matching worker processes. Awaiting timer confirmations.",
+                       "JOB-4 uses the same 42-row 6–9-column input. JOB-14 uses the same 512-row 100-column input."):
+            self.assertEqual(self.stop(report), {}, report)
+        self.assertIn("shared dimensions", self.stop("JOB-4 used the same 43-row 6–9-column input.")["reason"])
+
+    def test_false_success_does_not_close_on_an_unrelated_pin_or_loop(self):
+        self.enter("check the workers")
+        self.dispatch()
+        self.row("GENERIC", "verified file.md")
+        claim = "Verified file.md. Both reviewers have received the job."
+        for options in ({"fullyIdle": False}, {"continuationActive": True}, {"terminationReason": "USER_CANCELED"}):
+            self.assertEqual(self.stop(claim, **options), {})
+            self.assertIn("10", self.pending())
+        self.assertIn("Receipt", self.stop(claim)["reason"])
+        self.assertIn("10", self.pending())
+        self.assertEqual(self.call("Stop"), {})
+        self.assertEqual(self.stop("Verified file.md. Awaiting receipts.", continuationActive=True), {})
+        self.assertFalse(self.pending())
+
     def test_progress_overrides_prerequisite_hash_only_once(self):
         self.enter("initialize this project, check how many executors are needed")
         self.checklist()

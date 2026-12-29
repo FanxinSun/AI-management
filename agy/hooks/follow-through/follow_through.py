@@ -27,6 +27,7 @@ TAIL = 512 * 1024
 MAX_TAIL = 4 * 1024 * 1024
 STALE_PENDING_SEC = 7200
 BRIDGE = runpy.run_path(str(Path(__file__).resolve().parents[3] / "general/tools/_bridge_tags.py"))["BRIDGE_TAG"]
+COORD = runpy.run_path(str(Path(__file__).with_name("coordination.py")))
 RESUME = re.compile(r"^(?:resume|continue|keep going|carry on|go on)[.! ]*$", re.I)
 REPEAT = re.compile(r"^(?:still (?:not|nothing|waiting)|why (?:haven't|hasn't|isn't)|any update\b)", re.I)
 CANCEL = re.compile(r"^(?:stop|cancel(?: it| that| the request)?|never mind|nevermind|forget it|do not proceed)[.! ]*$", re.I)
@@ -381,6 +382,8 @@ def process(state, event, rows, data, last_cp=0, direct_only=False):
     if new:
         state["input"] = identifier
         state["prompt"] = prompt
+        state.pop("claim_reminded", None)
+        state.pop("coordination_notice", None)
         if historical:
             key = None
         elif CANCEL.match(request) or PAUSE.match(request):
@@ -415,6 +418,11 @@ def process(state, event, rows, data, last_cp=0, direct_only=False):
         state["current"] = key
     item = pending.get(key)
     if not stop:
+        if not historical and request and (new or start or cp_now > cp_prev or not state.get("coordination_notice")):
+            guidance = COORD["guidance"](state, identifier, request, rows, BRIDGE, new)
+            if guidance:
+                notes.append(guidance)
+                state["coordination_notice"] = True
         if pending and (not bridge or request.lower().startswith("[from agy-auto-resume]")):
             pending_view = {k: (v.get("phase"), bool(v.get("external"))) for k, v in pending.items()}
             pending_sig = json.dumps([pending_view, cp_now], sort_keys=True)
@@ -444,14 +452,28 @@ def process(state, event, rows, data, last_cp=0, direct_only=False):
 
     if data.get("terminationReason", "NO_TOOL_CALL") != "NO_TOOL_CALL":
         return {}
-    if not item and not (bridge and pending):
-        return {}
     if item and item["phase"] == "paused":
         return {}
     answer = next((r["content"].strip() for r in reversed(rows)
                    if r.get("type") == "PLANNER_RESPONSE" and not r.get("tool_calls")
                    and isinstance(r.get("content"), str) and r["content"].strip()), "")
+    # A status question, numbered correction or bridge update can have no
+    # open action. Check the report before accepting any unrelated receipt.
     prose = clean_prose(answer)
+    if (answer and request and not CANCEL.match(request) and not PAUSE.match(request)
+            and not BLOCK.search(prose)):
+        reason = COORD["correction"](request, rows, answer, BRIDGE)
+        if reason:
+            if (data.get("fullyIdle") is False or data.get("continuationActive")
+                    or state.get("claim_reminded") == identifier
+                    or (item and item.get("reminded") == identifier)):
+                return {}
+            state["claim_reminded"] = identifier
+            if item:
+                item["reminded"] = identifier
+            return {"decision": "continue", "reason": reason}
+    if not item and not (bridge and pending):
+        return {}
     if not answer:
         if (item and not bridge and data.get("fullyIdle") is not False
                 and not data.get("continuationActive") and item.get("reminded") != identifier):
