@@ -88,6 +88,23 @@ class QuietSidebarTests(unittest.TestCase):
         self.assertFalse(self.sb.current(latest))
         self.assertEqual(len(Path(self.paths["log"]).read_text().splitlines()), 2)
 
+    def test_filtered_worker_report_cannot_trigger_or_revive_deferred_open(self):
+        report = dict(id="2", kind="direct", question="rom lab-worker] [job] Complete.", answer="Verified.")
+        result = REPLY["record_and_ensure"]([report], open_only_if_new=True, state_dir=str(self.root))
+        self.assertEqual(result["action"], "noop")
+        self.ps.assert_not_called()
+        self.assertFalse(Path(self.paths["log"]).exists())
+
+        self.queue("1")
+        latest = self.queue("2")
+        # Simulate an older writer that misclassified the second entry.
+        path = Path(self.paths["log"])
+        first = path.read_text().partition("\n")[0]
+        path.write_text(first + "\n" + json.dumps(report) + "\n")
+        self.assertEqual(REPLY["_retry_open"](latest), "cancelled")
+        self.assertEqual(self.ps.call_count, 2)
+        self.assertEqual([r["id"] for r in REPLY["_load_entries"](str(path))], ["1"])
+
     def test_close_and_mute_cancel_even_after_unmute(self):
         with mock.patch.dict(REPLY, _tab_paths=lambda *a, **kw: self.paths,
                              _detect_caller_session=lambda **kw: ("agy", 0, "Lab Council", "", "")), \

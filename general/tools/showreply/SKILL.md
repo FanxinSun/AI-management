@@ -12,7 +12,7 @@ description: Show direct answers and pending user decisions in Windows Terminal.
 1. **The user asked directly.** Show the answer to the user's own question or instruction in this session. Open history or pin an answer when the user explicitly asks.
 2. **The user must decide now.** Show a specific pending approval or choice addressed to the user, even when an agent message prompted it. State the decision clearly.
 
-Never open, refresh, backfill, or pin routine agent reports, acknowledgments, dispatches, command handoffs, automated notices, or mentions of future or resolved gates. Treat a line with a `[from …]` tag anywhere as agent traffic. Preserve separate user lines queued with it. Let automatic delivery handle eligible replies once. Respect mute and close settings.
+Never open, refresh, backfill, or pin routine agent reports, acknowledgments, dispatches, command handoffs, automated notices, or mentions of future or resolved gates. Treat a line with a `[from …]` tag anywhere as agent traffic. This includes damaged sender tags at the start of a line, such as `rom lab-worker]`. Preserve separate user lines queued with it. Let automatic delivery handle eligible replies once. Respect mute and close settings.
 
 Automatic delivery is limited to **MoC, Committee, and Council** sessions in agy, Claude Code, and Codex. The Stop hook and agy statusline use the same filter. `AI_MGMT_SHOWREPLY_ALL=1` broadens session eligibility only. The `--direct-only` setting keeps agy acknowledgments terse while allowing both cases above. The default 22pt view shows an abstract. Press `f` for full text or `c` to copy.
 

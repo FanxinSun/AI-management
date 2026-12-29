@@ -9,6 +9,7 @@ import itertools
 import json
 import os
 import re
+import runpy
 import sys
 import tempfile
 import time
@@ -25,7 +26,7 @@ LIMIT = 24000
 TAIL = 512 * 1024
 MAX_TAIL = 4 * 1024 * 1024
 STALE_PENDING_SEC = 7200
-BRIDGE = re.compile(r"\[from[ \t]+[^]\r\n]+]", re.I)
+BRIDGE = runpy.run_path(str(Path(__file__).resolve().parents[3] / "general/tools/_bridge_tags.py"))["BRIDGE_TAG"]
 RESUME = re.compile(r"^(?:resume|continue|keep going|carry on|go on)[.! ]*$", re.I)
 REPEAT = re.compile(r"^(?:still (?:not|nothing|waiting)|why (?:haven't|hasn't|isn't)|any update\b)", re.I)
 CANCEL = re.compile(r"^(?:stop|cancel(?: it| that| the request)?|never mind|nevermind|forget it|do not proceed)[.! ]*$", re.I)

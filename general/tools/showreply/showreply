@@ -22,6 +22,7 @@ import importlib.util
 import json
 import os
 import re
+import runpy
 import select
 import shlex
 import shutil
@@ -83,7 +84,6 @@ _STRIP_XML_RE = re.compile(
     re.S | re.I,
 )
 _USER_REQ_RE = re.compile(r"<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>", re.S)
-_BRIDGE_TAG_RE = re.compile(r"\[from[ \t]+([^\]\r\n]+)\]", re.I)
 _PIPE_LINE_RE = re.compile(r"^\s*\[(?:DOWNLOAD|PIPELINE)\b[^\]\n]*\]")
 _SEAT_PROOF_RE = re.compile(r"\(proof\s+[AB],\s*seat-proof-\d+-\d+\)", re.I)
 _SYSTEM_PREFIXES = (
@@ -104,6 +104,7 @@ if not _helper.is_file():
 _spec = importlib.util.spec_from_file_location("_wt_sidebar", _helper)
 sidebar = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(sidebar)
+_BRIDGE_TAG_RE = runpy.run_path(str(_helper.with_name("_bridge_tags.py")))["BRIDGE_TAG"]
 _terminal = sidebar.Terminal("SHOWREPLY", POWERSHELL)
 _run_ps_helper = _terminal.run
 _MANAGEMENT_NAME = sidebar.MANAGEMENT_NAME
@@ -134,10 +135,9 @@ def extract_direct_user_text(raw):
             if kept and kept[-1] != "":
                 kept.append("")
             continue
-        # send_to_tty flattens each message to one line. AGY can rotate that
-        # line in the input buffer, leaving the sender tag after the report's
-        # tail. No part of that line proves a human asked anything. Separate
-        # queued lines can still contain real user requests.
+        # send_to_tty flattens each message to one line. AGY can rotate
+        # that line or lose its first characters before either transcript
+        # is written. Keep separate queued user lines eligible.
         if _BRIDGE_TAG_RE.search(s) or _PIPE_LINE_RE.match(s):
             continue
         if any(s.startswith(p) for p in _SYSTEM_PREFIXES):
@@ -214,11 +214,13 @@ def _resolve_agy_full_content(transcript_path, step_index, fallback_content, row
 
 
 def _extract_bridge_sender(raw_inputs):
-    """Return unique [from <sender>] tag(s) from bridge inputs (excluding trivial wrapper)."""
+    """Return sender labels from intact or clipped bridge inputs."""
     senders = []
     for raw in raw_inputs:
-        for m in _BRIDGE_TAG_RE.finditer(str(raw or "")):
-            tag = m.group(1).strip()
+        text = str(raw or "")
+        request = _USER_REQ_RE.search(text)
+        for m in _BRIDGE_TAG_RE.finditer(request.group(1) if request else text):
+            tag = (m.group(1) or m.group(2)).strip()
             if tag.lower() == "agy-auto-resume":
                 continue
             if tag not in senders:
@@ -1445,6 +1447,22 @@ def _recent_ids(log_path, limit=30):
     return seen
 
 
+def _visible_entry(entry):
+    """Recheck direct entries from older writers without changing saved history."""
+    question = str(entry.get("question") or "")
+    if entry.get("kind") != "direct" or not _BRIDGE_TAG_RE.search(question):
+        return entry
+    direct = extract_direct_user_text(question)
+    if direct:
+        return dict(entry, question=direct)
+    # A mislabelled input can still have prompted a genuine decision.
+    is_gate, label, _ = detect_user_gate_prompt(entry.get("answer"))
+    if is_gate:
+        sender = _extract_bridge_sender([question])
+        return dict(entry, kind="gate", question=f"{label} (after {sender})" if sender else label)
+    return None
+
+
 def _append_entries(log_path, entries):
     if not entries:
         return 0
@@ -1514,10 +1532,15 @@ def record_and_ensure(
     start_full=False,
     state_dir=None,
     _pending=None,
+    _trigger_id=None,
 ):
     """Persist direct-answer entries for the session's tab and ensure its sidebar is open."""
     if is_management_session(session_name, pid):
         return {"ok": True, "action": "excluded_ai_management"}
+    if entries:
+        entries = [visible for entry in entries if (visible := _visible_entry(entry))]
+        if not entries:
+            return {"ok": True, "action": "noop"}
     if state_dir is None:
         state_dir = os.path.expanduser(os.environ.get("AI_MGMT_SHOWREPLY_DIR") or STATE_DIR)
     start_pid = pid or None
@@ -1530,6 +1553,12 @@ def record_and_ensure(
         if _pending and (_pending["lock"] != paths["lock"] or _pending["socket"] != interop_sock
                          or not sidebar.current(_pending)):
             return {"ok": True, "action": "cancelled"}
+        if _pending and _trigger_id:
+            # A deferred automatic open belongs to its triggering entry.
+            # An earlier, valid question cannot justify opening for a filtered report.
+            latest = _tail_jsonl_rows(paths["log"], max_bytes=MAX_TAIL_WINDOW)
+            if not latest or latest[-1].get("id") != _trigger_id or not _visible_entry(latest[-1]):
+                return {"ok": True, "action": "cancelled"}
         added = _append_entries(paths["log"], entries)
 
         if force_open and os.path.exists(paths["mute"]):
@@ -1671,6 +1700,8 @@ def record_and_ensure(
         if info.get("action") == "deferred":
             options = dict(brand=brand, pid=pid, session_name=session_name, conv_id=conv_id,
                            pane_size=pane_size, start_full=start_full, state_dir=state_dir)
+            if open_only_if_new and entries:
+                options["_trigger_id"] = entries[-1].get("id")
             if not _pending and not sidebar.defer(SELF, paths["lock"], interop_sock, pid, info,
                                                   options, paths["mute"]):
                 return {"ok": False, "error": "cannot queue sidebar", "log": paths["log"]}
@@ -2780,13 +2811,9 @@ def _load_entries(log_path):
                     obj = json.loads(s)
                     if not isinstance(obj, dict):
                         continue
-                    # Hide misclassified legacy entries without rewriting logs.
-                    if obj.get("kind") == "direct" and _BRIDGE_TAG_RE.search(str(obj.get("question") or "")):
-                        question = extract_direct_user_text(obj["question"])
-                        if not question:
-                            continue
-                        obj["question"] = question
-                    entries.append(obj)
+                    visible = _visible_entry(obj)
+                    if visible:
+                        entries.append(visible)
                 except ValueError:
                     continue
     except OSError:

@@ -5,11 +5,12 @@ set -euo pipefail
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 SRC_BIN="$SCRIPT_DIR/showreply"
 SRC_SIDEBAR="$SCRIPT_DIR/../_wt_sidebar.py"
+SRC_TAGS="$SCRIPT_DIR/../_bridge_tags.py"
 SRC_SKILL="$SCRIPT_DIR/SKILL.md"
 SKILL_NAME="showreply"
 
-if [ ! -f "$SRC_SIDEBAR" ] || [ ! -f "$SRC_BIN" ] || [ ! -f "$SRC_SKILL" ]; then
-  echo "error: missing _wt_sidebar.py, showreply or SKILL.md in $SCRIPT_DIR" >&2
+if [ ! -f "$SRC_SIDEBAR" ] || [ ! -f "$SRC_TAGS" ] || [ ! -f "$SRC_BIN" ] || [ ! -f "$SRC_SKILL" ]; then
+  echo "error: missing _wt_sidebar.py, _bridge_tags.py, showreply or SKILL.md in $SCRIPT_DIR" >&2
   exit 1
 fi
 
@@ -18,6 +19,8 @@ DST_BIN="$LOCAL_BIN_DIR/showreply"
 mkdir -p "$LOCAL_BIN_DIR"
 install -m 0644 "$SRC_SIDEBAR" "$LOCAL_BIN_DIR/_wt_sidebar.py"
 diff -u "$SRC_SIDEBAR" "$LOCAL_BIN_DIR/_wt_sidebar.py"
+install -m 0644 "$SRC_TAGS" "$LOCAL_BIN_DIR/_bridge_tags.py"
+diff -u "$SRC_TAGS" "$LOCAL_BIN_DIR/_bridge_tags.py"
 install -m 0755 "$SRC_BIN" "$DST_BIN"
 echo "installed $DST_BIN"
 

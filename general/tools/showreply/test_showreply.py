@@ -107,6 +107,57 @@ class ShowReplyTests(unittest.TestCase):
                                                     "content": [{"type": "text", "text": text}]}}) + "\n")
             self.assertEqual(sr.extract_codex_turns(path), [])
 
+    def test_missing_start_of_sender_tag(self):
+        # Terminal input can lose the first characters before AGY writes
+        # either transcript. There is no truncated_fields marker in this case.
+        for sender in ("lab-modeling-executor", "peer_2.0", "agy:123", "user@pts/3", "user@not a tty"):
+            message = f"[from {sender}] [job-5] Complete. Report attached."
+            for lost in range(len("[from ") + 1):
+                report = message[lost:].lstrip()
+                with self.subTest(sender=sender, lost=lost):
+                    self.assertEqual(sr.extract_direct_user_text(report), "")
+                    self.assertEqual(sr.extract_direct_user_text(f"ETA?\n{report}\nWhy?"), "ETA?\nWhy?")
+                    self.assertFalse(sr.detect_user_gate_prompt(report + " Please approve the upload.")[0])
+        for prompt in ("rom size?", "from where?", "from [source] to [target]", "Why does a[i] fail?",
+                       "[job-5] What changed?", "Please explain rom peer] in the screenshot."):
+            self.assertEqual(sr.extract_direct_user_text(prompt), prompt)
+
+    def test_lost_prefix_stop_sync_history_and_gate(self):
+        report = "[from lab-modeling-executor] [job-5] Complete. Checks passed."[2:]
+        routine = "Verified and dispatched the next job."
+        with tempfile.TemporaryDirectory() as td, \
+             mock.patch.dict(os.environ, AI_MGMT_SHOWREPLY_OFF="0", AI_MGMT_SHOWREPLY_ALL="1"):
+            path = os.path.join(td, "transcript.jsonl")
+            prompt = "<USER_REQUEST>\n" + report + "\n</USER_REQUEST>"
+            rows = [{"step_index": 1, "type": "USER_INPUT", "content": "Earlier question?"},
+                    {"step_index": 2, "type": "PLANNER_RESPONSE", "content": "Earlier answer."},
+                    {"step_index": 3, "type": "USER_INPUT", "content": prompt},
+                    {"step_index": 4, "type": "PLANNER_RESPONSE", "content": routine}]
+            with open(path, "w") as f:
+                f.writelines(json.dumps(row) + "\n" for row in rows)
+            with mock.patch.object(sr, "_detect_caller_session", return_value=("agy", 101, "Lab MoC", "c1", path)), \
+                 mock.patch.object(sr, "record_and_ensure") as record, mock.patch("builtins.print"):
+                self.assertIsNone(sr.on_stop("agy", 101, "Lab MoC", transcript_path=path, state_dir=td))
+                self.assertEqual(sr.main(["--sync-pid", "101"]), 0)
+                record.assert_not_called()
+            turns = sr.extract_agy_turns(path, limit=5, backfill=True)
+            self.assertEqual([t[1] for t in turns], ["Earlier question?"])
+            with open(path, "a") as f:
+                f.write(json.dumps(dict(rows[2], step_index=5)) + "\n")
+                f.write(json.dumps(dict(rows[3], step_index=6, content="Do you approve the upload?")) + "\n")
+            gate, = sr.extract_agy_turns(path, include_kind=True)
+            self.assertEqual(gate[4], "gate")
+            self.assertIn("after lab-modeling-executor", gate[1])
+
+            history = [{"kind": "direct", "question": report, "answer": routine},
+                       {"kind": "direct", "question": report + "\nETA?", "answer": "Soon."},
+                       {"kind": "direct", "question": report, "answer": "Do you approve the upload?"}]
+            with open(path, "w") as f:
+                f.writelines(json.dumps(row) + "\n" for row in history)
+            self.assertEqual([(r["question"], r["kind"]) for r in sr._load_entries(path)],
+                             [("ETA?", "direct"), (gate[1], "gate")])
+            self.assertEqual(sr._tail_jsonl_rows(path), history)
+
     def test_clipped_bridge_does_not_create_a_question(self):
         with tempfile.TemporaryDirectory() as td:
             path = os.path.join(td, "transcript.jsonl")
