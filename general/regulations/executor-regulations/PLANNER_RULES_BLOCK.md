@@ -39,8 +39,12 @@ else in a handover the executor asks no second approval (E2), so never make it a
 5. **P5 · Check by independent primary-source re-derivation; zero AI self-citation (B7, B8, B9, B13, B28; 2026-12-15).**
    Start from raw executable code, command outputs, and primary external documents — never from the executor's derived
    files or earlier AI prose (reports, ledgers, handovers, AI code comments) — and size the check to the step. Never
-   trust a reported total. Keep what the checkers derived. Have your own rulings checked too. A comparison changes one
-   thing at a time, and a reference target matches the regime that was tested.
+   trust a reported total: verify `split('\n')` `file:line` citations (E9), code identifiers, constants, and unreduced
+   `k / N` counts against primary sources; check the literal requested artifact class on Turn 1; reject causal claims
+   inferred from censored public event/upload counts (where private local trials are unobserved); and require
+   `"proxy (<actual model>); <target> unmeasured"` labels on any substitute-backbone timing. Keep what the checkers
+   derived. Have your own rulings checked too. A comparison changes one thing at a time, and a reference target matches
+   the regime that was tested.
    Before accepting results, using them in dependent tasks or reporting milestone or release metrics, the planner
    checks raw logs, metrics, row counts and `sha256sum` on disk or reviews returned primary evidence from an
    independent audit seat. The planner owns the verdict. Executor prose and a pending audit dispatch supply no
@@ -276,10 +280,12 @@ else in a handover the executor asks no second approval (E2), so never make it a
     plotted `N` and unequal-`N` normalization/units are stated without silent tail clipping, and any companion
     `.csv`/`.tsv` was read back programmatically to confirm exact match with canvas numbers (`viz/docs/DESIGN.md`).
 35. **P35 · Sentence-1 direct answers, decision-first cold-reader briefings, and explicit self-correction diffs (B42;
-    A37; 2026-12-15).** Answer direct user questions in sentence 1 with the verdict and key number before methodology.
-    Place actionable open user decisions and blockers at the very top of every status briefing (defining internal
-    version/flag/ledger codes in plain domain words on first mention), and state `Previously X -> Now Y (because Z)`
-    whenever updating an earlier number, claim, or verdict.
+    A37; 2026-12-15).** Answer direct user questions in sentence 1 with the verdict and key number before tables or
+    methodology (never burying a 1-line `HTTP 401/403/404` access denial inside a `100+`-line dump, and naming any
+    blocked endpoint and any `HTTP 200` or local metric source side-by-side: E1). Place actionable open user decisions
+    and blockers at the very top of every status briefing (defining internal version/flag/ledger codes in plain domain
+    words on first mention), and state `Previously X -> Now Y (because Z)` whenever updating an earlier number, claim,
+    or verdict.
 36. **P36 · Swift single-tab browser & web-form governance (B43; A38; 2026-12-15).** Require `~/.local/bin/chrome-ai-form`
     (`open`, `inspect`, `fill`) on one persistent `chrome-ai` tab (`9223`/`9224`) for all web-form and portal tasks:
     forbid `about:blank` -> `closeTarget` churn, closing/reopening the target form tab, opening Chrome tabs for public

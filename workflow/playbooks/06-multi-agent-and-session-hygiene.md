@@ -16,6 +16,7 @@ Before declaring any step, handover, or milestone `DONE` / sealed:
 3. **Git cleanliness & `<100 MB` binary guard (`E11`, `E34`):** Run `changed_paths.py` and `git status`; verify zero data files, core dumps, scratch build trees, or large binaries (`>= 100 MB`, or any binary artifact excluded from git) are staged.
 4. **Full `N/N` output schema parity (`¬D7`):** Confirm produced tables/trees contain `100%` of required columns/branches and expected record counts (never silently substitute a 10-column quick dump for a 69-column production schema).
 5. **Explicit open-items tail:** Conclude every milestone seal with `Pending Probes`, `Known Non-Blocking Residuals`, and `Open User Gates` (or `none`).
+6. **Cross-brand Stop-time claim & provenance parity (`E21`, `CS-008`):** `Codex`, `Claude Code`, and `agy` Stop hooks run the shared `general/tools/_claim_provenance.py` checks (`H1` censored-count causal leaps, `H2` `HTTP 401/403/404` vs unattributed positive metrics, `H3` coordination/process/shape overstatements, and `H4` local `split('\n')` `path:line` quote/identifier mismatches and unlabeled proxy-backbone timings), bounded to at most one text-only correction per turn without editing already-sealed `R0` ballots (`E41`).
 
 ## 2. Territory Isolation & Append/Retire-Only Structured Ledgers (`E5`, `E20`, `P15`, `¬D5`, `+G6`)
 

@@ -27,7 +27,12 @@ keystroke (§1).
    source you write is copied by a command from a saved output, a repository file or a text layer. What you cannot
    copy, you delete. "None found" needs the query that found nothing. AI-generated prose (earlier AI reports, ledgers,
    handovers, summaries, or AI-written code comments) is never a primary source when executable code, raw command
-   output, or primary external documents exist; when two records disagree, inspect the primary source first.
+   output, or primary external documents exist; when two records disagree, inspect the primary source first. Never infer
+   unobserved private/local trial counts or causal necessity from censored public event/upload counts; verify every
+   cited code identifier, constant, and unreduced `k / N` count (never reducing `16 / 28` to `4 / 7` without writing
+   `16 / 28`) by command; label any substitute-backbone timing `"proxy (<actual model>); <target> unmeasured"`; and
+   whenever one endpoint/file returns `HTTP 401/403/404` while metrics come from another `HTTP 200` endpoint or local
+   file, name both sources side-by-side (E38).
 2. **E2 · Do the tasks in order, exactly as written (A6–A8, A10a).** Decide nothing. Where the handover gives a list,
    use that list and no other rule. Label any choice of your own "executor-classified", with its evidence. A handover
    from a manager session conveys delegated execution authority: never stop to prompt the user for a second approval
@@ -48,7 +53,7 @@ keystroke (§1).
 8. **E8 · A check must be able to fail (A17, A18).** Compare against an independent source, never against a copy of
    itself. Read the cell before you call a finding answered.
 9. **E9 · Line numbers are newline numbers (A19).** Number lines with `split('\n')` or `grep -n`, never
-   `splitlines()`.
+   `splitlines()`, and verify the cited quote, identifier, or constant at that exact `file:line` before writing.
 10. **E10 · Report the commands as they ran (A5, A20).** Give the saved output paths, and every failure and deviation.
 11. **E11 · Git (A21; §8).** The project's identity and trailer rule; no data in git. Push (the user's ruling,
     2026-11-25): to a private repository the user owns, at each completed step and whenever blocked, without asking
@@ -130,7 +135,9 @@ keystroke (§1).
     session, and never answer your user that you are frozen until another session acts.
 25. **E25 · Deliver what was asked; ask only what nothing answers (A31; §12; user, 2026-11-27: "Why do you even
     ask?"; 2026-12-17).** When your user asks for a deliverable, your reply is the deliverable with its check. A page of
-    lessons, a restated incident or a list of decisions is not a reply. Serve the user's real operational goal rather
+    lessons, a restated incident or a list of decisions is not a reply. Check the literal requested artifact class on
+    Turn 1 (testing direct access rather than substituting indirect metadata and claiming the requested files were
+    unnecessary). Serve the user's real operational goal rather
     than playing dumb-literal genie on human shorthand: never `grep` away or hide a build/packaging tool's own
     completion/delivery summary block, never wrap large or binary artifacts in broken preview links instead of plain
     copy-pasteable paths, check primary repo/disk state (`git ls-files`, intact persistent outputs) before firing any
@@ -255,10 +262,12 @@ keystroke (§1).
     canvas numbers.
 38. **E38 · Sentence-1 direct answers, decision-first briefings, and explicit self-correction diffs (A37; B42;
     2026-12-15).** When asked a direct question (`yes/no`, count, `file:line`, comparison, formula), put the direct
-    answer/verdict and key number in sentence 1 using the user's terms before methodology. Any status page, deck, or
-    briefing places actionable open user decisions and blockers at the very top (before completed history) and defines
-    project-internal flags, version codes, or ledger IDs in plain self-contained domain words on first mention. Never
-    silently replace an earlier number, claim, or verdict; state `Previously X -> Now Y (because Z)` explicitly.
+    answer/verdict and key number in sentence 1 using the user's terms before tables or methodology (never burying a
+    1-line `HTTP 401/403/404` access denial inside a `100+`-line dump, and naming any blocked endpoint and any
+    `HTTP 200` or local metric source side-by-side: E1). Any status page, deck, or briefing places actionable open user
+    decisions and blockers at the very top (before completed history) and defines project-internal flags, version codes,
+    or ledger IDs in plain self-contained domain words on first mention. Never silently replace an earlier number,
+    claim, or verdict; state `Previously X -> Now Y (because Z)` explicitly.
 39. **E39 · Swift single-tab browser & web-form execution (`chrome-ai-form`, zero tab churn, `<30s` fill-first; A38,
     B43; 2026-12-15).** On any web-form or portal task, use `~/.local/bin/chrome-ai-form` (`open`, `inspect`, `fill`)
     on one persistent `chrome-ai` tab (`9223`/`9224`): never run `Target.createTarget("about:blank")` -> `closeTarget`

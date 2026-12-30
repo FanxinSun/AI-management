@@ -13,6 +13,7 @@
 - Supporting `file:line` links, command receipts, and concise derivation follow in sentence 2+.
 - Never make the user read three paragraphs of methodology to excavate a single number, and never pad an answer with defensive narratives about earlier agent-caused bugs — state the root cause in one plain sentence and show the verified fix.
 - **Dedicated direct-answer turns in multi-agent supervisors (CS-007).** Answer the user first in a separate visible turn. Never fold a delayed answer into a reply processing multiple `[from ...]` worker reports. Sidebar extractors can keep a mixed message together or suppress the entire routine bridge turn.
+- **Lead with the verdict before tables, and attribute blocked vs valid sources side-by-side (`E1`, `E38`, `P35`, `CS-008`):** Never bury a `1`-line negative access finding (`HTTP 401/403/404`, `0` accessible files) inside a `100+`-line table dump. Whenever one endpoint or artifact class is blocked (`HTTP 401/403/404`) while quantitative metrics in the same reply come from a distinct `HTTP 200` summary endpoint or local file, name both sources side-by-side (`"/files/<id> returned HTTP 401 (0 files accessible); the 35.6% 1s gap comes from per-column fields on HTTP 200 /summary"`) and state unreduced `k / N` counts alongside percentages.
 
 ## 2. Explicit Self-Correction Diffs (`E38`, `P35`, `¬D3`)
 

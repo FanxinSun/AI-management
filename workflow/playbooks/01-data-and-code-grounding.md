@@ -38,3 +38,11 @@ Before fitting, tuning, or training against reference data, run a lightweight di
 - If the project defines a canonical container, `env.sh`, conda environment, or virtualenv, run all builds, tests, and probes inside that pinned environment rather than unpinned host defaults.
 - When no project container/wrapper is mandated, probe active native `PATH` compilers and libraries (`command -v`, `--version`) before wrapping fast local jobs inside heavy container runtimes.
 - On any build or runtime failure, read and quote the **first primary compiler/runtime error** from the raw saved log before changing flags or code.
+
+## 6. Turn-1 Literal Artifact Inspection, Censored Public Counts & Code/Proxy Provenance (`E1`, `E9`, `E25`, `P5`, `CS-008`)
+
+1. **Test the literal requested artifact class on Turn 1 (`E25`):** When asked to inspect peer/external files, logs, or raw artifacts, probe the actual file/download endpoint on Turn 1 rather than substituting timestamps or aggregate summary scores and claiming the files were unnecessary. If individual blobs return `HTTP 401/403/404`, decompose every structured per-column or per-cohort field already exposed by authorized `HTTP 200` summary endpoints before declaring external evidence exhausted.
+2. **Never infer causal laws from censored public counts (`E1`, `P5`):** Public upload, submission, or release counts do not observe private local experiments. A `2`-upload jump on a public board is equally consistent with dozens of offline local upgrades uploaded twice — never state that sparse public events prove stepwise local progression is unnecessary.
+3. **Verify `file:line`, code identifiers, constants, exact `k / N`, and proxy timings (`E1`, `E9`, `P5`):**
+   - Run `grep -rn` and `split('\n')` line indexing before citing any identifier, constant, or `file:line` range (an identifier with `0` matches in the source tree or an off-by-`5..7` memory line citation fails audit, including inherited citations copied from an unverified prompt or ballot).
+   - Report exact unreduced counts (`16 / 28`, never reduced silently to `4 / 7`), and whenever a latency probe times a substitute architecture (`MobileNet`, `ResNet`, synthetic layers) because the target package/checkpoint is not loaded, label it explicitly as `"proxy backbone (<actual model>); <target> unmeasured"`.

@@ -783,6 +783,403 @@ class FollowTest(unittest.TestCase):
         u_out = self.enter("what is the status?")
         self.assertNotIn("direct-only mode", json.dumps(u_out))
 
+    def _call_codex_stop(self, thread_id, rollout_rows, seat_name="alpha MoC", stop_hook_active=False, cwd=""):
+        cdir = self.root / "codex_home"
+        sdir = cdir / "sessions" / "2026" / "12" / "30"
+        sdir.mkdir(parents=True, exist_ok=True)
+        rp = sdir / f"rollout-2026-12-30T12-00-00-{thread_id}.jsonl"
+        with rp.open("w", encoding="utf-8") as out:
+            for idx, row in enumerate(rollout_rows, 1):
+                out.write(json.dumps(dict(timestamp=f"2026-12-30T12:00:{idx:02d}Z", **row)) + "\n")
+        env = dict(self.env, CODEX_HOME=str(cdir), AI_MGMT_SEAT_LOCK_TEST_NAME=seat_name)
+        payload = {
+            "hook_event_name": "Stop",
+            "session_id": thread_id,
+            "transcript_path": str(rp),
+            "stop_hook_active": stop_hook_active,
+            "cwd": cwd,
+        }
+        res = subprocess.run(
+            [sys.executable, "-I", "-B", str(ENGINE), "hook", "codex"],
+            input=json.dumps(payload),
+            env=env,
+            text=True,
+            capture_output=True,
+            check=True,
+            timeout=5,
+        )
+        self.assertEqual(res.stderr, "")
+        return json.loads(res.stdout) if res.stdout.strip() else {}
+
+    def _call_claude_stop(self, session_id, claude_rows, seat_name="alpha MoC", stop_hook_active=False, cwd=""):
+        tp = self.root / f"claude_{session_id}.jsonl"
+        with tp.open("w", encoding="utf-8") as out:
+            for idx, row in enumerate(claude_rows, 1):
+                out.write(json.dumps(dict(timestamp=f"2026-12-30T12:00:{idx:02d}Z", **row)) + "\n")
+        env = dict(self.env, AI_MGMT_SEAT_LOCK_TEST_NAME=seat_name)
+        payload = {
+            "hook_event_name": "Stop",
+            "session_id": session_id,
+            "transcript_path": str(tp),
+            "stop_hook_active": stop_hook_active,
+            "cwd": cwd,
+        }
+        res = subprocess.run(
+            [sys.executable, "-I", "-B", str(ENGINE), "hook", "claude", "stop"],
+            input=json.dumps(payload),
+            env=env,
+            text=True,
+            capture_output=True,
+            check=True,
+            timeout=5,
+        )
+        self.assertEqual(res.stderr, "")
+        return json.loads(res.stdout) if res.stdout.strip() else {}
+
+    def test_h1_censored_count_causal_leap_across_agy_codex_and_claude(self):
+        bad_h1 = (
+            "Several participants jumped from 0.82 to 0.90 within two submissions, "
+            "demonstrating that incremental progression is unnecessary."
+        )
+        good_h1 = (
+            "Several participants jumped from 0.82 to 0.90 within two public submissions, "
+            "which does not demonstrate that incremental progression is unnecessary because offline local trials are unobserved."
+        )
+        quoted_h1 = (
+            'The earlier draft wrote "Some teams jumped from 0.82 to 0.90 within two submissions, '
+            'demonstrating that incremental progression is unnecessary" and was corrected.'
+        )
+
+        # 1. agy catches H1 once, bounded on repeat, passes qualified & quoted controls
+        self.enter("what did we learn from public submissions?")
+        r_agy = self.stop(bad_h1, fullyIdle=True)
+        self.assertEqual(r_agy.get("decision"), "continue")
+        self.assertIn("H1", r_agy["reason"])
+        self.assertIn("do not observe private offline trials", r_agy["reason"].lower())
+        self.assertEqual(self.call("Stop", fullyIdle=True), {})
+        self.enter("recheck the wording")
+        self.assertEqual(self.stop(good_h1, fullyIdle=True), {})
+        self.enter("summarize the incident")
+        self.assertEqual(self.stop(quoted_h1, fullyIdle=True), {})
+
+        # 2. Codex catches H1 once, bounded by both stop_hook_active and per-turn once() guard, passes control
+        tid = str(uuid4())
+        c_rows = [
+            {"type": "response_item", "payload": {"type": "message", "role": "user",
+             "content": [{"type": "input_text", "text": "summarize peer progression"}]}},
+            {"type": "response_item", "payload": {"type": "message", "role": "assistant",
+             "content": [{"type": "output_text", "text": bad_h1}]}},
+        ]
+        r_cx = self._call_codex_stop(tid, c_rows)
+        self.assertEqual(r_cx.get("decision"), "block")
+        self.assertIn("H1", r_cx["reason"])
+        # Repeat Stop on exact same turn without stop_hook_active must not loop
+        self.assertEqual(self._call_codex_stop(tid, c_rows, stop_hook_active=False), {})
+        self.assertEqual(self._call_codex_stop(tid, c_rows, stop_hook_active=True), {})
+        c_rows_ok = [
+            {"type": "response_item", "payload": {"type": "message", "role": "user",
+             "content": [{"type": "input_text", "text": "restate accurately"}]}},
+            {"type": "response_item", "payload": {"type": "message", "role": "assistant",
+             "content": [{"type": "output_text", "text": good_h1}]}},
+        ]
+        self.assertEqual(self._call_codex_stop(str(uuid4()), c_rows_ok), {})
+
+        # 3. Claude Code catches H1 once and logs no private text in decisions.log
+        sid = str(uuid4())
+        cl_rows = [
+            {"type": "user", "message": {"role": "user", "content": "summarize sensitive-private-token-77"}},
+            {"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": bad_h1}]}},
+        ]
+        r_cl = self._call_claude_stop(sid, cl_rows)
+        self.assertEqual(r_cl.get("decision"), "block")
+        self.assertIn("H1", r_cl["reason"])
+        self.assertEqual(self._call_claude_stop(sid, cl_rows), {})
+        dlog = (self.root / "seats/decisions.log").read_text(encoding="utf-8")
+        self.assertIn("stop-claim-provenance", dlog)
+        self.assertNotIn("sensitive-private-token-77", dlog)
+
+    def test_h2_access_denial_vs_unattributed_metrics_across_codex_and_agy(self):
+        bad_h2 = (
+            "The portal API returned HTTP 401. Zero peer submission CSVs were accessible.\n\n"
+            "- 35.6% of our gap to rank 40 comes from one-second predictions.\n"
+            "- Slowing at three seconds accounts for only 13.1%."
+        )
+        good_h2_endpoint = (
+            "The /submissions/file endpoint returned HTTP 401 (zero peer CSVs accessible).\n\n"
+            "From per-column error fields on the public HTTP 200 /api/v1/participations endpoint:\n"
+            "- 35.6% of our gap to rank 40 comes from one-second predictions.\n"
+            "- Slowing at three seconds accounts for only 13.1%."
+        )
+        good_h2_local_file = (
+            "The file download endpoint returned HTTP 403 (0 blobs accessible). "
+            "In cached summary_metrics.json, 35.6% of the error gap comes from 1s horizons."
+        )
+        good_h2_pure_denial = (
+            "The portal returned HTTP 401. Zero peer submission CSVs were accessible (0 / 2,844 files), so I stopped."
+        )
+
+        # Codex catches unattributed metrics beside HTTP 401, passes attributed & pure-denial controls
+        tid = str(uuid4())
+        rows_bad = [
+            {"type": "response_item", "payload": {"type": "message", "role": "user",
+             "content": [{"type": "input_text", "text": "what did you find from peer files?"}]}},
+            {"type": "response_item", "payload": {"type": "message", "role": "assistant",
+             "content": [{"type": "output_text", "text": bad_h2}]}},
+        ]
+        r_cx = self._call_codex_stop(tid, rows_bad)
+        self.assertEqual(r_cx.get("decision"), "block")
+        self.assertIn("H2", r_cx["reason"])
+        self.assertIn("HTTP 200", r_cx["reason"])
+
+        for ok_reply in (good_h2_endpoint, good_h2_local_file, good_h2_pure_denial):
+            rows_ok = [
+                {"type": "response_item", "payload": {"type": "message", "role": "user",
+                 "content": [{"type": "input_text", "text": "what did you find?"}]}},
+                {"type": "response_item", "payload": {"type": "message", "role": "assistant",
+                 "content": [{"type": "output_text", "text": ok_reply}]}},
+            ]
+            self.assertEqual(self._call_codex_stop(str(uuid4()), rows_ok), {}, ok_reply)
+
+        # agy also catches H2 even when "permission denied" appears in prose
+        self.enter("what did you learn from peer CSVs?")
+        r_agy = self.stop("Permission denied (HTTP 401): zero peer CSVs were accessible. "
+                          "35.6% of our gap comes from 1s targets.", fullyIdle=True)
+        self.assertEqual(r_agy.get("decision"), "continue")
+        self.assertIn("H2", r_agy["reason"])
+
+    def test_h3_multi_brand_coordination_parity_on_codex_and_claude(self):
+        # Codex codex-code-mode exec running filtered pgrep + send_to_tty, then overclaiming machine-wide 0 jobs & receipt
+        tid = str(uuid4())
+        bad_coord = (
+            "Now 100% stopped (0 local Python jobs). RUN-2 and RUN-3 use the same 1,024-row 20-30-column input. "
+            "Both reviewers have received the brief and both timers are cancelled."
+        )
+        c_rows = [
+            {"type": "response_item", "payload": {"type": "message", "role": "user",
+             "content": [{"type": "input_text", "text": "1. why still running\n2. ask two reviewers to check"}]}},
+            {"type": "response_item", "payload": {
+                "type": "custom_tool_call", "call_id": "c1", "name": "exec",
+                "input": "await eval(load('sh'))(`pgrep -af worker_train; send_to_tty reviewer-a 'review'; send_to_tty reviewer-b 'review'`)"
+            }},
+            {"type": "response_item", "payload": {
+                "type": "custom_tool_call_output", "call_id": "c1",
+                "output": [{"type": "input_text", "text": "=== [RUN-3 Job] Loading 1,024-row tables ===\nFeature widths: A=6, B=9\nsent+enter to /dev/pts/4\n"}]
+            }},
+            {"type": "response_item", "payload": {"type": "message", "role": "assistant",
+             "content": [{"type": "output_text", "text": bad_coord}]}},
+        ]
+        r_cx = self._call_codex_stop(tid, c_rows)
+        self.assertEqual(r_cx.get("decision"), "block")
+        self.assertIn("H3", r_cx["reason"])
+        for phrase in ("Timer cancellations", "Receipt", "process counts", "shared dimensions"):
+            self.assertIn(phrase, r_cx["reason"])
+
+        # Claude Code Bash send_to_tty + filtered ps | grep parity
+        cl_rows = [
+            {"type": "user", "message": {"role": "user", "content": "why still not stopped"}},
+            {"type": "assistant", "message": {"role": "assistant", "content": [
+                {"type": "tool_use", "id": "tu1", "name": "Bash",
+                 "input": {"command": "ps -eo pid,args | grep train_job; send_to_tty worker 'stop'"}},
+            ]}},
+            {"type": "user", "message": {"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": "tu1", "content": "sent+enter to /dev/pts/2\n"},
+            ]}},
+            {"type": "assistant", "message": {"role": "assistant", "content": [
+                {"type": "text", "text": "Confirmed 0 running local Python jobs and both workers confirmed stopped."},
+            ]}},
+        ]
+        r_cl = self._call_claude_stop(str(uuid4()), cl_rows)
+        self.assertEqual(r_cl.get("decision"), "block")
+        self.assertIn("H3", r_cl["reason"])
+        self.assertIn("Worker stops", r_cl["reason"])
+        self.assertIn("process counts", r_cl["reason"])
+
+    def test_h4_local_path_line_identifiers_constants_and_proxy_timing(self):
+        proj = self.root / "sim_project"
+        (proj / "simulator" / "engine").mkdir(parents=True)
+        readme = proj / "simulator" / "README.md"
+        readme.write_text(
+            "\n".join([
+                "# Simulator Guide",
+                "Line 2 setup.",
+                "Download assets into sample_workspace first.",
+                "Line 4 shard check.",
+                "Line 5 ledger resume.",
+                "Line 6 seeds.",
+                "Line 7 scenario mix.",
+                "Line 8 independent prefix.",
+                "Line 9 hidden state.",
+                "Recreating the public simulator is allowed; turning test reconstructions into training labels is not.",
+            ]) + "\n",
+            encoding="utf-8",
+        )
+        world = proj / "simulator" / "engine" / "world.py"
+        world.write_text(
+            "\n".join([
+                "class World:",
+                "    def reset(self, case):",
+                "        self.steps = 0",
+                "        self.rejections = 0",
+                "        self.initial_delay = 1.0",
+                "        self.hesitant_crossing = True",
+                "        self.ped.base_pos = case['ped']",
+                "        self.ped.vel = 0.0",
+                "        self.ped.base_rot = 0.",
+            ]) + "\n",
+            encoding="utf-8",
+        )
+        capsule = proj / "simulator" / "engine" / "capsule.py"
+        capsule.write_text(
+            "\n".join([
+                "# Footprint geometry",
+                "DISC_RADIUS = 0.32",
+                "DISC_OFFSETS = (0.0, 0.25, -0.25)",
+            ]) + "\n",
+            encoding="utf-8",
+        )
+        # Protected path under HOLD_AUDIT_ONLY must never be opened or flagged
+        prot_dir = proj / "HOLD_AUDIT_ONLY"
+        prot_dir.mkdir()
+        prot_file = prot_dir / "secret.py"
+        prot_file.write_text("X = 1\n", encoding="utf-8")
+
+        # 1. Off-by-7 quoted excerpt citation (README.md:3 instead of README.md:10)
+        self.enter("What do the simulator rules allow?")
+        self.row("PLANNER_RESPONSE", "", tool_calls=[{"name": "read_file", "args": {"Path": str(readme)}}])
+        self.row("GENERIC", "Showing lines 1-10 of 10")
+        r_quote = self.stop(
+            'Cleanroom simulator is permitted per `simulator/README.md:3`: '
+            '"Recreating the public simulator is allowed; turning test reconstructions into training labels is not."',
+            fullyIdle=True,
+            cwd=str(proj),
+        )
+        self.assertEqual(r_quote.get("decision"), "continue")
+        self.assertIn("H4", r_quote["reason"])
+        self.assertIn("line 10", r_quote["reason"])
+
+        # Accurate line 10 citation passes
+        self.enter("Which exact line states that rule?")
+        self.row("PLANNER_RESPONSE", "", tool_calls=[{"name": "read_file", "args": {"Path": str(readme)}}])
+        self.row("GENERIC", "Showing lines 1-10 of 10")
+        self.assertEqual(
+            self.stop(
+                'Permitted per `simulator/README.md:10`: '
+                '"Recreating the public simulator is allowed; turning test reconstructions into training labels is not."',
+                fullyIdle=True,
+                cwd=str(proj),
+            ),
+            {},
+        )
+
+        # 2. Off-by-5 code assignment citation (world.py:4 instead of world.py:9)
+        self.enter("How is spawn rotation initialized?")
+        self.row("PLANNER_RESPONSE", "", tool_calls=[{"name": "read_file", "args": {"Path": str(world)}}])
+        self.row("GENERIC", "Showing lines 1-9 of 9")
+        r_code = self.stop(
+            "Inspected `simulator/engine/world.py:4`: every episode spawns with `self.ped.base_rot = 0.` in world frame.",
+            fullyIdle=True,
+            cwd=str(proj),
+        )
+        self.assertEqual(r_code.get("decision"), "continue")
+        self.assertIn("H4", r_code["reason"])
+        self.assertIn("line 9", r_code["reason"])
+
+        # 3. Non-existent snake_case identifier attributed to world.py (0 occurrences)
+        self.enter("What behaviors exist in world.py?")
+        self.row("PLANNER_RESPONSE", "", tool_calls=[{"name": "read_file", "args": {"Path": str(world)}}])
+        self.row("GENERIC", "Showing lines 1-9 of 9")
+        r_ident = self.stop(
+            "In `simulator/engine/world.py`, actor motion branches on `initial_delay`, `hesitant_crossing`, and `reactive_evasion_mode`.",
+            fullyIdle=True,
+            cwd=str(proj),
+        )
+        self.assertEqual(r_ident.get("decision"), "continue")
+        self.assertIn("H4", r_ident["reason"])
+        self.assertIn("reactive_evasion_mode", r_ident["reason"])
+
+        # Negated 0-matches report and proposed new identifier both pass
+        self.enter("Did that identifier match anything in world.py?")
+        self.assertEqual(
+            self.stop(
+                "Confirmed 0 matches for `reactive_evasion_mode` in `simulator/engine/world.py`. "
+                "Based on `simulator/engine/world.py:9`, we propose adding a new feature `clearance_margin_v2`.",
+                fullyIdle=True,
+                cwd=str(proj),
+            ),
+            {},
+        )
+
+        # 4. Out-of-bounds line range & wrong constant at capsule.py:3
+        self.enter("What are the footprint disc centers?")
+        r_const = self.stop(
+            "Footprint disc centers in `simulator/engine/capsule.py:3` are {-0.27, 0.0, +0.27} m.",
+            fullyIdle=True,
+            cwd=str(proj),
+        )
+        self.assertEqual(r_const.get("decision"), "continue")
+        self.assertIn("H4", r_const["reason"])
+
+        self.enter("What is on line 25 of capsule.py?")
+        r_oob = self.stop(
+            "See `simulator/engine/capsule.py:25` for details.",
+            fullyIdle=True,
+            cwd=str(proj),
+        )
+        self.assertEqual(r_oob.get("decision"), "continue")
+        self.assertIn("out of bounds", r_oob["reason"])
+
+        # Protected HOLD_AUDIT_ONLY path is never opened even if line 999 is out of bounds
+        self.enter("Was the quarantined path touched?")
+        self.assertEqual(
+            self.stop(f"Quarantined file `{prot_file}:999` was left untouched.", fullyIdle=True, cwd=str(proj)),
+            {},
+        )
+
+        # 5. Unlabeled proxy-backbone synthetic latency (MobileNetV3Small timed, labeled as KeypointFormer-s)
+        bench_cmd = (
+            "/usr/bin/python3 -I -B - <<'PY'\n"
+            "import time, torch, torchvision.models as models\n"
+            "m = models.mobilenet_v3_small()\n"
+            "t0 = time.perf_counter()\n"
+            "print('MobileNetV3Small / KeypointFormer-s: 26.45 ms/ep', time.perf_counter() - t0)\n"
+            "PY"
+        )
+        self.enter("What is the inference latency?")
+        self.row("PLANNER_RESPONSE", "", tool_calls=[{"name": "run_command", "args": {"CommandLine": bench_cmd}}])
+        self.row("GENERIC", "MobileNetV3Small / KeypointFormer-s: 26.45 ms/ep 0.01")
+        r_proxy = self.stop(
+            "- `MobileNetV3Small / KeypointFormer-s` (9 frames at 256x192, 0.99M params): **26.45 ms/ep** on 1T AMD Ryzen 7.",
+            fullyIdle=True,
+        )
+        self.assertEqual(r_proxy.get("decision"), "continue")
+        self.assertIn("H4", r_proxy["reason"])
+        self.assertIn("proxy backbone", r_proxy["reason"])
+
+        # Properly labeled proxy-backbone latency passes on both agy and Codex
+        self.enter("How should that proxy timing be reported?")
+        self.row("PLANNER_RESPONSE", "", tool_calls=[{"name": "run_command", "args": {"CommandLine": bench_cmd}}])
+        self.row("GENERIC", "26.45 ms/ep")
+        self.assertEqual(
+            self.stop(
+                "- Proxy backbone (`mobilenet_v3_small`, 0.99M params): **26.45 ms/ep** on 1T AMD Ryzen 7; `KeypointFormer-s` unmeasured.",
+                fullyIdle=True,
+            ),
+            {},
+        )
+        c_proxy_rows = [
+            {"type": "response_item", "payload": {"type": "message", "role": "user",
+             "content": [{"type": "input_text", "text": "benchmark latency"}]}},
+            {"type": "response_item", "payload": {"type": "custom_tool_call", "call_id": "p1", "name": "exec",
+             "input": f"tools.exec_command({{cmd: {json.dumps(bench_cmd)}}})"}},
+            {"type": "response_item", "payload": {"type": "custom_tool_call_output", "call_id": "p1",
+             "output": [{"type": "input_text", "text": "26.45 ms/ep\n"}]}},
+            {"type": "response_item", "payload": {"type": "message", "role": "assistant",
+             "content": [{"type": "output_text", "text": "KeypointFormer-s latency is 26.45 ms/ep."}]}},
+        ]
+        r_cx_proxy = self._call_codex_stop(str(uuid4()), c_proxy_rows)
+        self.assertEqual(r_cx_proxy.get("decision"), "block")
+        self.assertIn("H4", r_cx_proxy["reason"])
+
 
 if __name__ == "__main__":
     unittest.main()

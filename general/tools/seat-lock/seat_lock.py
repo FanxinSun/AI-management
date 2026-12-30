@@ -2553,6 +2553,31 @@ def stop_reason(me, sessions=None, rows=None, last_input=None, turn_text=""):
 # 9. Hooks
 # ---------------------------------------------------------------------------------------------------------------
 
+_CLAIM_PROV_MOD = False
+
+
+def _claim_prov():
+    global _CLAIM_PROV_MOD
+    if _CLAIM_PROV_MOD is not False:
+        return _CLAIM_PROV_MOD
+    try:
+        import importlib.util
+        p = os.path.join(REPO, "general", "tools", "_claim_provenance.py")
+        if not os.path.isfile(p):
+            _CLAIM_PROV_MOD = None
+            return None
+        spec = importlib.util.spec_from_file_location("ai_mgmt_claim_provenance", p)
+        if spec is None or spec.loader is None:
+            _CLAIM_PROV_MOD = None
+            return None
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        _CLAIM_PROV_MOD = mod
+    except Exception:
+        _CLAIM_PROV_MOD = None
+    return _CLAIM_PROV_MOD
+
+
 def hook_claude(mode, data, me=None):
     if data.get("agent_id"):
         return None                                   # a subagent or workflow agent does the hands-on work
@@ -2581,7 +2606,17 @@ def hook_claude(mode, data, me=None):
         if reason:
             log_decision("claude", me.pid, me.name, "stop-offer", reason[:160])
             return {"decision": "block", "reason": reason}
-        reason = stop_reason(me, turn_text=turn_text, last_input=claude_last_input(tp))
+        last_in = claude_last_input(tp)
+        cp = _claim_prov()
+        if cp is not None:
+            c_reason, c_codes, c_tok = cp.check_claude_stop(
+                tp or "", turn_text=turn_text, last_input=last_in or "", cwd=str(data.get("cwd") or "")
+            )
+            c_key = str(data.get("session_id") or getattr(me, "conv", "") or me.pid or me.name or "claude")
+            if c_reason and once("claim-claude-%s" % c_key, c_tok):
+                log_decision("claude", me.pid, me.name, "stop-claim-provenance", "codes=" + ",".join(c_codes))
+                return {"decision": "block", "reason": c_reason}
+        reason = stop_reason(me, turn_text=turn_text, last_input=last_in)
         if reason:
             log_decision("claude", me.pid, me.name, "stop", reason[:160])
             return {"decision": "block", "reason": reason}
@@ -2773,10 +2808,17 @@ def hook_codex(data, me=None):
         else:
             thread = getattr(me, "conv", "")
             rps = rollout_paths(thread)
-            notify_showreply("codex", data, me, transcript_path=rps[0] if rps else "")
+            rp = rps[0] if rps else str(data.get("transcript_path") or "")
+            notify_showreply("codex", data, me, transcript_path=rp)
             if data.get("stop_hook_active"):
                 return None
             turn_text, has_timer_or_bg = _turn_rows_codex(thread)
+            if not turn_text and rp and os.path.isfile(rp):
+                cp0 = _claim_prov()
+                if cp0 is not None:
+                    turn_text = cp0.turn_from_codex(rp, cwd=str(data.get("cwd") or "")).answer
+            if not turn_text and isinstance(data.get("last_assistant_message"), str):
+                turn_text = data["last_assistant_message"].strip()
             reason = phantom_timer_reason("codex", me, turn_text, has_timer_or_bg)
             if reason:
                 log_decision("codex", me.pid, me.name, "stop-phantom-timer", reason[:160])
@@ -2790,6 +2832,15 @@ def hook_codex(data, me=None):
             if reason:
                 log_decision("codex", me.pid, me.name, "stop-offer", reason[:160])
                 return {"decision": "block", "reason": reason}
+            cp = _claim_prov()
+            if cp is not None:
+                c_reason, c_codes, c_tok = cp.check_codex_stop(
+                    rp, turn_text=turn_text, last_input=last_input or "", cwd=str(data.get("cwd") or "")
+                )
+                c_key = str(thread or data.get("session_id") or me.pid or me.name or "codex")
+                if c_reason and once("claim-codex-%s" % c_key, c_tok):
+                    log_decision("codex", me.pid, me.name, "stop-claim-provenance", "codes=" + ",".join(c_codes))
+                    return {"decision": "block", "reason": c_reason}
             cached_rows = recent(me._rows) if getattr(me, "_rows", None) is not None else None
             reason = stop_reason(me, rows=cached_rows, turn_text=turn_text, last_input=last_input)
             if reason:
@@ -3814,6 +3865,47 @@ def selftest():
         finally:
             globals()["codex_pid_for"] = orig_cpf
             globals()["proc_stat"] = orig_pstat
+
+        # Multi-brand Stop claim-and-provenance parity (Codex + Claude Code, H1/H2)
+        keep_codex_cp, CODEX_HOME = CODEX_HOME, os.path.join(tmp, "codex_claim_prov")
+        try:
+            sdir = os.path.join(CODEX_HOME, "sessions", "2026", "12", "30")
+            os.makedirs(sdir, exist_ok=True)
+            tid_cp = "00000000-0000-4000-8000-000000000077"
+            rp_cp = os.path.join(sdir, "rollout-2026-12-30T12-00-00-%s.jsonl" % tid_cp)
+            with open(rp_cp, "w", encoding="utf-8") as f:
+                f.write(
+                    json.dumps({"timestamp": "2026-12-30T12:00:01Z", "type": "response_item",
+                                "payload": {"type": "message", "role": "user",
+                                            "content": [{"type": "input_text", "text": "check peer files"}]}}) + "\n"
+                    + json.dumps({"timestamp": "2026-12-30T12:00:02Z", "type": "response_item",
+                                  "payload": {"type": "message", "role": "assistant",
+                                              "content": [{"type": "output_text",
+                                                           "text": "The portal returned HTTP 401. Zero peer CSVs were accessible. 35.6% of our gap to rank 40 comes from 1s predictions."}]}}) + "\n"
+                )
+            cx_moc = Fake(77, "codex", "alpha MoC")
+            cx_moc.conv = tid_cp
+            r_cp1 = hook_codex({"hook_event_name": "Stop", "stop_hook_active": False}, me=cx_moc) or {}
+            eq("claim provenance: codex blocks H2 once", (r_cp1.get("decision"), "H2" in r_cp1.get("reason", "")), ("block", True))
+            eq("claim provenance: codex once() loop guard prevents repeat block",
+               hook_codex({"hook_event_name": "Stop", "stop_hook_active": False}, me=cx_moc), None)
+        finally:
+            CODEX_HOME = keep_codex_cp
+
+        ctp_cp = os.path.join(tmp, "claude_claim_prov.jsonl")
+        with open(ctp_cp, "w", encoding="utf-8") as f:
+            f.write(
+                json.dumps({"timestamp": "2026-12-30T12:00:01Z", "type": "user",
+                            "message": {"role": "user", "content": "check peer progression"}}) + "\n"
+                + json.dumps({"timestamp": "2026-12-30T12:00:02Z", "type": "assistant",
+                              "message": {"role": "assistant", "content": [{"type": "text",
+                                          "text": "Teams jumped from 0.82 to 0.90 within two submissions, demonstrating that incremental progression is unnecessary."}]}}) + "\n"
+            )
+        cl_moc = Fake(78, "claude", "alpha MoC")
+        r_cl_cp = hook_claude("stop", {"session_id": "s-78", "transcript_path": ctp_cp, "stop_hook_active": False}, me=cl_moc) or {}
+        eq("claim provenance: claude blocks H1 once", (r_cl_cp.get("decision"), "H1" in r_cl_cp.get("reason", "")), ("block", True))
+        eq("claim provenance: claude once() loop guard prevents repeat block",
+           hook_claude("stop", {"session_id": "s-78", "transcript_path": ctp_cp, "stop_hook_active": False}, me=cl_moc), None)
     STATE_DIR = keep
 
     if fails:

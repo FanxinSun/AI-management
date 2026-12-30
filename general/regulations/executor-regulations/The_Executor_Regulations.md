@@ -81,6 +81,13 @@ standing rules: for Claude Code, `~/.claude/CLAUDE.md`.
      executable code, raw command output, or primary external documents exist; when two records disagree, inspect the
      primary source before repeating either. Inspect local scripts, binaries, headers, configs, or `--help` on disk
      before claiming CLI flags, defaults, schemas, or environment limits (never from model memory).
+   - **Censored public counts, exact `k / N` denominators, code identifiers, and proxy benchmarks (2026-12-30):** Never
+     infer unobserved private or local trial history (or claim stepwise iteration is unnecessary) from sparse public
+     upload, submission, or release counts. Verify every cited code identifier (`grep`), numeric constant, and exact
+     unreduced `k / N` count (never reducing `16 / 28` to `4 / 7` without writing `16 / 28`) by command before writing.
+     Label any substitute-backbone timing explicitly as `"proxy backbone (<actual model>); <target> unmeasured"`.
+     Whenever one endpoint or file returns `HTTP 401/403/404` (or zero accessible files) while positive metrics come
+     from another `HTTP 200` endpoint, table, or local file, name both sources side-by-side (A2, A37).
 2. **A2 · A value belongs to the source you copied it from.** Do not attribute a format or a number to a file that does
    not contain it.
 3. **A3 · "None found" is a claim.** Write it only with the query that found nothing, and only when that query could have
@@ -145,8 +152,9 @@ standing rules: for Claude Code, `~/.claude/CLAUDE.md`.
     independent source: the tool's own output, a second implementation, the raw file.
 18. **A18 · Do not say a finding is answered until you have looked at the cell.** Open the output at the line you cite and
     read it. A map that says "line 79 is empty" when it holds three records fails the pass.
-19. **A19 · Line numbers are newline numbers.** Number with `split('\n')`, `grep -n` or `awk`. Python's `splitlines()`
-    also splits at form feeds, and PDF text layers contain form feeds.
+19. **A19 · Line numbers are newline numbers.** Number with `split('\n')`, `grep -n` or `awk` — never `splitlines()`
+    (which also splits at form feeds in PDF text layers) or memory offsets — and verify the quoted text, code
+    identifier, or constant at the exact cited `file:line` before writing.
 20. **A20 · The report gives the commands as they ran,** with the paths of the saved outputs. Not "representative
     commands", not a summary of what was meant.
 20a. **A20a · Numerical & script durability (2026-11-24; scope stated 2026-11-25):** never compute an upper tail as
@@ -256,7 +264,10 @@ standing rules: for Claude Code, `~/.claude/CLAUDE.md`.
     needs an approval of its own still waits for that approval: a gated push, a deletion, others' repositories, a
     budget beyond the plan. Never hand a job your user gave you to another session.
 31. **A31 · Deliver what was asked, and ask only what nothing answers** (the user, 2026-11-27: "Why do you even ask?").
-    - When your user asks for a deliverable, the reply is the deliverable with its check, not a page about it.
+    - When your user asks for a deliverable, the reply is the deliverable with its check, not a page about it. When
+      asked to inspect a specific artifact class (such as uploaded files, logs, or raw tables), test direct access to
+      that literal artifact class on Turn 1 rather than substituting indirect summary timestamps/scores and declaring
+      the requested files unnecessary.
     - **Serve the user's operational goal — never play dumb-literal genie on human shorthand (2026-12-17):** When the
       user's casual wording names one term while the active workflow, target portal/consumer, or producer script's own
       completion banner requires a different field, format, identifier, flag, unit, or delivery path, never strip the
@@ -336,7 +347,10 @@ standing rules: for Claude Code, `~/.claude/CLAUDE.md`.
       `viz/docs/DESIGN.md` and `workflow/playbooks/04-visual-qa-and-plot-integrity.md`.
 37. **A37 · Sentence-1 direct answers, decision-first cold-reader briefings, and explicit self-correction diffs (2026-12-15).**
     - **Sentence 1 answers direct questions:** when asked a direct question (`yes/no`, count, `file:line`, comparison,
-      formula), state the direct answer/verdict and key number in sentence 1 using the user's terms; evidence follows.
+      formula), state the direct answer/verdict and key number in sentence 1 using the user's terms before tables or
+      methodology (never bury a 1-line access denial such as `HTTP 401` / zero accessible files inside a `100+`-line
+      table dump, and whenever one endpoint/file is blocked while metrics come from a distinct `HTTP 200` endpoint or
+      local file, name both sources side-by-side: A1, A2).
     - **Decision-first cold-reader briefings:** any status page, deck, or briefing written for the user or an external
       reader places actionable open decisions and blockers at the very top (before completed history) and defines
       project-internal flags, version codes, or ledger IDs in plain self-contained domain words on first mention.
@@ -429,7 +443,10 @@ These are suggestions from the manager's own mistakes. Several executor failures
    independent audit seat. The planner owns the verdict. Executor prose and a pending audit dispatch supply no
    verification. Aim to review in the same or next cycle.
 8. **B8 · Never trust a reported total.** Re-derive the compute from the log, the hashes from the files, the line numbers
-   from the source.
+   (`split('\n')`, A19), code identifiers, constants, and unreduced `k / N` denominators from the source. Reject causal
+   claims inferred from censored public upload/event counts (where offline local trials are unobserved), require Turn-1
+   testing of the literal requested artifact class, and require `"proxy backbone (<actual>); <target> unmeasured"`
+   labels whenever a timing benchmark ran a substitute model.
    Before accepting results, using them in dependent tasks or reporting milestone or release metrics, the planner
    checks raw logs, metrics, row counts and `sha256sum` on disk or reviews returned primary evidence from an
    independent audit seat. The planner owns the verdict. Executor prose and a pending audit dispatch supply no
@@ -661,10 +678,12 @@ These are suggestions from the manager's own mistakes. Several executor failures
     plotted `N` and unequal-`N` normalization/units are stated without silent tail clipping, and any companion
     `.csv`/`.tsv` was read back to confirm exact match with canvas numbers (A36; `viz/docs/DESIGN.md`).
 42. **B42 · Sentence-1 direct answers, decision-first briefings, and explicit self-correction diffs (2026-12-15).**
-    Answer direct user questions in sentence 1 with the verdict and key number, put actionable open user decisions and
-    blockers at the very top of every status briefing with internal codes defined in plain domain words on first
-    mention, keep all project ledgers/decision logs append/retire-only (A13), and state `Previously X -> Now Y
-    (because Z)` whenever updating an earlier number or claim (A37).
+    Answer direct user questions in sentence 1 with the verdict and key number before tables (never burying a 1-line
+    `HTTP 401/403/404` access denial inside a `100+`-line dump, and naming any blocked endpoint and any `HTTP 200` or
+    local metric source side-by-side: A1, A37), put actionable open user decisions and blockers at the very top of every
+    status briefing with internal codes defined in plain domain words on first mention, keep all project
+    ledgers/decision logs append/retire-only (A13), and state `Previously X -> Now Y (because Z)` whenever updating an
+    earlier number or claim (A37).
 43. **B43 · Swift single-tab browser and web-form governance; never stall an open form behind ad-hoc CDP scripts or codebase archaeology (2026-12-15).**
     Phase A. Before requesting upload or submission approval, run `~/.local/bin/chrome-ai-form inspect` on the
     current form. Check the account, destination URL, required and optional fields (`required` in

@@ -440,7 +440,7 @@ def process(state, event, rows, data, last_cp=0, direct_only=False):
         # A terminal paste can leave the sender tag in the middle of its
         # line. Keep separate queued user lines out of the terse-reply rule.
         if (direct_only and request and not request.lower().startswith("[from agy-auto-resume]")
-                and all(BRIDGE.search(line) for line in request.splitlines() if line.strip())):
+                and all(BRIDGE.search(line) for line in request.split("\n") if line.strip())):
             notes.append(
                 "User rule for this tab (direct-only mode). Keep routine bridge replies to one line "
                 "(<=12 words). Put details in files or bridge messages. AI-management sessions never use "
@@ -460,9 +460,8 @@ def process(state, event, rows, data, last_cp=0, direct_only=False):
     # A status question, numbered correction or bridge update can have no
     # open action. Check the report before accepting any unrelated receipt.
     prose = clean_prose(answer)
-    if (answer and request and not CANCEL.match(request) and not PAUSE.match(request)
-            and not BLOCK.search(prose)):
-        reason = COORD["correction"](request, rows, answer, BRIDGE)
+    if answer and request and not CANCEL.match(request) and not PAUSE.match(request):
+        reason = COORD["correction"](request, rows, answer, BRIDGE, cwd=str(data.get("cwd") or ""))
         if reason:
             if (data.get("fullyIdle") is False or data.get("continuationActive")
                     or state.get("claim_reminded") == identifier
