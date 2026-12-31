@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import re
+import select
 import subprocess
 import sys
 import uuid
@@ -151,13 +152,13 @@ for ($depth = 0; $depth -lt 8 -and $curPid -gt 0; $depth++) {
   $curPid = [int]$proc.ParentProcessId
 }
 if ($wslPid -eq 0) {
-  Write-Output '{"ok":false,"error":"no wsl.exe ancestor found for caller interop"}'
+  Write-Output '{"ok":false,"dispatched":false,"error":"no wsl.exe ancestor found for caller interop"}'
   exit 1
 }
 
 [WtSidebarApi]::FreeConsole() | Out-Null
 if (-not [WtSidebarApi]::AttachConsole($wslPid)) {
-  Write-Output ('{"ok":false,"error":"AttachConsole(' + $wslPid + ') failed"}')
+  Write-Output ('{"ok":false,"dispatched":false,"error":"AttachConsole(' + $wslPid + ') failed"}')
   exit 1
 }
 
@@ -265,6 +266,7 @@ if (-not $targetTab -and $origTitle -and $action -eq "locate") {
 if (-not $targetTab) {
   $errObj = @{
     ok = $false
+    dispatched = $false
     error = "could not uniquely locate caller Windows Terminal tab (refusing blind -w 0 split)"
     orig_title = $origTitle
     wsl_pid = $wslPid
@@ -350,7 +352,7 @@ if (-not (Test-Ready $targetHwnd $targetTab)) { Write-Status "deferred" }
 $proc = [System.Diagnostics.Process]::Start($psi)
 if (-not $proc.WaitForExit(15000)) {
   try { $proc.Kill() } catch {}
-  Write-Output '{"ok":false,"error":"wt.exe timed out after 15s"}'
+  Write-Output '{"ok":false,"dispatched":true,"error":"wt.exe timed out after 15s"}'
   exit 1
 }
 
@@ -373,8 +375,24 @@ exit 0
 class Terminal:
     def __init__(self, tool, powershell):
         self.tool = tool
-        self.command = [powershell, "-NoProfile", "-NonInteractive", "-Command",
-                        PS_HELPER.replace("__TOOL__", tool).replace("__MANAGEMENT_NAME__", MANAGEMENT_NAME.pattern)]
+        self._powershell = powershell
+        self._command_override = None
+        self._script = PS_HELPER.replace("__TOOL__", tool).replace("__MANAGEMENT_NAME__", MANAGEMENT_NAME.pattern)
+
+    @property
+    def command(self):
+        if self._command_override is not None:
+            return self._command_override
+        ps_bin = self._powershell() if callable(self._powershell) else self._powershell
+        return [ps_bin, "-NoProfile", "-NonInteractive", "-Command", self._script]
+
+    @command.setter
+    def command(self, value):
+        self._command_override = value
+
+    @command.deleter
+    def command(self):
+        self._command_override = None
 
     def _env(self, sock, action, extra):
         values = {self.tool + "_PS_ACTION": action, **(extra or {})}
@@ -395,20 +413,29 @@ class Terminal:
                 return proc.returncode, result
         return 1, {"ok": False, "error": proc.stderr.strip() or "Missing PowerShell response"}
 
-    def wait(self, retry):
+    def wait(self, retry, observer_failed=None):
         """Observe one tab without holding a tab lock or repeatedly starting PowerShell."""
         job = json.load(sys.stdin)
+        observing = False
         try:
             while current(job):
+                observing = True
                 env = self._env(job["socket"], "wait", target_env(job))
                 with subprocess.Popen(self.command, env=env, stdin=subprocess.PIPE,
                                       stdout=subprocess.PIPE, text=True) as observer:
                     try:
                         while current(job) and observer.poll() is None:
+                            # Guard against a stalled reader filling the pipe before cancellation.
+                            try:
+                                _, writable, _ = select.select([], [observer.stdin], [], 0.25)
+                            except (OSError, ValueError):
+                                break
+                            if not writable:
+                                continue
                             observer.stdin.write("poll\n")
                             observer.stdin.flush()
                             try:
-                                observer.wait(timeout=0.75)
+                                observer.wait(timeout=0.20)
                             except subprocess.TimeoutExpired:
                                 pass
                     except BrokenPipeError:
@@ -426,15 +453,20 @@ class Terminal:
                         break
                     if rc or not current(job):
                         break
-                    if json.loads(observer.stdout.read()).get("action") != "ready":
+                    if json.loads(observer.stdout.read() or "{}").get("action") != "ready":
                         break
                 # Re-resolve the owner and validate again under the normal lock.
+                observing = False
                 if retry(job) != "deferred":
                     break
         finally:
             with locked(job["lock"]):
                 if owns_ticket(job):
-                    cancel(job["lock"])
+                    try:
+                        if observing and observer_failed and current(job):
+                            observer_failed(job)
+                    finally:
+                        cancel(job["lock"])
         return 0
 
 

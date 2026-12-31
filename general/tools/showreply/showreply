@@ -48,12 +48,36 @@ STATE_DIR = os.path.expanduser(
 CODEX_HOME = os.path.expanduser(os.environ.get("CODEX_HOME") or "~/.codex")
 AGY_HOME = os.path.expanduser(os.environ.get("AGY_HOME") or "~/.gemini/antigravity-cli")
 WSL_DISTRO = os.environ.get("WSL_DISTRO_NAME", "Ubuntu")
-WT = shutil.which("wt.exe") or "/mnt/c/Users/ROG/AppData/Local/Microsoft/WindowsApps/wt.exe"
-POWERSHELL = shutil.which("powershell.exe") or "/mnt/c/WINDOWS/System32/WindowsPowerShell/v1.0/powershell.exe"
-CLIP_EXE = shutil.which("clip.exe") or "/mnt/c/Windows/System32/clip.exe"
 IS_MACOS = sys.platform == "darwin"
-OSASCRIPT = shutil.which("osascript") or "/usr/bin/osascript"
-PBCOPY = shutil.which("pbcopy") or "/usr/bin/pbcopy"
+
+
+_BIN_DEFAULTS = {
+    "WT": ("wt.exe", "/mnt/c/Users/ROG/AppData/Local/Microsoft/WindowsApps/wt.exe"),
+    "POWERSHELL": ("powershell.exe", "/mnt/c/WINDOWS/System32/WindowsPowerShell/v1.0/powershell.exe"),
+    "CLIP_EXE": ("clip.exe", "/mnt/c/Windows/System32/clip.exe"),
+    "OSASCRIPT": ("osascript", "/usr/bin/osascript"),
+    "PBCOPY": ("pbcopy", "/usr/bin/pbcopy"),
+}
+_BIN_CACHE = {}
+
+
+def _get_bin(key):
+    """Resolve an executable lazily with strict PATH precedence over default fallbacks."""
+    exe, default_path = _BIN_DEFAULTS[key]
+    path_env = os.environ.get("PATH", "")
+    cache_key = (key, path_env)
+    if cache_key not in _BIN_CACHE:
+        found = shutil.which(exe, path=path_env) if path_env else None
+        _BIN_CACHE[cache_key] = found or default_path
+    return _BIN_CACHE[cache_key]
+
+
+# Plain fallback constants (zero filesystem stat() at import time); runtime calls use _get_bin().
+WT = "" if IS_MACOS else _BIN_DEFAULTS["WT"][1]
+POWERSHELL = "" if IS_MACOS else _BIN_DEFAULTS["POWERSHELL"][1]
+CLIP_EXE = "" if IS_MACOS else _BIN_DEFAULTS["CLIP_EXE"][1]
+OSASCRIPT = _BIN_DEFAULTS["OSASCRIPT"][1] if IS_MACOS else ""
+PBCOPY = _BIN_DEFAULTS["PBCOPY"][1] if IS_MACOS else ""
 MAC_FONT_SIZE = int(os.environ.get("SHOWREPLY_MAC_FONT_SIZE", "22"))
 MAC_SIDEBAR_MIN_W = 380
 MAC_SIDEBAR_MAX_W = 660
@@ -105,7 +129,7 @@ _spec = importlib.util.spec_from_file_location("_wt_sidebar", _helper)
 sidebar = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(sidebar)
 _BRIDGE_TAG_RE = runpy.run_path(str(_helper.with_name("_bridge_tags.py")))["BRIDGE_TAG"]
-_terminal = sidebar.Terminal("SHOWREPLY", POWERSHELL)
+_terminal = sidebar.Terminal("SHOWREPLY", lambda: _get_bin("POWERSHELL"))
 _run_ps_helper = _terminal.run
 _MANAGEMENT_NAME = sidebar.MANAGEMENT_NAME
 is_management_session = sidebar.is_management_session
@@ -182,15 +206,29 @@ def _tail_jsonl_rows(path, max_bytes=TAIL_WINDOW):
 
 
 def _read_agy_rows_for_turn(path):
-    """Read enough of transcript.jsonl to include the start of the latest completed turn."""
+    """Read enough of transcript.jsonl to include a USER_INPUT preceding the latest completed reply."""
     if not path or not os.path.isfile(path):
         return []
     win = TAIL_WINDOW
+    size = os.path.getsize(path)
     while True:
         rows = _tail_jsonl_rows(path, max_bytes=win)
-        size = os.path.getsize(path)
-        has_user = any(r.get("type") == "USER_INPUT" for r in rows)
-        if has_user or win >= MAX_TAIL_WINDOW or win >= size:
+        finals = [
+            i for i, r in enumerate(rows)
+            if r.get("type") == "PLANNER_RESPONSE"
+            and not r.get("tool_calls")
+            and isinstance(r.get("content"), str)
+            and r["content"].strip()
+        ]
+        if finals:
+            # A bridge heartbeat is not the start of a turn. Only stop early
+            # at a completed reply boundary or an actual human prompt.
+            if len(finals) >= 2 or any(
+                r.get("type") == "USER_INPUT" and extract_direct_user_text(r.get("content"))
+                for r in rows[:finals[-1]]
+            ):
+                return rows
+        if win >= MAX_TAIL_WINDOW or win >= size:
             return rows
         win = min(MAX_TAIL_WINDOW, win * 2)
 
@@ -203,11 +241,16 @@ def _resolve_agy_full_content(transcript_path, step_index, fallback_content, row
     if not os.path.isfile(full_path):
         return fallback_content
     for win in (TAIL_WINDOW, MAX_TAIL_WINDOW, os.path.getsize(full_path) + 1):
-        for row in reversed(_tail_jsonl_rows(full_path, max_bytes=win)):
+        rows = _tail_jsonl_rows(full_path, max_bytes=win)
+        for row in reversed(rows):
             if row.get("step_index") == step_index and row.get("type") == row_type:
                 c = row.get("content")
                 if isinstance(c, str) and c.strip():
                     return c.strip()
+        # A larger historical window cannot recover a step still being written.
+        last = rows[-1].get("step_index") if rows else None
+        if isinstance(step_index, int) and isinstance(last, int) and last < step_index:
+            break
         if win >= os.path.getsize(full_path):
             break
     return fallback_content
@@ -248,7 +291,7 @@ _GATE_NEGATED_RE = re.compile(
     r"\b(?:do(?:es)?\s+not|don['’]t|doesn['’]t|no\s+longer)\s+(?:need|require|await)\b|"
     r"\b(?:already\s+approved|approval\s+(?:granted|received)|decision\s+(?:made|recorded))\b|"
     r"\bnot\s+asking\s+for\b|"
-    r"\bno\s+(?:approval|action|decision)\s+(?:needed|required)\b",
+    r"\bno\s+(?:approval|action|decision)\s+(?:is\s+)?(?:needed|required)\b",
     re.I,
 )
 _GATE_IMPERATIVE_RE = re.compile(
@@ -276,10 +319,14 @@ _GATE_NEEDED_RE = re.compile(
 )
 _GATE_QUESTION_KW_RE = re.compile(
     r"\b(?:"
-    r"(?:do|can|could|would|will)\s+you\s+(?:approve|allow|authorize|confirm|prefer|choose|decide|permit)|"
-    r"(?:do\s+you\s+want|would\s+you\s+like)\b[^?]{0,70}\b(?:upload|submit|push|delete|spend|pay|publish|send|proceed|or)|"
-    r"(?:can|may|shall|should)\s+(?:i|we)\b[^?]{0,65}\b(?:upload|submit|push|delete|remove|spend|pay|proceed|go\s+ahead|use|choose|send|publish)|"
-    r"approve\s+(?:the|this|an?|upload|submission|push|deletion)|"
+    r"(?:do|can|could|would|will)\s+you\s+(?:(?:also|now|still|please|explicitly|separately|first|kindly|instead|here|immediately)\s+){0,3}"
+    r"(?:approve|allow|authorize|confirm|prefer|choose|decide|permit)|"
+    r"(?:do\s+you\s+(?:(?:also|now|still)\s+)?want|would\s+you\s+(?:(?:also|now|still)\s+)?like)\b[^?]{0,240}\b"
+    r"(?:upload|submit|push|delete|install|reinstall|uninstall|upgrade|download|fetch|provision|spend|pay|publish|send|proceed|or)|"
+    r"(?:can|may|shall|should)\s+(?:i|we)\s+(?:(?:also|now|still)\s+)?[^?]{0,240}\b"
+    r"(?:upload|submit|push|delete|remove|install|reinstall|uninstall|upgrade|download|fetch|provision|spend|pay|proceed|go\s+ahead|use|choose|send|publish)|"
+    r"^approve\s+(?!what\b|which\b|why\b)\S+|"
+    r"approve\s+(?:the|this|an?|upload|submission|push|deletion|install|download)|"
     r"which\s+(?:scale|option|one|approach|route|path)(?!\s+(?:did|was|has|had)\b)|"
     r"small\s*(?:/|,)\s*medium\s*(?:/|,?\s*or)\s*large|"
     r"option\s+[ab12]\s+or\s+(?:option\s+)?[ab12]|"
@@ -287,62 +334,254 @@ _GATE_QUESTION_KW_RE = re.compile(
     r")\b",
     re.I,
 )
+_GATE_RESOLVED_RE = re.compile(
+    r"^(?:(?:this|it|that)\s+(?:is|was)\s+|(?:you|the user)\s+)?"
+    r"(?:approval\s+(?:granted|received)|(?:already\s+)?approved|decision\s+(?:made|recorded)|"
+    r"no\s+(?:approval|action|decision)\s+(?:is\s+)?(?:needed|required)|resolved|already\s+done)"
+    r"(?:\s+(?:this|it|that|yesterday|earlier|today|already))*[.!]?$",
+    re.I,
+)
+_REPORTED_PREFIX_RE = re.compile(
+    r"\b(?:manual|documentation|guide|instructions?|example)\s+(?:says?|tells?\s+you)\s+to\b|"
+    r"(?:^|[\s,;(])(?:ask(?:ed|s|ing)(?:\s+(?:me|you|us|them|the worker))?|"
+    r"(?:question|prompt|request)\s+(?:was|is|for later)|(?:choice|decision)\s+was|"
+    r"wrote|writes|said|says|replied|quoted|logged|example|e\.g\.|sample|template)"
+    r"\s*(?:[:—-]\s*|$)",
+    re.I,
+)
+_OPEN_DECISION_RE = re.compile(
+    r"^(?:open|pending)\s+(?:user\s+)?(?:decision|choice|gate)\b(?:\s+\(.*?\))?\s*[:—–]\s+", re.I,
+)
+_CHOICE_REQUEST_RE = re.compile(
+    r"^(?:(?:because|per|given)\b[^!?]+,\s+)?(?P<request>(?:please\s+)?"
+    r"(?:(?:choose|pick|select)(?:\s+one)?\b|"
+    r"(?:reply|respond|answer)(?:\s+in\s+(?:plain\s+)?text)?\s+"
+    r"(?:with\s+)?(?:which\s+(?:route|option|path|approach|one)\b|whether(?:\s+to)?\b|"
+    r"(?:your|one|a single)\s+(?:choice|option|answer)\b|one\s+of\b|"
+    r"(?:option\s+)?[a-z1-9]\s*(?:,|/|\bor\b))))", re.I,
+)
+_CHOICE_ITEM_RE = re.compile(r"^(?i:Option\s+(?:[a-z]|\d+)\b)|^[A-Z][.)](?=\s)")
+_NAMED_ITEM_RE = re.compile(
+    r"^(?P<label>[^:()\n]{1,80}?)(?:\s+\([^\n]*?\))?(?:\s+[—–-]\s+|:\s+)\S"
+)
+_REPLY_START_RE = re.compile(r"^(?:please\s+)?(?:reply|respond|answer)\s+", re.I)
+_REPLY_ACTION_RE = re.compile(
+    r"(?:^|\bor\s+)(?:please\s+)?(?:reply|respond|answer)\s+(?:with\s+)?"
+    r"(?!(?:to|by|in|whether|which|when|once)\b)"
+    r"(?P<label>[^,;:!?()\n]{1,80}?)\s+(?:in\s+(?:plain\s+)?text\s+)?to\s+\w", re.I,
+)
+_REPLY_PAIR_RE = re.compile(
+    r"(?:with\s+)?(?P<first>[^,;:!?()\n]{1,60}?)\s+or\s+(?:reply\s+)?"
+    r"(?P<second>[^,;:!?()\n]{1,60}?)[.?!]?", re.I,
+)
+_GATE_SENTENCE_END_RE = re.compile(r'(?:(?<=[.!?。！？])|(?<=[.!?。！？]["”]))\s+')
+_GATE_LIMIT_RE = re.compile(
+    r"^(?:only (?:if|when)|provided that|up to|limited to|limit (?:it|this) to|"
+    r"(?:budget|cost|spending|time) (?:cap|limit))\b", re.I,
+)
+_INFO_QUESTION_START_RE = re.compile(r"^(?:how|why|where|when|who)\b", re.I)
+_GATE_PATH_SCRUB_RE = re.compile(
+    r"(?:file://\S+|https?://\S+|"
+    r"(?:^|\s)(?:~|\.|[a-zA-Z]:)?[/\\][A-Za-z0-9_.\-/\\]+|"
+    r"\b[\w.-]+\.[A-Za-z]{2,8}\b|"
+    r"\b[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/[A-Za-z0-9_.\-/]+\b|"
+    r"\b[A-Za-z0-9_.-]+-[A-Za-z0-9_.-]+(?:-[A-Za-z0-9_.-]+)+\b)"
+)
+_INLINE_CODE_REQUEST_RE = re.compile(
+    r"`(?:[^`\n]*\?[^`\n]*|(?:please\s+)?(?:approve|confirm|choose|pick|select|reply)\s+[^`\n]+)`", re.I,
+)
 
 
 def _classify_gate_label(text):
-    t = text.lower()
-    if re.search(r"\b(?:upload|submit|submission|attach|kaggle|zindi)\b", t):
+    # Strip paths, URLs, and hyphenated directory/environment names before matching action verbs.
+    t = _GATE_PATH_SCRUB_RE.sub(" ", str(text or "")).lower()
+    t = re.sub(r"\b(?:no[- ](?:additional )?cost|at zero cost|free of (?:cost|charge))\b", " ", t)
+    if re.search(r"\b(?:upload(?:ing)?|submit(?:ting)?|submission|attach(?:ing)?)\b", t):
         return "User Gate: Upload / Submit Approval"
     if re.search(r"\b(?:git\s+push|push\s+(?:to|origin|main|branch|commit)|pushing)\b", t):
         return "User Gate: Git Push Approval"
     if re.search(r"\b(?:delet\w*|erase\w*|wip(?:e|es|ed|ing)|purg\w*|rm\s+-)", t):
         return "User Gate: Deletion Approval"
-    if re.search(r"\b(?:budget|spend|billing|paid|payment|credit|upgrade|gpu\s+hours|cost)\b", t):
+    if re.search(
+        r"\b(?:budget|spend|spending|billing|paid|payment|credits?|cost|dollars?|compute\s+cap|paid\s+upgrade|upgrade\s+to\s+paid|gpu\s+hours)\b"
+        r"|\$\s*\d+",
+        t,
+    ):
         return "User Gate: Budget / Paid Approval"
     if re.search(r"\b(?:email|tweet|post|comment|outbound|under\s+(?:the\s+|your\s+)?name)\b", t):
         return "User Gate: Outbound Text Approval"
     if re.search(r"\b(?:protected|unblind|blinded)\b", t):
         return "User Gate: Protected Data Approval"
-    if re.search(r"\b(?:option\s+[a-z1-9]|small|medium|large|choose|decide|decision|prefer|which\s+scale)\b", t):
+    if re.search(r"\b(?:install\w*|reinstall\w*|uninstall\w*|download\w*|fetch\w*|provision\w*|wheel|archive|package)\b", t):
+        return "User Gate: Install / Download Approval"
+    if re.search(r"\b(?:option\s+[a-z1-9]|small|medium|large|choose|decide|decision|prefer|which\s+(?:scale|route|option|path|approach))\b", t):
         return "User Decision Needed"
     return "User Gate / Decision Needed"
 
 
-def detect_user_gate_prompt(answer):
-    """Return (is_gate, label, ask_sentence) if an agent reply actively asks the user for a gate/decision."""
-    raw = str(answer or "").strip()
-    if not raw:
-        return False, "", ""
+def _strip_gate_markdown_keep_content(s):
+    """Unwrap markdown links/emphasis for gate detection while preserving all conditions and parens."""
+    t = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", s)
+    t = _clean_abstract_inline(t)
+    t = re.sub(r"^#{1,4}\s+", "", t)
+    t = re.sub(r"^[-*+]\s+", "", t)
+    t = re.sub(r"^\d+[.)]\s+", "", t)
+    return re.sub(r"\s+", " ", t).strip()
 
-    # Strip fenced code blocks and non-ask quote/table/IDLE-REASON lines
-    no_code = re.sub(r"```[\s\S]*?```", "\n", raw)
-    kept_lines = []
+
+def _gate_paragraphs(raw):
+    """Group soft-wrapped lines inside the same paragraph while isolating headings, bullets, quotes, code, and tables."""
+    no_code = re.sub(r"(```|~~~)[\s\S]*?(?:\1|\Z)", "\n\n", raw)
+    blocks = []
+    cur = []
+
+    def flush():
+        if cur:
+            blocks.append((False, " ".join(cur)))
+            cur.clear()
+
     for ln in no_code.splitlines():
         s = ln.strip()
-        if not s or s.startswith(">") or (s.startswith("|") and "|" in s[1:]):
+        if not s:
+            flush()
+            continue
+        if s.startswith(">") or (s.startswith("|") and "|" in s[1:]):
+            flush()
             continue
         if _BRIDGE_TAG_RE.search(s) or re.match(r"^(?:[-*+]\s+)?IDLE-REASON\b", s, re.I):
+            flush()
             continue
-        cleaned = _strip_long_parens(_clean_abstract_inline(_strip_markdown_noise(s)), preserve_values=False)
-        if cleaned:
-            kept_lines.append((bool(re.match(r"^#{1,4}\s+", s)), cleaned))
+        if re.match(r"^#{1,4}\s+", s):
+            flush()
+            blocks.append((True, s))
+            continue
+        if re.match(r"^(?:[-*+]|\d+[.)])\s+", s) or _CHOICE_ITEM_RE.match(s):
+            flush()
+            cur.append(s)
+            continue
+        cur.append(s)
+    flush()
+    return blocks
 
-    if not kept_lines:
-        return False, "", ""
+
+def _decision_request(text):
+    """Separate an explicit decision title and optional lead-in from its request."""
+    heading = _OPEN_DECISION_RE.match(text)
+    if not heading:
+        return text
+    body = text[heading.end():]
+    lead, sep, request = body.rpartition(" — ")
+    if sep and _REPLY_START_RE.match(request) and not _GATE_FUTURE_RE.search(lead):
+        return request
+    return body
+
+
+def _reply_actions(text):
+    """Require competing reply actions or an explicit default if the user waits."""
+    request = _decision_request(text)
+    start = _REPLY_START_RE.match(request)
+    if not start:
+        return []
+    labels = [m["label"].strip("\"'“”") for m in _REPLY_ACTION_RE.finditer(request)]
+    if labels and re.search(r"\bor do nothing\b", request, re.I):
+        labels.append("do nothing")
+    # A titled, short choice need not spell out an action after each phrase.
+    if not labels and _OPEN_DECISION_RE.match(text):
+        pair = _REPLY_PAIR_RE.fullmatch(request[start.end():])
+        if pair and not any(re.match(r"(?:to|by|in|when|once|if)\b", s, re.I) for s in pair.groups()):
+            labels = [s.strip("\"'“”") for s in pair.groups()]
+    return labels if len(labels) >= 2 else []
+
+
+def _item_label(text):
+    option = _CHOICE_ITEM_RE.match(text)
+    if option:
+        return option[0]
+    named = _NAMED_ITEM_RE.match(text)
+    if named:
+        return named["label"]
+    # A short bullet can consist entirely of the expected answer.
+    return text if len(text) <= 60 and not text.endswith((".", "?", "!")) else ""
+
+
+def _choice_items(blocks, start, allow_named=False):
+    """Keep the alternatives with their request. Options alone never establish a decision."""
+    items = []
+    for heading, block in blocks[start:]:
+        if heading:
+            break
+        text = _strip_gate_markdown_keep_content(block)
+        # Accept custom reply phrases only in a list immediately following
+        # an explicit choice request. Ordinary status bullets have no effect.
+        if not (_CHOICE_ITEM_RE.match(text) or (
+            allow_named and re.match(r"^(?:[-*+]|\d+[.)])\s+", block) and _item_label(text)
+        )):
+            break
+        items.append(text)
+    return items
+
+
+def detect_user_gate_prompts(answer):
+    """Return list of (score, label, ask_sentence) for every active unresolved decision addressed to the user."""
+    raw = str(answer or "").strip()
+    if not raw:
+        return []
+
+    blocks = _gate_paragraphs(raw)
+    if not blocks:
+        return []
 
     asks = []
-    for is_heading, ln_txt in kept_lines:
-        # Split line into sentences
-        parts = [p.strip() for p in re.split(r"(?<=[.!?。！？])\s+", ln_txt) if p.strip()]
-        if not parts:
-            parts = [ln_txt]
-        for original in parts:
-            # Ignore quoted requests in a report. Keep the original options
-            # for display when the question itself is addressed to the user.
-            sent = re.sub(r'["“][^"”\n]*["”]', lambda m: " " if " " in m[0] else m[0], original)
-            if _GATE_NEGATED_RE.search(sent) or _GATE_FUTURE_RE.search(sent):
+    seen = set()
+    for block_idx, (is_heading, blk) in enumerate(blocks):
+        # Preserve original wording (including parentheticals, dollar amounts, limits, and conditions) for display.
+        display_blk = _strip_gate_markdown_keep_content(blk)
+        if not display_blk:
+            continue
+        parts = _GATE_SENTENCE_END_RE.split(display_blk)
+        raw_parts = _GATE_SENTENCE_END_RE.split(re.sub(r"^#{1,4}\s+|^(?:[-*+]|\d+[.)])\s+", "", blk))
+        if len(raw_parts) != len(parts):
+            raw_parts = parts
+        for i, original in enumerate(parts):
+            raw_orig = raw_parts[i]
+            # Strip quoted phrases and inline code questions (`Do you approve?`) before matching.
+            sent = re.sub(r'["“][^"”\n]*["”]', lambda m: " " if " " in m[0] else m[0], raw_orig)
+            sent = _INLINE_CODE_REQUEST_RE.sub(" ", sent)
+            # Exclude reported speech/examples following "asked:" / "said:" / "example:".
+            if _REPORTED_PREFIX_RE.search(sent):
                 continue
-            if _GATE_IMPERATIVE_RE.search(sent) or _GATE_PRESENT_ASK_RE.search(sent):
+            sent = _strip_gate_markdown_keep_content(sent)
+            if not sent or _INFO_QUESTION_START_RE.match(sent):
+                continue
+            if re.match(r"^(?:would you like|do you want) (?:the |a )?(?:download|install|upload) (?:log|report|summary)\b"
+                        r"|^(?:can|should|may) (?:we|i) (?:check|verify) (?:if|whether)\b", sent, re.I):
+                continue
+            # "Please reply with which route to take once checks finish:"
+            # asks for a choice now. The timing qualifies the action.
+            if _GATE_NEGATED_RE.search(sent):
+                continue
+            request = _decision_request(sent)
+            choice = _CHOICE_REQUEST_RE.match(request)
+            # The imperative must survive quote removal. It can still name
+            # quoted phrases that should be preserved as literal choices.
+            replies = _reply_actions(original) if _REPLY_START_RE.match(request) else []
+            if not choice and not replies and _GATE_FUTURE_RE.search(sent) and not (
+                sent.endswith("?") and re.search(r"(?:^|,\s+)(?:do|can|would|could) you\b", sent, re.I)
+                and not re.search(r"\b(?:ask|prompt|request|seek)\b", sent, re.I)
+            ):
+                continue
+            options = []
+            if i == len(parts) - 1 and sent.endswith((":", "：", "?")):
+                options = _choice_items(blocks, block_idx + 1, allow_named=bool(choice))
+            following = block_idx + 1 + len(options)
+            nxt = parts[i + 1] if i + 1 < len(parts) else ""
+            if not nxt and following < len(blocks) and not blocks[following][0]:
+                nxt = _strip_gate_markdown_keep_content(blocks[following][1])
+            if _GATE_RESOLVED_RE.fullmatch(nxt):
+                continue
+            if replies or (choice and (len(options) >= 2 or sent.endswith("?"))):
+                score = 3
+            elif _GATE_IMPERATIVE_RE.search(sent) or _GATE_PRESENT_ASK_RE.search(sent):
                 score = 3
             elif sent.endswith("?") and _GATE_QUESTION_KW_RE.search(sent):
                 score = 2
@@ -350,14 +589,45 @@ def detect_user_gate_prompt(answer):
                 score = 1
             else:
                 continue
-            asks.append((0 if is_heading else score, re.sub(r"^#{1,4}\s+", "", original).strip()))
+            if options:
+                original = "\n".join([original, *options])
+            elif _GATE_LIMIT_RE.match(nxt):
+                original += " " + _GATE_SENTENCE_END_RE.split(nxt, 1)[0]
+            if original in seen:
+                continue
+            seen.add(original)
+            label = "User Decision Needed" if options or choice or replies else _classify_gate_label(sent)
+            asks.append((0 if is_heading else score, label, original))
+    return asks
 
+
+def detect_user_gate_prompt(answer):
+    """Return (is_gate, label, ask_sentence) if an agent reply actively asks the user for a gate/decision."""
+    asks = detect_user_gate_prompts(answer)
     if not asks:
         return False, "", ""
-    ask_sentence = max(asks, key=lambda item: item[0])[1]
-    all_ask_text = " ".join(s for _, s in asks)
-    label = _classify_gate_label(all_ask_text)
-    return True, label, ask_sentence
+    best = max(asks, key=lambda item: item[0])
+    return True, best[1], best[2]
+
+
+def _choice_labels(ask):
+    """Recover the short reply phrases from the selected decision, in order."""
+    prompt, *items = ask.splitlines()
+    if not items:
+        return _reply_actions(prompt)
+    labels = [_item_label(item) for item in items]
+    return labels if all(labels) else []
+
+
+def _gate_question(label, ask, raw_inputs):
+    # Carry custom reply phrases in the question too. Already-running
+    # viewers can read this field even if their older detector misses them.
+    if ask and label == "User Decision Needed":
+        labels = _choice_labels(ask)
+        if labels and not all(_CHOICE_ITEM_RE.match(s) for s in labels):
+            label += " — " + " / ".join(labels)
+    sender = _extract_bridge_sender(raw_inputs)
+    return f"{label} (after {sender})" if sender else label
 
 
 def extract_agy_turns(transcript_path, conv_id="", last_user_input="", limit=1, backfill=False, include_kind=False, allow_gate=True):
@@ -374,6 +644,12 @@ def extract_agy_turns(transcript_path, conv_id="", last_user_input="", limit=1, 
     ]
     if not final_indices:
         return []
+    if not backfill and any(
+        r.get("type") == "USER_INPUT" and extract_direct_user_text(r.get("content"))
+        for r in rows[final_indices[-1] + 1:]
+    ):
+        # Do not replay an old choice while the user's answer is in progress.
+        return []
 
     turns = []
     min_k = 0 if backfill else max(0, len(final_indices) - 4)
@@ -383,9 +659,15 @@ def extract_agy_turns(transcript_path, conv_id="", last_user_input="", limit=1, 
         prev_idx = final_indices[k - 1] if k > 0 else -1
         span_inputs = []
         raw_inputs = []
+        pre_span_inputs = []
+        pre_raw_inputs = []
         for idx in range(prev_idx + 1, end_idx):
             r = rows[idx]
             if r.get("type") == "CHECKPOINT":
+                # Keep pre-compaction turn inputs if no new USER_INPUT follows mid-turn compaction.
+                if span_inputs or (raw_inputs and not pre_span_inputs):
+                    pre_span_inputs = span_inputs
+                    pre_raw_inputs = raw_inputs
                 span_inputs = []
                 raw_inputs = []
             elif r.get("type") == "USER_INPUT":
@@ -398,6 +680,12 @@ def extract_agy_turns(transcript_path, conv_id="", last_user_input="", limit=1, 
                 dq = extract_direct_user_text(raw_c)
                 if dq:
                     span_inputs.append(dq)
+        if not span_inputs and pre_span_inputs:
+            # Preserve an active direct user request across mid-turn compaction + bridge/system pings.
+            span_inputs = pre_span_inputs
+            raw_inputs = pre_raw_inputs
+        elif not raw_inputs and pre_raw_inputs:
+            raw_inputs = pre_raw_inputs
         has_user_input_in_span = bool(raw_inputs)
         if not has_user_input_in_span and prev_idx == -1 and last_user_input:
             raw_inputs.append(last_user_input)
@@ -409,17 +697,26 @@ def extract_agy_turns(transcript_path, conv_id="", last_user_input="", limit=1, 
         resp = rows[end_idx]
         answer = resp["content"].strip()
         if "content" in (resp.get("truncated_fields") or []):
-            answer = _resolve_agy_full_content(transcript_path, resp.get("step_index"), answer)
+            step = resp.get("step_index")
+            full = _resolve_agy_full_content(transcript_path, step, "")
+            # Stop can race the sibling transcript write. Only a clipped
+            # live final warrants a short retry, never a history scan.
+            if not full and step is not None and not backfill and k == len(final_indices) - 1:
+                for delay in (0.03, 0.07):
+                    time.sleep(delay)
+                    full = _resolve_agy_full_content(transcript_path, step, "")
+                    if full:
+                        break
+            answer = full or answer
 
         if span_inputs:
             kind = "direct"
             question = "\n\n".join(span_inputs)
         else:
-            is_gate, gate_label, _ = detect_user_gate_prompt(answer) if allow_gate else (False, "", "")
+            is_gate, gate_label, ask = detect_user_gate_prompt(answer) if allow_gate else (False, "", "")
             if is_gate:
                 kind = "gate"
-                sender = _extract_bridge_sender(raw_inputs)
-                question = f"{gate_label} (after {sender})" if sender else gate_label
+                question = _gate_question(gate_label, ask, raw_inputs)
             elif has_user_input_in_span:
                 # Never walk past a non-gate bridge-only turn in live mode
                 if not backfill:
@@ -520,12 +817,11 @@ def extract_claude_turns(transcript_path, session_id="", last_user_input="", lim
             kind = "direct"
             question = "\n\n".join(span_inputs)
         else:
-            is_gate, gate_label, _ = detect_user_gate_prompt(answer) if allow_gate else (False, "", "")
+            is_gate, gate_label, ask = detect_user_gate_prompt(answer) if allow_gate else (False, "", "")
             if not is_gate:
                 continue
             kind = "gate"
-            sender = _extract_bridge_sender(raw_inputs)
-            question = f"{gate_label} (after {sender})" if sender else gate_label
+            question = _gate_question(gate_label, ask, raw_inputs)
 
         uuid_key = resp.get("uuid") or (resp.get("message") or {}).get("id")
         sid = session_id or os.path.splitext(os.path.basename(transcript_path))[0]
@@ -651,14 +947,13 @@ def extract_codex_turns(rollout_path, thread_id="", last_user_input="", limit=1,
             kind = "direct"
             question = "\n\n".join(span_inputs)
         else:
-            is_gate, gate_label, _ = detect_user_gate_prompt(answer) if allow_gate else (False, "", "")
+            is_gate, gate_label, ask = detect_user_gate_prompt(answer) if allow_gate else (False, "", "")
             if not is_gate:
                 if not backfill:
                     break
                 continue
             kind = "gate"
-            sender = _extract_bridge_sender(raw_inputs)
-            question = f"{gate_label} (after {sender})" if sender else gate_label
+            question = _gate_question(gate_label, ask, raw_inputs)
 
         p = resp.get("payload") or {}
         mid = p.get("id") or resp.get("ordinal") or resp.get("timestamp")
@@ -1046,7 +1341,7 @@ def _macos_find_tab(tty_path):
         return {"ok": False, "error": "no controlling tty found for macOS Terminal.app tab"}
     try:
         res = subprocess.run(
-            [OSASCRIPT, "-", tty_path],
+            [_get_bin("OSASCRIPT"), "-", tty_path],
             input=_MAC_FIND_TAB_OSA,
             capture_output=True,
             text=True,
@@ -1090,7 +1385,7 @@ def _macos_open_companion_window(title, cmd_line, bounds, font_size=MAC_FONT_SIZ
     x1, y1, x2, y2 = (int(v) for v in bounds)
     try:
         res = subprocess.run(
-            [OSASCRIPT, "-", cmd_line, title, str(x1), str(y1), str(x2), str(y2), str(int(font_size)), "1" if hidden else "0"],
+            [_get_bin("OSASCRIPT"), "-", cmd_line, title, str(x1), str(y1), str(x2), str(y2), str(int(font_size)), "1" if hidden else "0"],
             input=_MAC_OPEN_COMPANION_OSA,
             capture_output=True,
             text=True,
@@ -1112,7 +1407,7 @@ def _macos_open_companion_window(title, cmd_line, bounds, font_size=MAC_FONT_SIZ
 def _macos_poll_bound_state(parent_win_id, parent_tty, self_win_id):
     try:
         res = subprocess.run(
-            [OSASCRIPT, "-", str(int(parent_win_id)), str(parent_tty), str(int(self_win_id or 0))],
+            [_get_bin("OSASCRIPT"), "-", str(int(parent_win_id)), str(parent_tty), str(int(self_win_id or 0))],
             input=_MAC_SYNC_BOUND_OSA,
             capture_output=True,
             text=True,
@@ -1164,7 +1459,7 @@ def _macos_apply_dock_state(
     ]
     try:
         subprocess.run(
-            [OSASCRIPT, "-"] + argv,
+            [_get_bin("OSASCRIPT"), "-"] + argv,
             input=_MAC_APPLY_DOCK_OSA,
             capture_output=True,
             text=True,
@@ -1206,7 +1501,7 @@ def _write_macos_win_meta(win_file, meta):
 def _macos_restore_focus(prev_win_id, prev_app):
     try:
         subprocess.run(
-            [OSASCRIPT, "-", str(int(prev_win_id or 0)), str(prev_app or "")],
+            [_get_bin("OSASCRIPT"), "-", str(int(prev_win_id or 0)), str(prev_app or "")],
             input=_MAC_RESTORE_FOCUS_OSA,
             capture_output=True,
             text=True,
@@ -1226,7 +1521,7 @@ def _macos_close_window(win_id, expected_prefix="Direct Answers:"):
         return False
     try:
         res = subprocess.run(
-            [OSASCRIPT, "-", str(wid), expected_prefix],
+            [_get_bin("OSASCRIPT"), "-", str(wid), expected_prefix],
             input=_MAC_CLOSE_WINDOW_OSA,
             capture_output=True,
             text=True,
@@ -1389,7 +1684,51 @@ def _tab_paths(key, state_dir=STATE_DIR):
         "mute": os.path.join(state_dir, f"{key}.muted"),
         "direct_only": os.path.join(state_dir, f"{key}.direct-only"),
         "lock": os.path.join(state_dir, f"{key}.lock"),
+        "delivery": os.path.join(state_dir, f"{key}.delivery.json"),
+        "metrics": os.path.join(state_dir, f"{key}.metrics.log"),
     }
+
+
+MAX_DELIVERY_RETRIES = 3
+
+
+def _read_delivery_state(path):
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+            return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def _write_delivery_state(path, state):
+    tmp = f"{path}.{os.getpid()}.partial"
+    try:
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(state, fh)
+        os.replace(tmp, path)
+    except OSError:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+
+
+def _append_metric(path, row):
+    """Append a content-free timing/stage record, keeping only the latest 50 rows."""
+    try:
+        lines = []
+        if os.path.isfile(path):
+            with open(path, "r", encoding="utf-8") as fh:
+                lines = [l for l in fh.read().split("\n") if l.strip()]
+        lines.append(json.dumps(row, separators=(",", ":")))
+        lines = lines[-50:]
+        tmp = f"{path}.{os.getpid()}.partial"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            fh.write("\n".join(lines) + "\n")
+        os.replace(tmp, path)
+    except OSError:
+        pass
 
 
 def is_live_pane(pid_file):
@@ -1531,10 +1870,12 @@ def record_and_ensure(
     keep_focus=False,  # Legacy keyword. Never overrides the foreground check.
     start_full=False,
     state_dir=None,
+    select_id="",
     _pending=None,
     _trigger_id=None,
 ):
     """Persist direct-answer entries for the session's tab and ensure its sidebar is open."""
+    t_start = time.monotonic()
     if is_management_session(session_name, pid):
         return {"ok": True, "action": "excluded_ai_management"}
     if entries:
@@ -1548,10 +1889,14 @@ def record_and_ensure(
     key = _tab_key(wt_session, brand, pid, conv_id=conv_id)
     paths = _tab_paths(key, state_dir=state_dir)
     os.makedirs(state_dir, mode=0o700, exist_ok=True)
+    cur_id = (entries[-1].get("id") if entries else "") or _trigger_id or ""
+    owner_sig = f"{brand}:{pid}:{conv_id}"
 
     with sidebar.locked(paths["lock"]):
+        t_locked = time.monotonic()
         if _pending and (_pending["lock"] != paths["lock"] or _pending["socket"] != interop_sock
                          or not sidebar.current(_pending)):
+            # Do not overwrite delivery state belonging to a newer entry.
             return {"ok": True, "action": "cancelled"}
         if _pending and _trigger_id:
             # A deferred automatic open belongs to its triggering entry.
@@ -1560,6 +1905,36 @@ def record_and_ensure(
             if not latest or latest[-1].get("id") != _trigger_id or not _visible_entry(latest[-1]):
                 return {"ok": True, "action": "cancelled"}
         added = _append_entries(paths["log"], entries)
+        t_persisted = time.monotonic()
+        prev_del = _read_delivery_state(paths["delivery"])
+        same_item = bool(cur_id and prev_del.get("id") == cur_id and prev_del.get("owner") == owner_sig)
+        prev_attempts = int(prev_del.get("attempts") or 0) if same_item else 0
+
+        def _finish(result, status, stage, err_code="", attempts=None):
+            if cur_id:
+                st_obj = {
+                    "id": cur_id,
+                    "status": status,
+                    "attempts": prev_attempts if attempts is None else attempts,
+                    "owner": owner_sig,
+                    "stage": stage,
+                    "error_code": err_code,
+                    "ts": datetime.datetime.now().astimezone().isoformat(timespec="microseconds"),
+                }
+                if select_id:
+                    st_obj["select_id"] = select_id
+                _write_delivery_state(paths["delivery"], st_obj)
+            t_end = time.monotonic()
+            _append_metric(paths["metrics"], {
+                "ts": datetime.datetime.now().astimezone().isoformat(timespec="microseconds"),
+                "id": cur_id,
+                "action": result.get("action") or ("error" if not result.get("ok") else ""),
+                "stage": stage,
+                "lock_ms": round((t_locked - t_start) * 1000, 1),
+                "persist_ms": round((t_persisted - t_locked) * 1000, 1),
+                "total_ms": round((t_end - t_start) * 1000, 1),
+            })
+            return result
 
         if force_open and os.path.exists(paths["mute"]):
             try:
@@ -1568,14 +1943,31 @@ def record_and_ensure(
                 pass
 
         if not open_pane_now:
-            return {"ok": True, "action": "recorded", "log": paths["log"]}
+            return _finish({"ok": True, "action": "recorded", "log": paths["log"]}, "recorded", "record_only")
         if open_only_if_new and added == 0:
-            return {"ok": True, "action": "already_recorded", "log": paths["log"]}
+            # An old entry, owner change or legacy log is not a request to
+            # reopen a pane. Retry only a confirmed failure for the latest turn.
+            duplicate = {"ok": True, "action": "already_recorded", "log": paths["log"]}
+            if not same_item:
+                return duplicate
+            status = prev_del.get("status")
+            if status in ("ambiguous", "deferred") and is_live_pane(paths["pid"]):
+                sidebar.cancel(paths["lock"])
+                return _finish(duplicate, "delivered", "late_ready")
+            if status != "failed" or prev_attempts >= MAX_DELIVERY_RETRIES:
+                return duplicate
+            latest = _tail_jsonl_rows(paths["log"], max_bytes=MAX_TAIL_WINDOW)
+            if not latest or latest[-1].get("id") != cur_id or not _visible_entry(latest[-1]):
+                return duplicate
         if os.path.exists(paths["mute"]):
-            return {"ok": True, "action": "muted", "log": paths["log"]}
+            return _finish({"ok": True, "action": "muted", "log": paths["log"]}, "cancelled", "muted")
+        if select_id:
+            # A new viewer selects its item before sending the ready signal.
+            _write_delivery_state(paths["delivery"], dict(id=cur_id, owner=owner_sig,
+                                                         status="opening", select_id=select_id))
         if is_live_pane(paths["pid"]):
             sidebar.cancel(paths["lock"])
-            return {"ok": True, "action": "updated_live_pane", "log": paths["log"]}
+            return _finish({"ok": True, "action": "updated_live_pane", "log": paths["log"]}, "delivered", "live_pane")
         if IS_MACOS and not interop_sock:
             tty_path = _macos_tty_of_pid(start_pid)
             loc = _macos_find_tab(tty_path)
@@ -1670,13 +2062,14 @@ def record_and_ensure(
                 "log": paths["log"],
             }
         if not interop_sock:
-            return {"ok": False, "error": "no WSL_INTEROP socket found for tab", "log": paths["log"]}
+            return _finish({"ok": False, "error": "no WSL_INTEROP socket found for tab", "log": paths["log"]},
+                           "failed", "interop", attempts=prev_attempts + 1)
 
         ready_file = os.path.join(state_dir, f"{key}.ready.{os.getpid()}.{uuid.uuid4().hex[:6]}.json")
         title_label = session_name or f"{brand}:{pid}" if (brand and pid) else (brand or "session")
         wt_profile = WT_PROFILE_NAME if (WT_PROFILE_NAME and _wt_profile_exists()) else ""
         payload = {
-            "wt_win": _to_win_path(WT),
+            "wt_win": _to_win_path(_get_bin("WT")),
             "pane_size": str(pane_size),
             "wt_profile": wt_profile,
             "start_full": bool(start_full),
@@ -1689,25 +2082,37 @@ def record_and_ensure(
             "ready_file": ready_file,
         }
         b64 = base64.b64encode(json.dumps(payload).encode("utf-8")).decode("ascii")
-        rc, info = _run_ps_helper(interop_sock, "split", extra_env={
-            "SHOWREPLY_PAYLOAD_B64": b64, **sidebar.target_env(_pending),
-        })
+        try:
+            rc, info = _run_ps_helper(interop_sock, "split", extra_env={
+                "SHOWREPLY_PAYLOAD_B64": b64, **sidebar.target_env(_pending),
+            })
+        except Exception as exc:
+            # A timeout can occur after WT has already accepted the split.
+            status = "failed" if isinstance(exc, (FileNotFoundError, PermissionError)) else "ambiguous"
+            return _finish({"ok": False, "error": str(exc), "log": paths["log"]},
+                           status, "split_exception", type(exc).__name__, attempts=prev_attempts + 1)
         if info.get("action") == "excluded_ai_management":
-            return info
+            return _finish(info, "cancelled", "excluded_ai_management")
         if rc != 0 or not info.get("ok"):
-            return {"ok": False, "error": info.get("error", info), "log": paths["log"]}
+            safe_retry = info.get("dispatched") is False
+            return _finish({"ok": False, "error": info.get("error", info), "log": paths["log"]},
+                           "failed" if safe_retry else "ambiguous",
+                           "split_pre_dispatch" if safe_retry else "split_unconfirmed",
+                           f"rc={rc}", attempts=prev_attempts + 1)
 
         if info.get("action") == "deferred":
             options = dict(brand=brand, pid=pid, session_name=session_name, conv_id=conv_id,
                            pane_size=pane_size, start_full=start_full, state_dir=state_dir)
+            if select_id:
+                options["select_id"] = select_id
             if open_only_if_new and entries:
                 options["_trigger_id"] = entries[-1].get("id")
             if not _pending and not sidebar.defer(SELF, paths["lock"], interop_sock, pid, info,
                                                   options, paths["mute"]):
-                return {"ok": False, "error": "cannot queue sidebar", "log": paths["log"]}
-            return {"ok": True, "action": "deferred", "log": paths["log"]}
+                return _finish({"ok": False, "error": "cannot queue sidebar", "log": paths["log"]}, "failed", "defer_spawn", "oserror", attempts=prev_attempts + 1)
+            return _finish({"ok": True, "action": "deferred", "log": paths["log"]}, "deferred", "deferred")
         if info.get("action") != "split":
-            return {"ok": False, "error": "unexpected sidebar response", "log": paths["log"]}
+            return _finish({"ok": False, "error": "unexpected sidebar response", "log": paths["log"]}, "ambiguous", "split_bad_action", attempts=prev_attempts + 1)
 
         sidebar.cancel(paths["lock"])
         ready_data = None
@@ -1726,8 +2131,10 @@ def record_and_ensure(
             time.sleep(0.08)
 
         if ready_data is None:
-            return {"ok": False, "error": "pane spawned but did not signal ready within 6s", "log": paths["log"]}
-        return {
+            if is_live_pane(paths["pid"]):
+                return _finish({"ok": True, "action": "opened_pane", "hwnd": int(info.get("hwnd") or 0), "tab_index": info.get("tab_index"), "tab_title": info.get("tab_title"), "log": paths["log"]}, "delivered", "ready_reconciled")
+            return _finish({"ok": False, "error": "pane spawned but did not signal ready within 6s", "log": paths["log"]}, "ambiguous", "ready_timeout", "timeout")
+        return _finish({
             "ok": True,
             "action": "opened_pane",
             "hwnd": int(info.get("hwnd") or 0),
@@ -1735,7 +2142,7 @@ def record_and_ensure(
             "tab_title": info.get("tab_title"),
             "pane_pid": ready_data.get("pid"),
             "log": paths["log"],
-        }
+        }, "delivered", "opened_pane")
 
 
 _SIDEBAR_SUPERVISOR_MARKERS = frozenset({"moc", "committee", "council"})
@@ -2603,13 +3010,26 @@ def build_answer_abstract(answer, question="", max_bullets=4, max_lead_chars=230
 
     parts = []
     if must_include:
-        must_cand = _condense_complete_sentence(must_include, soft_max=135, hard_max=185, keep_terms=q_terms)
-        must_nk = _norm_key(must_cand) if must_cand else ""
-        if must_cand and must_nk != lead_key and not any(must_nk[:32] == _norm_key(b)[:32] for b in bullets):
-            if bullets:
-                bullets = [must_cand] + bullets[: max(0, max_bullets - 1)]
-            else:
-                bullets = [must_cand]
+        must_items = list(must_include) if isinstance(must_include, (list, tuple)) else [must_include]
+        must_bullets = []
+        # Summaries use a lossy prefix key. Decisions can differ only in a
+        # trailing amount, a path separator, a condition, or capitalization.
+        seen_full = set()
+        for mi in must_items:
+            cleaned_mi = str(mi or "").strip()
+            if not cleaned_mi or cleaned_mi in seen_full:
+                continue
+            seen_full.add(cleaned_mi)
+            must_bullets.append(cleaned_mi)
+        if must_bullets:
+            # Remove abbreviated copies rather than letting one displace
+            # the complete question. The first sentence can itself be a gate.
+            replaced = {_norm_key(line) for item in must_bullets for line in item.splitlines()}
+            if lead and _norm_key(lead) in replaced:
+                lead = ""
+            kept_existing = [b for b in bullets if _norm_key(b) not in replaced]
+            keep_n = max(0, max_bullets - len(must_bullets))
+            bullets = must_bullets + kept_existing[:keep_n]
     if lead:
         parts.append(lead)
     if bullets:
@@ -2648,15 +3068,28 @@ _RULE_COLOR = "\033[38;2;71;85;105m"
 _RESET = "\033[0m"
 
 
+def _parse_entry_ts(ts_str):
+    """Parse ISO-8601 timestamp into aware local datetime; naive timestamps are treated as local."""
+    s = str(ts_str or "").strip()
+    if not s:
+        return None
+    if s.endswith(("Z", "z")):
+        s = s[:-1] + "+00:00"
+    try:
+        dt = datetime.datetime.fromisoformat(s)
+        # For a naive value, astimezone uses local rules on the entry's date.
+        return dt.astimezone()
+    except (ValueError, OverflowError, OSError):
+        return None
+
+
 def _fmt_ts(ts_str):
     if not ts_str:
         return ""
-    s = ts_str[:-1] + "+00:00" if ts_str.endswith(("Z", "z")) else ts_str
-    try:
-        dt = datetime.datetime.fromisoformat(s).astimezone()
+    dt = _parse_entry_ts(ts_str)
+    if dt is not None:
         return dt.strftime("%H:%M:%S")
-    except ValueError:
-        return ts_str[:19]
+    return str(ts_str)[:19]
 
 
 def _style_inline(text, show_urls=True):
@@ -2715,9 +3148,48 @@ def _wrap_markdown_lines(text, width, show_urls=True):
     return lines
 
 
-def render_entries_ansi(entries, idx, cols, show_all=False, show_full=False, status_msg=""):
+def _compact_decision(asks, cols, rows):
+    """Fit the badge and complete requests, or explicitly index oversized choices."""
+    badge = f"  {_G_BADGE} USER GATE {_RESET}"
+    hint = f"  {_DIM}[f] Full text and conditions{_RESET}"
+    budget = max(0, rows - 3)  # badge, hint and the terminal's final newline
+    body = _wrap_markdown_lines("\n".join(asks), cols - 2, show_urls=False)
+    if len(body) > budget:
+        # An option title can stand in an index, never truncate an approval
+        # amount or present a partial request as the full decision.
+        index = []
+        with_prompts = []
+        labels = []
+        for n, ask in enumerate(asks, 1):
+            parts = ask.splitlines()
+            phrases = _choice_labels(ask)
+            if phrases:
+                titles = [s.split(": ", 1)[0] if _CHOICE_ITEM_RE.match(s) else label
+                          for s, label in zip(parts[1:], phrases)] or phrases
+                prompt = _decision_request(parts[0])
+                request = _CHOICE_REQUEST_RE.match(prompt)
+                prompt = prompt[request.start("request"):] if request else "Choices"
+                with_prompts.extend([prompt, *titles])
+                index.extend(titles)
+                labels.extend(phrases)
+            else:
+                index.append(ask)
+                with_prompts.append(ask)
+                labels.append(f"Request {n}")
+        body = _wrap_markdown_lines("\n".join(with_prompts), cols - 2, show_urls=False)
+        if len(body) > budget:
+            body = _wrap_markdown_lines("\n".join(index), cols - 2, show_urls=False)
+        if len(body) > budget:
+            body = _wrap_markdown_lines(" / ".join(labels), cols - 2, show_urls=False)
+        if len(body) > budget:
+            body = [f"  {len(labels)} items"] if budget else []
+    return "\n".join([badge, *body, hint]) + "\n"
+
+
+def render_entries_ansi(entries, idx, cols, show_all=False, show_full=False, status_msg="", *, rows=0):
     """Render sidebar screen content without emitting VT mouse tracking or altscreen codes."""
     cols = max(36, int(cols or 60))
+    rows = max(0, int(rows or 0))
     total = len(entries)
     rule = f"{_RULE_COLOR}{'─' * max(20, cols - 1)}{_RESET}"
     out = []
@@ -2760,10 +3232,13 @@ def render_entries_ansi(entries, idx, cols, show_all=False, show_full=False, sta
         raw_q = str(ent.get("question") or "").strip()
         raw_a = str(ent.get("answer") or "")
 
+        gate_asks = [a for _, _, a in detect_user_gate_prompts(raw_a)] if kind in ("gate", "direct") else []
+        is_direct_gate = bool(kind == "direct" and gate_asks)
         if show_full:
             q_label = " PINNED " if kind == "pin" else (" USER GATE " if kind == "gate" else " QUESTION ")
+            gate_tag = f" {_G_BADGE} USER GATE {_RESET}" if is_direct_gate else ""
             hdr_suffix = f"#{entries.index(ent) + 1} {e_ts}".strip() if show_all else e_ts
-            out.append(f"  {badge}{q_label}{_RESET} {_DIM}{hdr_suffix}{_RESET}".rstrip())
+            out.append(f"  {badge}{q_label}{_RESET}{gate_tag} {_DIM}{hdr_suffix}{_RESET}".rstrip())
             for ln in (textwrap.wrap(raw_q, width=max(24, cols - 4)) or [""]):
                 out.append(f"  {_BOLD}{ln}{_RESET}")
             out.append("")
@@ -2771,21 +3246,34 @@ def render_entries_ansi(entries, idx, cols, show_all=False, show_full=False, sta
             out.extend(_wrap_markdown_lines(raw_a, cols - 2, show_urls=True))
         else:
             q_label = " PINNED " if kind == "pin" else (" USER GATE " if kind == "gate" else " Q: ")
+            gate_tag = f" {_G_BADGE} USER GATE {_RESET}" if is_direct_gate else ""
             hdr_suffix = f"#{entries.index(ent) + 1} {e_ts}".strip() if show_all else e_ts
-            out.append(f"  {badge}{q_label}{_RESET} {_DIM}{hdr_suffix}{_RESET}".rstrip())
+            q_hdr = f"  {badge}{q_label}{_RESET}{gate_tag} {_DIM}{hdr_suffix}{_RESET}".rstrip()
             q_abs = raw_q if kind in ("pin", "gate") else build_question_abstract(raw_q)
-            for ln in (textwrap.wrap(q_abs, width=max(24, cols - 4)) or [""]):
-                out.append(f"  {_BOLD}{ln}{_RESET}")
-            out.append("")
-            must_inc = detect_user_gate_prompt(raw_a)[2] if kind == "gate" else ""
-            abs_txt, is_abbr, orig_chars = build_answer_abstract(raw_a, question=raw_q, must_include=must_inc)
+            q_lines = [f"  {_BOLD}{ln}{_RESET}" for ln in (textwrap.wrap(q_abs, width=max(24, cols - 4)) or [""])]
+            abs_txt, is_abbr, orig_chars = build_answer_abstract(raw_a, question=raw_q, must_include=gate_asks)
             a_label = " ABSTRACT " if is_abbr else " ANSWER "
-            out.append(f"  {_A_BADGE}{a_label}{_RESET}")
-            out.extend(_wrap_markdown_lines(abs_txt, cols - 2, show_urls=False))
+            body_lines = _wrap_markdown_lines(abs_txt, cols - 2, show_urls=False)
+            hint_lines = []
             if is_abbr:
                 hint = f"Abstract ({len(abs_txt)}/{orig_chars}) · press [f] for full"
-                for ln in textwrap.wrap(hint, width=max(24, cols - 4)):
-                    out.append(f"  {_DIM}{ln}{_RESET}")
+                hint_lines = [f"  {_DIM}{ln}{_RESET}" for ln in textwrap.wrap(hint, width=max(24, cols - 4))]
+            # Keep pending decision lines visible on short viewports by prioritizing them over explanation.
+            if not show_all and rows > 0 and gate_asks:
+                footer_reserve = 2 + len(hint_lines) + 2
+                avail = max(4, rows - len(out) - 1 - len(q_lines) - 2 - footer_reserve)
+                if len(body_lines) > avail:
+                    pri_txt = "\n".join(f"- {a}" for a in gate_asks)
+                    pri_lines = _wrap_markdown_lines(pri_txt, cols - 2, show_urls=False)
+                    if len(pri_lines) > avail:
+                        hint_lines = [f"  {_DIM}Press [f] for full decision text{_RESET}"]
+                    body_lines = pri_lines
+            out.append(q_hdr)
+            out.extend(q_lines)
+            out.append("")
+            out.append(f"  {_A_BADGE}{a_label}{_RESET}")
+            out.extend(body_lines)
+            out.extend(hint_lines)
         if k + 1 < len(to_show):
             out.append("")
             out.append(rule)
@@ -2794,7 +3282,19 @@ def render_entries_ansi(entries, idx, cols, show_all=False, show_full=False, sta
     controls = "[p/n] nav  [f] full/abs  [a] all  [c] copy  [m] mute  [q] close"
     for ln in textwrap.wrap(controls, width=max(24, cols - 4)):
         out.append(f"  {_DIM}{ln}{_RESET}")
+    if not show_all and not show_full and rows and gate_asks and len(out) >= rows:
+        return _compact_decision(gate_asks, cols, rows)
     return "\n".join(out) + "\n"
+
+
+def _entry_sort_ts(entry):
+    dt = _parse_entry_ts(entry.get("ts") or "")
+    if dt is None:
+        return None
+    try:
+        return dt.astimezone(datetime.timezone.utc).timestamp()
+    except (ValueError, OverflowError, OSError):
+        return None
 
 
 def _load_entries(log_path):
@@ -2818,7 +3318,47 @@ def _load_entries(log_path):
                     continue
     except OSError:
         pass
+    if len(entries) > 1:
+        # Sort parseable timestamps stably among their own slots; keep unparseable rows in place.
+        slots = []
+        items = []
+        for pos, ent in enumerate(entries):
+            tv = _entry_sort_ts(ent)
+            if tv is not None:
+                slots.append(pos)
+                items.append((tv, pos, ent))
+        if len(items) > 1:
+            items.sort(key=lambda t: (t[0], t[1]))
+            reordered = list(entries)
+            for slot, (_, _, ent) in zip(slots, items):
+                reordered[slot] = ent
+            entries = reordered
     return entries
+
+
+def _selected_entry_idx(entries, log_path):
+    if not entries:
+        return 0
+    if log_path and log_path.endswith(".jsonl"):
+        del_path = log_path[:-6] + ".delivery.json"
+        sel_id = str(_read_delivery_state(del_path).get("select_id") or "")
+        if sel_id:
+            for i, e in enumerate(entries):
+                if e.get("id") == sel_id:
+                    return i
+    return len(entries) - 1
+
+
+def _viewer_revision(log_path):
+    """A repeated pin changes selection even when the log is unchanged."""
+    revision = []
+    for path in (log_path, os.path.splitext(log_path)[0] + ".delivery.json"):
+        try:
+            st = os.stat(path)
+            revision.append((st.st_ino, st.st_mtime_ns, st.st_size))
+        except OSError:
+            revision.append(None)
+    return tuple(revision)
 
 
 def _term_size():
@@ -2832,7 +3372,7 @@ def _term_size():
 def _copy_clipboard(text):
     if not text:
         return False
-    cmd = [PBCOPY] if IS_MACOS else [CLIP_EXE]
+    cmd = [_get_bin("PBCOPY")] if IS_MACOS else [_get_bin("CLIP_EXE")]
     try:
         res = subprocess.run(cmd, input=text, text=True, stderr=subprocess.DEVNULL, timeout=3, check=False)
         return res.returncode == 0
@@ -2874,17 +3414,12 @@ def run_pane(
             fh.write(f"{os.getpid()}\n")
         os.replace(tmp, pid_file)
 
+    last_stat = _viewer_revision(log_path)
     entries = _load_entries(log_path)
-    idx = max(0, len(entries) - 1)
+    idx = _selected_entry_idx(entries, log_path)
     show_all = False
     status_msg = ""
     status_until = 0.0
-    last_stat = None
-    try:
-        st = os.stat(log_path)
-        last_stat = (st.st_mtime_ns, st.st_size)
-    except OSError:
-        pass
 
     fd = sys.stdin.fileno()
     old_tty = None
@@ -2920,7 +3455,7 @@ def run_pane(
         rows, cols = _term_size()
         msg = status_msg if time.time() < status_until else ""
         # Reset screen cleanly without altscreen (?1049h) or mouse capture (?1000h..?1006h)
-        rendered = render_entries_ansi(entries, idx, cols, show_all=show_all, show_full=show_full, status_msg=msg)
+        rendered = render_entries_ansi(entries, idx, cols, rows=rows, show_all=show_all, show_full=show_full, status_msg=msg)
         sys.stdout.write("\033[2J\033[3J\033[H" + rendered)
         sys.stdout.flush()
         if ready_file and not ready_written:
@@ -2939,15 +3474,11 @@ def run_pane(
             if resized[0]:
                 resized[0] = False
                 redraw()
-            try:
-                st = os.stat(log_path)
-                cur_stat = (st.st_mtime_ns, st.st_size)
-            except OSError:
-                cur_stat = None
+            cur_stat = _viewer_revision(log_path)
             if cur_stat != last_stat:
                 last_stat = cur_stat
                 entries = _load_entries(log_path)
-                idx = max(0, len(entries) - 1)
+                idx = _selected_entry_idx(entries, log_path)
                 status_msg = ""
                 redraw()
             if status_msg and time.time() >= status_until:
@@ -3118,14 +3649,34 @@ def run_pane(
                     pass
 
 
+def _observer_failed(job):
+    """The current read-only observer exited before it could attempt a split."""
+    opts = job["options"]
+    trigger = opts.get("_trigger_id")
+    if not trigger:
+        return
+    path = os.path.splitext(job["lock"])[0] + ".delivery.json"
+    state = _read_delivery_state(path)
+    owner = f'{opts["brand"]}:{job["pid"]}:{opts["conv_id"]}'
+    if state.get("id") == trigger and state.get("owner") == owner and state.get("status") == "deferred":
+        state.update(status="failed", stage="observer", attempts=state.get("attempts", 0) + 1)
+        _write_delivery_state(path, state)
+
+
 def _retry_open(job):
     pid = job["pid"]
     opts = job["options"]
     if pid:
-        brand, _, title, conv, _ = _detect_caller_session(target_pid=pid)
+        brand, _, title, conv, transcript = _detect_caller_session(target_pid=pid)
         if (is_management_session(title, pid) or (brand and opts["brand"] and brand != opts["brand"])
                 or (conv and opts["conv_id"] and conv != opts["conv_id"])):
             return "cancelled"
+        # A user can answer inside the original tab while the sidebar is
+        # waiting for focus. The answer log alone cannot detect this.
+        if brand == "agy" and opts.get("_trigger_id") and transcript:
+            turns = extract_agy_turns(transcript, conv_id=conv or opts["conv_id"])
+            if not turns or turns[-1][0] != opts["_trigger_id"]:
+                return "cancelled"
     return record_and_ensure([], _pending=job, **opts).get("action")
 
 
@@ -3158,7 +3709,7 @@ def main(argv=None):
     args = p.parse_args(argv)
 
     if args.wait_for_tab:
-        return _terminal.wait(_retry_open)
+        return _terminal.wait(_retry_open, _observer_failed)
     if args.pane:
         run_pane(
             args.log,
@@ -3188,7 +3739,7 @@ def main(argv=None):
                 conv_id=conv_id,
             )
         print(json.dumps(res or {"ok": True, "action": "noop"}, ensure_ascii=False))
-        return 0
+        return 1 if res and not res.get("ok") else 0
 
     interop_sock, wt_session = find_tab_interop(start_pid=args.target_pid)
     if args.locate:
@@ -3213,6 +3764,10 @@ def main(argv=None):
         os.makedirs(STATE_DIR, mode=0o700, exist_ok=True)
         with sidebar.locked(paths["lock"]):
             sidebar.cancel(paths["lock"])
+            state = _read_delivery_state(paths["delivery"])
+            if state:
+                state.update(status="cancelled", stage="muted" if args.mute else "closed")
+                _write_delivery_state(paths["delivery"], state)
             if args.mute:
                 with open(paths["mute"], "w", encoding="utf-8") as fh:
                     fh.write(f"{int(time.time())}\n")
@@ -3264,12 +3819,14 @@ def main(argv=None):
     if args.backfill is None:
         args.backfill = 5
     entries = []
+    select_id = ""
     if args.pin:
         q_txt, a_txt = args.pin
         pin_id = "pin:" + hashlib.sha256((q_txt + "\0" + a_txt).encode()).hexdigest()[:16]
+        select_id = pin_id
         entries.append({
             "id": pin_id,
-            "ts": datetime.datetime.now().astimezone().isoformat(timespec="seconds"),
+            "ts": datetime.datetime.now().astimezone().isoformat(timespec="microseconds"),
             "brand": brand or "manual",
             "session": title or (f"{brand}:{sess_pid}" if brand and sess_pid else "pinned"),
             "kind": "pin",
@@ -3306,6 +3863,7 @@ def main(argv=None):
         open_pane_now=True,
         pane_size=args.size,
         start_full=args.full,
+        select_id=select_id,
     )
     print(json.dumps(res, ensure_ascii=False))
     return 0 if res.get("ok") else 1

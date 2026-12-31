@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 """Offline unit & integration tests for general/tools/showreply/showreply and seat_lock.py hook."""
+import datetime
+import io
 import importlib.machinery
 import importlib.util
 import json
@@ -7,6 +9,7 @@ import os
 import sys
 import tempfile
 import unittest
+from pathlib import Path
 from unittest import mock
 
 REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
@@ -554,6 +557,38 @@ class ShowReplyTests(unittest.TestCase):
                 "Pending your approval to submit the report.",
                 "User Gate: Upload / Submit Approval",
             ),
+            (
+                "Do you also authorize the preflight install/download for the optional extension if all local checks pass?",
+                "User Gate: Install / Download Approval",
+            ),
+            (
+                "Would you now approve downloading the 12 MB archive?",
+                "User Gate: Install / Download Approval",
+            ),
+            (
+                "Can you explicitly confirm deleting the stale file?",
+                "User Gate: Deletion Approval",
+            ),
+            (
+                "Should we also install the pinned runtime wheel before running the optional branch?",
+                "User Gate: Install / Download Approval",
+            ),
+            (
+                "Should I reinstall the local helper package in /home/user/sw/upload-env?",
+                "User Gate: Install / Download Approval",
+            ),
+            (
+                "Do you approve this free software upgrade?",
+                "User Gate / Decision Needed",
+            ),
+            (
+                "Do you approve\nthe download?",
+                "User Gate: Install / Download Approval",
+            ),
+            (
+                "Do you please also explicitly authorize the download immediately?",
+                "User Gate: Install / Download Approval",
+            ),
         ]
         for txt, expected_label in tp_cases:
             ok, label, ask = sr.detect_user_gate_prompt(txt)
@@ -581,6 +616,13 @@ class ShowReplyTests(unittest.TestCase):
             "Do you want another status update?",
             'I told the worker, "Please approve the test".',
             "Which option did the runner choose?",
+            "Did you also authorize the old run yesterday?",
+            "Do you also want a summary?",
+            "Should we also check the log?",
+            "Earlier he asked: Do you also authorize this?",
+            "How can we download the file?",
+            "Do you also authorize the download? Approval granted.",
+            "Example template: `Do you also approve the download?`",
         ]
         for txt in fp_cases:
             ok, label, _ = sr.detect_user_gate_prompt(txt)
@@ -659,6 +701,513 @@ class ShowReplyTests(unittest.TestCase):
             self.assertEqual(len(rturns), 1)
             self.assertEqual(rturns[0][4], "gate")
             self.assertEqual(rturns[0][1], "User Decision Needed (after audit-1)")
+
+            # 4) Claude & Codex recognize adverb-modified authorization questions ("Do you also authorize ...")
+            adv_gate = "Background run is active. Do you also authorize the preflight install/download for the optional extension if all local checks pass?"
+            cpath2 = os.path.join(td, "cl-gate-also.jsonl")
+            with open(cpath2, "w", encoding="utf-8") as f:
+                f.write(json.dumps({"type": "user", "message": {"role": "user", "content": "[from worker-1] started"}}) + "\n")
+                f.write(json.dumps({"type": "assistant", "uuid": "cg2", "timestamp": "2026-12-31T08:34:45Z", "message": {"role": "assistant", "content": [{"type": "text", "text": adv_gate}]}}) + "\n")
+            cturns2 = sr.extract_claude_turns(cpath2, session_id="cl-gate-also", limit=1, include_kind=True)
+            self.assertEqual(len(cturns2), 1)
+            self.assertEqual(cturns2[0][4], "gate")
+            self.assertEqual(cturns2[0][1], "User Gate: Install / Download Approval (after worker-1)")
+            rpath2 = os.path.join(td, "cd-gate-also.jsonl")
+            with open(rpath2, "w", encoding="utf-8") as f:
+                f.write(json.dumps({"type": "response_item", "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "[from audit-1] started"}]}}) + "\n")
+                f.write(json.dumps({"type": "response_item", "ordinal": 100, "timestamp": "2026-12-31T08:34:45Z", "payload": {"type": "message", "role": "assistant", "phase": "final_answer", "content": [{"type": "output_text", "text": adv_gate}]}}) + "\n")
+            rturns2 = sr.extract_codex_turns(rpath2, thread_id="th-g2", limit=1, include_kind=True)
+            self.assertEqual(len(rturns2), 1)
+            self.assertEqual(rturns2[0][4], "gate")
+            self.assertEqual(rturns2[0][1], "User Gate: Install / Download Approval (after audit-1)")
+
+            # 5) Reported speech, informational, and resolved questions stay suppressed across all 3 brands
+            for bad_ans in (
+                "Earlier he asked: Do you also authorize this?",
+                "How can we download the file?",
+                "Do you also authorize the download? Approval granted.",
+            ):
+                p_agy = os.path.join(td, "agy-bad.jsonl")
+                with open(p_agy, "w", encoding="utf-8") as f:
+                    f.write(json.dumps({"step_index": 1, "type": "USER_INPUT", "content": "[from worker-1] report"}) + "\n")
+                    f.write(json.dumps({"step_index": 2, "type": "PLANNER_RESPONSE", "content": bad_ans}) + "\n")
+                self.assertEqual(sr.extract_agy_turns(p_agy, conv_id="cb", limit=1, include_kind=True), [], bad_ans)
+                p_cl = os.path.join(td, "cl-bad.jsonl")
+                with open(p_cl, "w", encoding="utf-8") as f:
+                    f.write(json.dumps({"type": "user", "message": {"role": "user", "content": "[from worker-1] report"}}) + "\n")
+                    f.write(json.dumps({"type": "assistant", "uuid": "cb", "message": {"role": "assistant", "content": [{"type": "text", "text": bad_ans}]}}) + "\n")
+                self.assertEqual(sr.extract_claude_turns(p_cl, session_id="cb", limit=1, include_kind=True), [], bad_ans)
+                p_cd = os.path.join(td, "cd-bad.jsonl")
+                with open(p_cd, "w", encoding="utf-8") as f:
+                    f.write(json.dumps({"type": "response_item", "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "[from worker-1] report"}]}}) + "\n")
+                    f.write(json.dumps({"type": "response_item", "ordinal": 1, "payload": {"type": "message", "role": "assistant", "phase": "final_answer", "content": [{"type": "output_text", "text": bad_ans}]}}) + "\n")
+                self.assertEqual(sr.extract_codex_turns(p_cd, thread_id="cb", limit=1, include_kind=True), [], bad_ans)
+
+    def test_agy_mid_turn_checkpoint_preserves_inputs_and_chronological_load(self):
+        with tempfile.TemporaryDirectory() as td:
+            # 1) Single & consecutive mid-turn CHECKPOINTs preserve pre-compaction direct USER_INPUT
+            p1 = os.path.join(td, "mid-ckpt.jsonl")
+            rows1 = [
+                {"step_index": 1, "type": "USER_INPUT", "content": "<USER_REQUEST>\n1. retire offline agents\n2. start new fleet\n</USER_REQUEST>"},
+                {"step_index": 2, "type": "PLANNER_RESPONSE", "tool_calls": [{"name": "run_command", "args": {}}]},
+                {"step_index": 3, "type": "CHECKPOINT", "content": "# Resuming from a compaction"},
+                {"step_index": 4, "type": "CHECKPOINT", "content": "# Resuming from a second compaction"},
+                {"step_index": 5, "type": "PLANNER_RESPONSE", "content": "Fleet is online and Stage 1 started.", "created_at": "2026-12-31T08:34:45Z"},
+            ]
+            with open(p1, "w", encoding="utf-8") as f:
+                f.writelines(json.dumps(r) + "\n" for r in rows1)
+            t1 = sr.extract_agy_turns(p1, conv_id="c-ckpt", limit=1, include_kind=True)
+            self.assertEqual(len(t1), 1)
+            self.assertEqual(t1[0][4], "direct")
+            self.assertEqual(t1[0][1], "1. retire offline agents\n2. start new fleet")
+
+            # 2) Bridge-only USER_INPUT before CHECKPOINT MUST NOT walk back to an earlier direct turn
+            p2 = os.path.join(td, "bridge-ckpt.jsonl")
+            rows2 = [
+                {"step_index": 1, "type": "USER_INPUT", "content": "<USER_REQUEST>\nold direct question?\n</USER_REQUEST>"},
+                {"step_index": 2, "type": "PLANNER_RESPONSE", "content": "old answer.", "created_at": "2026-12-31T08:00:00Z"},
+                {"step_index": 3, "type": "USER_INPUT", "content": "<USER_REQUEST>\n[from worker-1] done\n</USER_REQUEST>"},
+                {"step_index": 4, "type": "CHECKPOINT", "content": "# Resuming from a compaction"},
+                {"step_index": 5, "type": "PLANNER_RESPONSE", "content": "Noted worker-1.", "created_at": "2026-12-31T08:10:00Z"},
+            ]
+            with open(p2, "w", encoding="utf-8") as f:
+                f.writelines(json.dumps(r) + "\n" for r in rows2)
+            self.assertEqual(sr.extract_agy_turns(p2, conv_id="c-bckpt", limit=1, include_kind=True), [])
+
+            # 3) Post-checkpoint USER_INPUT overrides pre-checkpoint USER_INPUT
+            p3 = os.path.join(td, "post-ckpt.jsonl")
+            rows3 = [
+                {"step_index": 1, "type": "USER_INPUT", "content": "<USER_REQUEST>\n[from worker-1] old notice\n</USER_REQUEST>"},
+                {"step_index": 2, "type": "CHECKPOINT", "content": "# Resuming from a compaction"},
+                {"step_index": 3, "type": "USER_INPUT", "content": "<USER_REQUEST>\nnew direct question?\n</USER_REQUEST>"},
+                {"step_index": 4, "type": "PLANNER_RESPONSE", "content": "New answer.", "created_at": "2026-12-31T08:20:00Z"},
+            ]
+            with open(p3, "w", encoding="utf-8") as f:
+                f.writelines(json.dumps(r) + "\n" for r in rows3)
+            t3 = sr.extract_agy_turns(p3, conv_id="c-pckpt", limit=1, include_kind=True)
+            self.assertEqual(len(t3), 1)
+            self.assertEqual(t3[0][4], "direct")
+            self.assertEqual(t3[0][1], "new direct question?")
+
+            # 4) Backfilling an older missed entry displays chronologically in _load_entries
+            lp = os.path.join(td, "log.jsonl")
+            with open(lp, "w", encoding="utf-8") as f:
+                f.write(json.dumps({"id": "new1", "ts": "2026-12-31T08:36:00Z", "kind": "direct", "question": "Q2", "answer": "A2"}) + "\n")
+                f.write(json.dumps({"id": "new2", "ts": "2026-12-31T08:40:15Z", "kind": "direct", "question": "Q3", "answer": "A3"}) + "\n")
+                f.write(json.dumps({"id": "old0", "ts": "2026-12-31T08:34:45Z", "kind": "direct", "question": "Q1", "answer": "A1"}) + "\n")
+            loaded = sr._load_entries(lp)
+            self.assertEqual([e["id"] for e in loaded], ["old0", "new1", "new2"])
+
+            # 5) Direct answer that also asks a user gate shows 1 USER GATE badge and retains full conditions/asks
+            dg_ent = {
+                "id": "dg1",
+                "ts": "2026-12-31T08:34:45Z",
+                "brand": "agy",
+                "session": "Lab MoC",
+                "kind": "direct",
+                "question": "1. finish cleanup\n2. start workers\n3. launch checks",
+                "answer": (
+                    "Cleanup finished, workers are online, and the initial local run has started.\n\n"
+                    "- **Audit:** Verified zero live jobs and clean pins across all seats.\n"
+                    "- **Workers:** Launched 3 workers and confirmed readiness receipts.\n"
+                    "- **Handover:** Staged under local run directory with pinned checksums.\n\n"
+                    "Do you also authorize the preflight install/download for the optional extension (10-credit limit, digest abc123) only if it costs less than $15?\n\n"
+                    "Do you also approve deleting the temporary archive after verification?"
+                ),
+            }
+            dg_screen = sr._ANSI_RE.sub("", sr.render_entries_ansi([dg_ent], idx=0, cols=42, rows=24, show_all=False, show_full=False))
+            self.assertEqual(dg_screen.count("USER GATE"), 1)
+            dg_flat = " ".join(dg_screen.split())
+            self.assertIn("10-credit limit", dg_flat)
+            self.assertIn("costs less than $15?", dg_flat)
+            self.assertIn("deleting the temporary archive", dg_flat)
+
+            # 6) Post-checkpoint bridge-only USER_INPUT preserves active pre-checkpoint direct request
+            p4 = os.path.join(td, "bridge-after-ckpt.jsonl")
+            rows4 = [
+                {"step_index": 1, "type": "USER_INPUT", "content": "<USER_REQUEST>\nstart the check suite\n</USER_REQUEST>"},
+                {"step_index": 2, "type": "CHECKPOINT", "content": "# Resuming from a compaction"},
+                {"step_index": 3, "type": "USER_INPUT", "content": "<USER_REQUEST>\n[from worker-1] heartbeat\n</USER_REQUEST>"},
+                {"step_index": 4, "type": "PLANNER_RESPONSE", "content": "Suite started.", "created_at": "2026-12-31T08:25:00Z"},
+            ]
+            with open(p4, "w", encoding="utf-8") as f:
+                f.writelines(json.dumps(r) + "\n" for r in rows4)
+            t4 = sr.extract_agy_turns(p4, conv_id="c-bact", limit=1, include_kind=True)
+            self.assertEqual(len(t4), 1)
+            self.assertEqual(t4[0][1], "start the check suite")
+
+            # 7) _read_agy_rows_for_turn expands past trailing bridge USER_INPUT after final reply
+            p5 = os.path.join(td, "trail-bridge.jsonl")
+            filler = "x" * 540_000
+            rows5 = [
+                {"step_index": 1, "type": "USER_INPUT", "content": "<USER_REQUEST>\nreal question?\n</USER_REQUEST>"},
+                {"step_index": 2, "type": "GENERIC", "content": filler},
+                {"step_index": 3, "type": "PLANNER_RESPONSE", "content": "Real answer.", "created_at": "2026-12-31T08:26:00Z"},
+                {"step_index": 4, "type": "USER_INPUT", "content": "<USER_REQUEST>\n[from worker-1] trailing ping\n</USER_REQUEST>"},
+            ]
+            with open(p5, "w", encoding="utf-8") as f:
+                f.writelines(json.dumps(r) + "\n" for r in rows5)
+            t5 = sr.extract_agy_turns(p5, conv_id="c-tb", limit=1, include_kind=True)
+            self.assertEqual(len(t5), 1)
+            self.assertEqual(t5[0][1], "real question?")
+
+            # 8) Mixed/malformed/lowercase-z/naive/overflow timestamps keep unknown rows in place while sorting valid slots
+            naive_mid_local = datetime.datetime(2026, 12, 31, 8, 35, 0, tzinfo=datetime.timezone.utc).astimezone().replace(tzinfo=None).isoformat()
+            lp2 = os.path.join(td, "mixed_ts.jsonl")
+            with open(lp2, "w", encoding="utf-8") as f:
+                f.write(json.dumps({"id": "bad", "ts": "not-a-timestamp", "kind": "direct", "question": "B", "answer": "B"}) + "\n")
+                f.write(json.dumps({"id": "late", "ts": "2026-12-31T08:40:00z", "kind": "direct", "question": "L", "answer": "L"}) + "\n")
+                f.write(json.dumps({"id": "ovf", "ts": "0001-01-01T00:00:00+01:00", "kind": "direct", "question": "O", "answer": "O"}) + "\n")
+                f.write(json.dumps({"id": "early", "ts": "2026-12-31T08:30:00Z", "kind": "direct", "question": "E", "answer": "E"}) + "\n")
+                f.write(json.dumps({"id": "naive_mid", "ts": naive_mid_local, "kind": "direct", "question": "M", "answer": "M"}) + "\n")
+            loaded2 = sr._load_entries(lp2)
+            self.assertEqual([e["id"] for e in loaded2], ["bad", "early", "ovf", "naive_mid", "late"])
+
+            # 9) Failed pre-dispatch open retries on next sync instead of returning already_recorded
+            ent_retry = {
+                "id": "r1",
+                "ts": "2026-12-31T08:50:00.123456+00:00",
+                "brand": "agy",
+                "session": "Lab MoC",
+                "kind": "direct",
+                "question": "retry Q?",
+                "answer": "retry A.",
+            }
+            with mock.patch.object(sr, "find_tab_interop", return_value=("/run/WSL/1_interop", "sess-retry")), \
+                 mock.patch.object(sr, "is_live_pane", return_value=False), \
+                 mock.patch.object(sr, "_wt_profile_exists", return_value=False), \
+                 mock.patch.object(sr, "_run_ps_helper", side_effect=[
+                     (1, {"ok": False, "dispatched": False, "error": "boom"}),
+                     (0, {"ok": True, "action": "split", "hwnd": 7, "tab_index": 0, "tab_title": "Lab MoC"}),
+                 ]) as ps_mock:
+                res1 = sr.record_and_ensure([ent_retry], brand="agy", pid=222, session_name="Lab MoC", open_only_if_new=True, state_dir=td)
+                self.assertFalse(res1["ok"])
+                orig_isfile = os.path.isfile
+                def fake_isfile(p):
+                    if ".ready." in str(p):
+                        with open(p, "w", encoding="utf-8") as rf:
+                            json.dump({"pid": 999}, rf)
+                        return True
+                    return orig_isfile(p)
+                with mock.patch.object(os.path, "isfile", side_effect=fake_isfile):
+                    res2 = sr.record_and_ensure([ent_retry], brand="agy", pid=222, session_name="Lab MoC", open_only_if_new=True, state_dir=td)
+                self.assertTrue(res2["ok"])
+                self.assertEqual(res2["action"], "opened_pane")
+                self.assertEqual(ps_mock.call_count, 2)
+                res3 = sr.record_and_ensure([ent_retry], brand="agy", pid=222, session_name="Lab MoC", open_only_if_new=True, state_dir=td)
+                self.assertEqual(res3["action"], "already_recorded")
+                self.assertEqual(ps_mock.call_count, 2)
+
+            # 10) _get_bin respects PATH precedence ahead of executable system defaults
+            shim_dir = os.path.join(td, "shims")
+            os.makedirs(shim_dir)
+            shim = os.path.join(shim_dir, "powershell.exe")
+            with open(shim, "w", encoding="utf-8") as sf:
+                sf.write("#!/bin/sh\necho fake\n")
+            os.chmod(shim, 0o755)
+            with mock.patch.dict(os.environ, {"PATH": shim_dir + os.pathsep + "/usr/bin:/bin"}):
+                self.assertEqual(sr._get_bin("POWERSHELL"), shim)
+
+            # 11) Explicit pin selection resolves pin ID even if an entry has an equal or later timestamp
+            lp3 = os.path.join(td, "pin_sel.jsonl")
+            with open(lp3, "w", encoding="utf-8") as f:
+                f.write(json.dumps({"id": "pin:abc", "ts": "2026-12-31T08:55:00.100000+00:00", "kind": "pin", "question": "P", "answer": "PA"}) + "\n")
+                f.write(json.dumps({"id": "later:1", "ts": "2026-12-31T08:55:00.900000+00:00", "kind": "direct", "question": "Q", "answer": "A"}) + "\n")
+            sr._write_delivery_state(os.path.join(td, "pin_sel.delivery.json"), {"id": "pin:abc", "select_id": "pin:abc"})
+            l3 = sr._load_entries(lp3)
+            self.assertEqual(sr._selected_entry_idx(l3, lp3), 0)
+
+    def test_route_choice_after_worker_report(self):
+        prompt = ("Because automatic promotion is off, please reply in plain text "
+                  "with which route to take once the verification finishes:")
+        options = (
+            "\n1. **Option A (Local trial):** " + "Check the local build. " * 15 +
+            "\n2. **Option B (Staging):** " + "Verify each artifact. " * 15 +
+            "\n3. **Option C (Hold):** Wait for further instructions."
+        )
+        heading = "### Open User Decision\n\n"
+        answer = heading + prompt + options
+        self.assertIn("B) Hold", sr.detect_user_gate_prompt(
+            "Please choose one once testing finishes:\nA. Continue\nB) Hold")[2])
+        for text in (heading + options, "I will ask which route to take later." + options,
+                     "Earlier he asked: " + prompt + options, "Example: " + prompt + options,
+                     "> " + prompt + options, "~~~\n" + answer + "\n~~~",
+                     "Fenced example\n```\n" + answer + "\n```",
+                     answer + "\n\nDecision made.", "[from worker] " + prompt + options):
+            self.assertFalse(sr.detect_user_gate_prompt(text)[0], text)
+        q = "[from worker] Verification finished."
+        with tempfile.TemporaryDirectory() as td:
+            tp = Path(td) / "transcript.jsonl"
+            rows = [dict(type="USER_INPUT", content=q, step_index=1),
+                    dict(type="PLANNER_RESPONSE", content=answer, step_index=2)]
+            full = tp.with_name("transcript_full.jsonl")
+            full_text = "".join(json.dumps(r) + "\n" for r in rows)
+            full.write_text(json.dumps(rows[0]) + "\n")
+            rows[-1].update(content=heading + prompt, truncated_fields=["content"])
+            tp.write_text("".join(json.dumps(r) + "\n" for r in rows))
+            with mock.patch.object(sr.time, "sleep", side_effect=lambda _: full.write_text(full_text)) as wait:
+                turns = sr.extract_agy_turns(str(tp), conv_id="local", include_kind=True)
+                wait.assert_called_once()
+            self.assertEqual(len(turns), 1)
+            self.assertEqual(turns[0][4], "gate")
+            self.assertEqual(turns[0][2], answer)
+            job = dict(pid=99999999, options=dict(brand="agy", conv_id="local", _trigger_id=turns[0][0]))
+            with mock.patch.object(sr, "_detect_caller_session", return_value=(
+                    "agy", job["pid"], "Test MoC", "local", str(tp))), \
+                 mock.patch.object(sr, "record_and_ensure", return_value={"action": "opened_pane"}) as record:
+                self.assertEqual(sr._retry_open(job), "opened_pane")
+                with tp.open("a") as f:
+                    f.write(json.dumps(dict(type="USER_INPUT", content="Use A.", step_index=3)) + "\n")
+                self.assertEqual(sr._retry_open(job), "cancelled")
+                record.assert_called_once()
+            self.assertEqual(sr.extract_agy_turns(str(tp), conv_id="local"), [])
+            self.assertEqual(len(sr.extract_agy_turns(str(tp), conv_id="local", backfill=True)), 1)
+            for brand in ("claude", "codex"):
+                msgs = []
+                for role, body, typ in (("user", q, "input_text"), ("assistant", answer, "output_text")):
+                    if brand == "claude":
+                        msgs.append(dict(type=role, message=dict(role=role, content=body)))
+                    else:
+                        payload = dict(type="message", role=role, content=[dict(type=typ, text=body)])
+                        if role == "assistant":
+                            payload["phase"] = "final_answer"
+                        msgs.append(dict(type="response_item", payload=payload))
+                tp.write_text("".join(json.dumps(r) + "\n" for r in msgs))
+                turns = getattr(sr, "extract_" + brand + "_turns")(str(tp), include_kind=True)
+                self.assertEqual([t[-1] for t in turns], ["gate"])
+        for kind in ("gate", "direct"):
+            ent = dict(kind=kind, answer=answer, question="Next step?")
+            for cols, rows in ((42, 16), (56, 24), (72, 36)):
+                screen = sr._ANSI_RE.sub("", sr.render_entries_ansi([ent], 0, cols, rows=rows))
+                self.assertLess(screen.count("\n"), rows)
+                self.assertEqual(screen.count("USER GATE"), 1)
+                self.assertIn("please reply", screen)
+                for letter in "ABC":
+                    self.assertIn("Option " + letter, screen)
+            full_text = sr.render_entries_ansi([ent], 0, 80, show_full=True)
+            self.assertIn("Verify each artifact", full_text)
+
+    def test_named_replies_in_lists_and_inline(self):
+        prefix = "**Open Decision (Service selection):** "
+        prompt = "Reply in plain text with one choice:"
+        options = ("\n- **`try here`** — run a local check (within 3 minutes); **or**"
+                   "\n- **`remote ready`** — resume once the external job finishes.")
+        inline = ("Reply **`try here`** in plain text to run the check (within 3 minutes), "
+                  "or reply **`remote ready`** to resume once the external job finishes.")
+        for answer in (
+            prefix + "Testing paused.\n\n" + prompt + options,
+            prefix + prompt + options,
+            prefix + inline,
+            prefix + "Reply `try here` or `remote ready`.",
+            prefix + "Reply 'try here' or 'remote ready'.",
+            'Reply "try here" to start, or reply "remote ready" to resume.',
+            "Per the previous ruling, please reply in plain text whether to:\n"
+            "1. **`try here` (recommended):** Test locally.\n2. **`remote ready`:** Resume elsewhere.",
+            "Reply with one choice:\n- try here\n- remote ready",
+        ):
+            with self.subTest(answer=answer):
+                asks = sr.detect_user_gate_prompts(answer)
+                self.assertEqual(len(asks), 1)
+                _, label, ask = asks[0]
+                self.assertEqual(label, "User Decision Needed")
+                self.assertEqual(sr._choice_labels(ask), ["try here", "remote ready"])
+                if "3 minutes" in answer:
+                    self.assertIn("3 minutes", ask)
+                for cols, rows in ((36, 10), (44, 16), (56, 24)):
+                    entry = dict(kind="gate", question=label, answer=answer)
+                    screen = sr._ANSI_RE.sub("", sr.render_entries_ansi([entry], 0, cols, rows=rows))
+                    self.assertEqual(screen.count("USER GATE"), 1)
+                    self.assertLess(screen.count("\n"), rows)
+                    for phrase in ("try here", "remote ready"):
+                        self.assertIn(phrase, " ".join(screen.split()))
+        fallback = prefix + "Capacity is low — reply `try here` to switch, or do nothing to wait."
+        self.assertEqual(sr._choice_labels(sr.detect_user_gate_prompt(fallback)[2]), ["try here", "do nothing"])
+
+    def test_named_replies_exclude_reports_and_expired_decisions(self):
+        pair = "Reply `try here` to start, or reply `remote ready` to resume."
+        options = "\n- `try here` — run locally\n- `remote ready` — resume elsewhere"
+        for text in (
+            "Open Decision (Service selection):" + options, "No decision is needed." + options,
+            "Open decision: Reply to the worker to confirm.", "Example: " + pair,
+            "Open decision: Reply to the worker or the team.",
+            "The log says: " + pair, "I will ask: " + pair, "Yesterday's question was: " + pair,
+            "Open decision: I will ask later: " + pair, "[from worker] " + pair, "> " + pair,
+            "```\n" + pair + "\n```", pair + " Decision made.", pair + " No decision is needed.",
+            "Reply with one choice:" + options + "\n\nDecision recorded.",
+            "Open Decision: No longer waiting for approval.\n\nThe replies were try here and remote ready.",
+        ):
+            self.assertFalse(sr.detect_user_gate_prompt(text)[0], text)
+
+    def test_automatic_named_choice_after_correction_and_answer(self):
+        choices = ("Reply with one choice:\n- `try here` — run locally\n"
+                   "- `remote ready` — resume elsewhere")
+        corrected = ("**Open Decision (Select service):** Reply `try here` to run the check, "
+                     "or reply `remote ready` to resume.\n\n### Corrections\n" + "Rechecked. " * 100 + "Done.")
+        with tempfile.TemporaryDirectory() as td, \
+             mock.patch.dict(os.environ, AI_MGMT_SHOWREPLY_OFF="0", AI_MGMT_SHOWREPLY_DIR=td), \
+             mock.patch.object(sr, "find_tab_interop", return_value=("fake", "tab")), \
+             mock.patch.object(sr, "is_live_pane", return_value=True), \
+             mock.patch.object(sr, "_run_ps_helper") as ps:
+            path = Path(td) / "transcript.jsonl"
+            rows = [dict(type="USER_INPUT", content="[from worker] Paused."),
+                    dict(type="PLANNER_RESPONSE", content=choices, step_index=1),
+                    dict(type="SYSTEM_MESSAGE", content="Check the cited lines."),
+                    dict(type="PLANNER_RESPONSE", content=corrected, step_index=3)]
+            def stop(n, name="Lab MoC"):
+                path.write_text("".join(json.dumps(r) + "\n" for r in rows[:n]))
+                return sr.on_stop("agy", 99999999, name, transcript_path=str(path), conv_id="demo")
+            self.assertIsNone(stop(2, "AI management MoC"))
+            self.assertEqual(stop(2)["action"], "updated_live_pane")
+            path.with_name("transcript_full.jsonl").write_text(json.dumps(rows[-1]) + "\n")
+            rows[-1] = dict(rows[-1], content="Open Decision", truncated_fields=["content"])
+            result = stop(4)
+            self.assertEqual(result["action"], "updated_live_pane")
+            self.assertEqual(stop(4)["action"], "already_recorded")
+            rows.append(dict(type="USER_INPUT", content="remote ready"))
+            self.assertIsNone(stop(5))
+            entries = sr._load_entries(result["log"])
+            self.assertEqual([e["kind"] for e in entries], ["gate", "gate"])
+            self.assertEqual(entries[-1]["answer"], corrected)
+            for e in entries:
+                self.assertIn("try here / remote ready", e["question"])
+            ps.assert_not_called()
+
+    def test_decision_context_and_labels(self):
+        deletion = "Do you approve deleting the backup?"
+        self.assertEqual(sr.detect_user_gate_prompt('Earlier he asked: "Ready?" ' + deletion)[2], deletion)
+        self.assertTrue(sr.detect_user_gate_prompt("Approve release 2?")[0])
+        self.assertFalse(sr.detect_user_gate_prompt("The guide includes `Please approve the upload` as an example.")[0])
+        self.assertTrue(sr.detect_user_gate_prompt("Once the test passes, do you authorize this?")[0])
+        self.assertFalse(sr.detect_user_gate_prompt("Once the test passes, I will ask: do you authorize this?")[0])
+        for answer in ("Last time you asked me: Should I install it?",
+                       "The original prompt was: Should we download the archive?",
+                       "Do you approve the install?\n\nApproval granted.",
+                       "The manual says to type yes to continue."):
+            self.assertFalse(sr.detect_user_gate_prompt(answer)[0], answer)
+        for suffix in ("The download was approved.", "This has not been approved.",
+                       "If approved, I will proceed.", "That earlier issue is resolved."):
+            self.assertTrue(sr.detect_user_gate_prompt("Do you approve deleting the backup? " + suffix)[0])
+        for ask, label in (
+            ("Do you approve deleting the attachment?", "Deletion"),
+            ("Do you approve downloading the uploaded archive?", "Install / Download"),
+            (r"Do you approve downloading the file to C:\upload\helper.exe?", "Install / Download"),
+            ("Do you approve the upgrade at no additional cost?", "Decision Needed"),
+            ("Do you approve uploading the report?", "Upload / Submit"),
+            ("Do you approve spending 10 credits?", "Budget / Paid"),
+        ):
+            self.assertIn(label, sr.detect_user_gate_prompt(ask)[1])
+
+    def test_gates_do_not_deduplicate_by_prefix(self):
+        prefix = "Do you authorize installing the same optional extension into folder "
+        filler = "\n\n" + "Local verification completed. " * 20
+        for answer, terms in (
+            ("Done." + filler + "\n\n" + prefix + "alpha for $10?\n\n" + prefix + "beta for $90?", ("$10?", "$90?")),
+            ("Done." + filler + "\n\nDo you authorize deleting /tmp/a-b?\nDo you authorize deleting /tmp/a/b?",
+             ("/tmp/a-b?", "/tmp/a/b?")),
+            (prefix + "alpha " + "using the pinned package " * 10 + "only if it costs less than $15?" + filler, ("$15?",)),
+            ("Done." + filler + "\n\nDo you authorize the download? Limit it to $15 and only if the tests pass.",
+             ("$15", "tests pass.")),
+        ):
+            e = dict(kind="direct", question="Status?", answer=answer)
+            for term in terms:
+                self.assertIn(term, sr.render_entries_ansi([e], 0, 80, rows=40))
+
+    def test_interleaved_bridge_compaction_and_large_earlier_request(self):
+        human = dict(type="USER_INPUT", content="Current status?")
+        checkpoint = dict(type="CHECKPOINT")
+        bridge = dict(type="USER_INPUT", content="[from worker] done")
+        final = dict(type="PLANNER_RESPONSE", content="All tests passed.")
+        large = dict(type="TOOL_RESULT", content="x"*530000)
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "transcript.jsonl"
+            for span in ([bridge, checkpoint], [large, bridge], [bridge, checkpoint, bridge, checkpoint]):
+                rows = [human, checkpoint, *span, final]
+                path.write_text("".join(json.dumps(r) + "\n" for r in rows))
+                self.assertEqual(sr.extract_agy_turns(str(path))[0][1], human["content"])
+
+    def test_auto_open_does_not_repeat_stale_or_ambiguous_dispatch(self):
+        with tempfile.TemporaryDirectory() as td, \
+             mock.patch.object(sr, "find_tab_interop", return_value=("fake", "tab")), \
+             mock.patch.object(sr, "_wt_profile_exists", return_value=False), \
+             mock.patch.object(sr, "_to_win_path", return_value="fake"), \
+             mock.patch.object(sr, "is_live_pane", return_value=False) as live, \
+             mock.patch.object(sr, "_run_ps_helper") as ps:
+            paths = sr._tab_paths("wt_tab", td)
+            def send(key, pid=99999999):
+                return sr.record_and_ensure([dict(id=key, answer="OK")], pid=pid,
+                                            open_only_if_new=True, state_dir=td)
+            sr._append_entries(paths["log"], [dict(id="legacy")])
+            self.assertEqual(send("legacy")["action"], "already_recorded")
+            ps.return_value = (1, dict(ok=False, dispatched=True, error="timeout"))
+            self.assertFalse(send("A")["ok"])
+            self.assertEqual(send("A")["action"], "already_recorded")
+            self.assertEqual(send("A", pid=99999998)["action"], "already_recorded")
+            self.assertEqual(ps.call_count, 1)
+            live.return_value = True
+            send("A")
+            self.assertEqual(sr._read_delivery_state(paths["delivery"])["status"], "delivered")
+            send("B")
+            live.return_value = False
+            self.assertEqual(send("A")["action"], "already_recorded")
+            self.assertEqual(ps.call_count, 1)
+            self.assertEqual(sr._read_delivery_state(paths["delivery"])["id"], "B")
+            ps.side_effect = sr.subprocess.TimeoutExpired("simulated", 25)
+            self.assertFalse(send("C")["ok"])
+            self.assertEqual(send("C")["action"], "already_recorded")
+            self.assertEqual(ps.call_count, 2)
+
+    def test_deferred_observer_failure_retries_without_dispatch(self):
+        with tempfile.TemporaryDirectory() as td, \
+             mock.patch.object(sr, "find_tab_interop", return_value=(td, "tab")), \
+             mock.patch.object(sr, "_wt_profile_exists", return_value=False), \
+             mock.patch.object(sr, "_to_win_path", return_value="fake"), \
+             mock.patch.object(sr, "is_live_pane", return_value=False), \
+             mock.patch.object(sr, "_run_ps_helper") as ps:
+            paths = sr._tab_paths("wt_tab", td)
+            entry = dict(id="A", answer="OK")
+            def send():
+                return sr.record_and_ensure([entry], brand="agy", open_only_if_new=True, state_dir=td)
+            ps.return_value = (0, dict(ok=True, action="deferred", hwnd=1, tab_id="tab"))
+            pipe = io.StringIO()
+            with mock.patch.object(sr.sidebar.subprocess, "Popen") as proc, mock.patch.object(pipe, "close"):
+                proc.return_value.stdin = pipe
+                self.assertEqual(send()["action"], "deferred")
+            pipe.seek(0)
+            with mock.patch.object(sys, "stdin", pipe), \
+                 mock.patch.object(sr._terminal, "command", [sys.executable, "-IB", "-c", "raise SystemExit(1)"]):
+                sr._terminal.wait(sr._retry_open, sr._observer_failed)
+            self.assertFalse(Path(paths["lock"] + ".pending").exists())
+            state = sr._read_delivery_state(paths["delivery"])
+            self.assertEqual((state["status"], state["stage"], state["attempts"]), ("failed", "observer", 1))
+            ps.return_value = (1, dict(ok=False, dispatched=False))
+            for _ in range(sr.MAX_DELIVERY_RETRIES + 1):
+                send()
+            self.assertEqual(ps.call_count, sr.MAX_DELIVERY_RETRIES)
+
+    def test_pin_selected_before_handshake_and_repeat_pin_refresh(self):
+        with tempfile.TemporaryDirectory() as td, \
+             mock.patch.object(sr, "find_tab_interop", return_value=("fake", "tab")), \
+             mock.patch.object(sr, "_wt_profile_exists", return_value=False), \
+             mock.patch.object(sr, "_to_win_path", return_value="fake"), \
+             mock.patch.object(sr, "is_live_pane", return_value=False) as live, \
+             mock.patch.object(sr, "_run_ps_helper") as ps:
+            paths = sr._tab_paths("wt_tab", td)
+            entries = [dict(kind="pin", id="old"), dict(id="new")]
+            sr._append_entries(paths["log"], entries)
+            def split(*args, **kwargs):
+                self.assertEqual(sr._selected_entry_idx(entries, paths["log"]), 0)
+                self.assertTrue(Path(paths["log"]).is_file())
+                payload = json.loads(sr.base64.b64decode(kwargs["extra_env"]["SHOWREPLY_PAYLOAD_B64"]))
+                Path(payload["ready_file"]).write_text('{"pid":123}')
+                return 0, dict(ok=True, action="split")
+            ps.side_effect = split
+            for active in (False, True):
+                live.return_value = active
+                before = sr._viewer_revision(paths["log"])
+                result = sr.record_and_ensure(entries[:1], select_id="old", state_dir=td)
+                self.assertTrue(result["ok"])
+                self.assertNotEqual(before, sr._viewer_revision(paths["log"]))
+            self.assertEqual(ps.call_count, 1)
 
     def test_question_aware_eta_promotion_and_value_preservation(self):
         # Exact screenshot [14/14] reproduction: ETA buried in 2nd sentence's parenthetical
